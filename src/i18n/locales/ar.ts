@@ -29,6 +29,7 @@ import { whatsappSettings } from "./ar/whatsappSettings";
 import { supportSession } from "./ar/supportSession";
 import { marketing } from "./ar/marketing";
 import { deferred } from "./ar/deferred";
+import { account } from "./ar/account";
 
 /**
  * كتالوج الترجمة العربية — اللغة الافتراضية للمنتج.
@@ -75,4 +76,5 @@ export const ar: Record<string, string> = {
   ...supportSession,
   ...marketing,
   ...deferred,
+  ...account,
 };

@@ -44,6 +44,7 @@ const state = vi.hoisted(() => ({
   unenroll: vi.fn(),
   challenge: vi.fn(),
   verify: vi.fn(),
+  recoveryCodes: Array.from({ length: 10 }, (_, index) => `ABCD234${index}`),
   audit: {
     table: "",
     filters: [] as Array<[string, unknown, unknown]>,
@@ -56,7 +57,10 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
   return {
     ...actual,
-    createFileRoute: () => (options: unknown) => options,
+    createFileRoute: () => (options: Record<string, unknown>) => ({
+      ...options,
+      useSearch: () => ({}),
+    }),
     Outlet: () => <div data-testid="outlet" />,
     Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
     useNavigate: () => state.navigate,
@@ -66,6 +70,13 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 });
 
 vi.mock("@/auth/AuthProvider", () => ({ useAuth: () => state.auth }));
+
+// The recovery-code server functions are a network boundary: the route only
+// forwards them to the screen, and their answer is what the screen waits for.
+vi.mock("@/platform/mfaRecoveryFns", () => ({
+  redeemPlatformMfaRecoveryCode: vi.fn(async () => ({ ok: true as const })),
+  regeneratePlatformMfaRecoveryCodes: vi.fn(async () => ({ codes: state.recoveryCodes })),
+}));
 
 vi.mock("@/i18n/provider", () => {
   const value = {
@@ -180,6 +191,20 @@ async function clickButton(text: string): Promise<void> {
     button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await Promise.resolve();
   });
+}
+
+/** يضغط زراً داخل نافذة منشأة عبر portal. */
+async function clickDialogButton(text: string): Promise<void> {
+  const dialog = document.querySelector('[role="dialog"]');
+  const button = [...(dialog?.querySelectorAll("button") ?? [])].find((node) =>
+    node.textContent?.includes(text),
+  );
+  expect(button, `dialog button ${text}`).toBeDefined();
+  await act(async () => {
+    button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await settle();
 }
 
 /** يعيد صف تدقيق ثابتاً للعرض والاختبار. */
@@ -400,6 +425,15 @@ describe("platform second factor", () => {
       challengeId: "challenge-1",
       code: "123456",
     });
+    // The panel waits for the recovery codes: they are the only way back in
+    // if the phone is lost, and the server shows them exactly once.
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      state.recoveryCodes[0],
+    );
+
+    await clickDialogButton("account.recoveryCodes.saved");
+
     expect(state.navigate).toHaveBeenCalledWith({ to: "/platform" });
   });
 
@@ -432,7 +466,7 @@ describe("platform second factor", () => {
     await settle();
 
     expect(state.challenge).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("platform.mfa.error.code");
+    expect(container.textContent).toContain("mfa.error.code");
   });
 });
 

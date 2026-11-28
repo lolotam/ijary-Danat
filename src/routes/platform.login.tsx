@@ -16,8 +16,20 @@ const platformLoginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+/** معاملات البحث في صفحة دخول المشرف العام. */
+export interface PlatformLoginSearch {
+  passwordChanged?: "1";
+  sessionsRevoked?: "0";
+}
+
 export const Route = createFileRoute("/platform/login")({
   ssr: false,
+  validateSearch: (search: Record<string, unknown>): PlatformLoginSearch => ({
+    passwordChanged:
+      search.passwordChanged === "1" || search.passwordChanged === 1 ? "1" : undefined,
+    sessionsRevoked:
+      search.sessionsRevoked === "0" || search.sessionsRevoked === 0 ? "0" : undefined,
+  }),
   component: PlatformLoginPage,
 });
 
@@ -33,6 +45,7 @@ export const Route = createFileRoute("/platform/login")({
 export function PlatformLoginPage() {
   const { t, dir } = useI18n();
   const navigate = useNavigate();
+  const { passwordChanged, sessionsRevoked } = Route.useSearch();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -93,6 +106,17 @@ export function PlatformLoginPage() {
         </div>
 
         <form className="mt-7 grid gap-4" onSubmit={onSubmit}>
+          {passwordChanged === "1" && (
+            <div
+              className="rounded-[12px] border border-emerald-600/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-400"
+              role="status"
+            >
+              <p>{t("account.platformPassword.changed")}</p>
+              {sessionsRevoked === "0" && (
+                <p className="mt-1">{t("account.platformPassword.sessionsNotRevoked")}</p>
+              )}
+            </div>
+          )}
           <label htmlFor="platform-login-email" className="grid gap-1.5 text-sm font-medium">
             {t("platform.login.email")}
             <input

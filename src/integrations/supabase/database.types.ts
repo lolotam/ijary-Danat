@@ -2132,6 +2132,59 @@ export interface Database {
           },
         ];
       };
+      /** Migration 343 — رموز استرداد التحقق بخطوتين لموظفي الشركة (مجزوءة فقط، لا الرمز). */
+      mfa_recovery_codes: {
+        Row: {
+          code_hash: string;
+          company_id: string;
+          created_at: string;
+          id: string;
+          used_at: string | null;
+          user_id: string;
+        };
+        Insert: {
+          code_hash: string;
+          company_id: string;
+          created_at?: string;
+          id?: string;
+          used_at?: string | null;
+          user_id: string;
+        };
+        Update: {
+          code_hash?: string;
+          company_id?: string;
+          created_at?: string;
+          id?: string;
+          used_at?: string | null;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
+      /** Migration 343 — رموز استرداد التحقق بخطوتين لمشرفي المنصة؛ يصل إليها `service_role` وحده. */
+      platform_mfa_recovery_codes: {
+        Row: {
+          code_hash: string;
+          created_at: string;
+          id: string;
+          used_at: string | null;
+          user_id: string;
+        };
+        Insert: {
+          code_hash: string;
+          created_at?: string;
+          id?: string;
+          used_at?: string | null;
+          user_id: string;
+        };
+        Update: {
+          code_hash?: string;
+          created_at?: string;
+          id?: string;
+          used_at?: string | null;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       permissions: {
         Row: {
           action: string;

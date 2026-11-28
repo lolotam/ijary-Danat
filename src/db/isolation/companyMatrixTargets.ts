@@ -595,5 +595,21 @@ export function buildCompanyMatrixTargets(
     });
   }
 
+  if (colMap.has("mfa_recovery_codes")) {
+    targets.push({
+      table: "mfa_recovery_codes",
+      whereSql: "company_id = $1",
+      whereParams: [cid],
+      updateSetSql: "used_at = now()",
+      updateParams: [cid],
+      buildCrossCompanyInsert: (foreignCid, cm) =>
+        buildScopedInsert(cm, "mfa_recovery_codes", foreignCid, {
+          company_id: foreignCid,
+          user_id: adminId,
+          code_hash: `x-${randomUUID().replace(/-/g, "")}`,
+        }),
+    });
+  }
+
   return targets;
 }

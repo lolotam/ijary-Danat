@@ -11,13 +11,14 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   signInWithPassword: (username: string, password: string) => Promise<{ error: string | null }>;
+  confirmHostCompany: () => Promise<boolean>;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 /** نتيجة مقارنة شركة الجلسة بشركة المضيف. */
-type CompanyMembership = "match" | "mismatch" | "unverifiable";
+type CompanyMembership = "match" | "mismatch" | "pending" | "unverifiable";
 
 /**
  * يتحقق أن الجلسة المنشأة تابعة فعلاً لشركة المضيف الحالية.
@@ -29,11 +30,18 @@ type CompanyMembership = "match" | "mismatch" | "unverifiable";
  * company's session — the direct sign-in fallback can authenticate one, since
  * GoTrue accounts span every company.
  *
- * A check that cannot run is not a mismatch: the fallback exists so a resolver
- * outage cannot lock everyone out, and refusing on an outage would do exactly
- * that. So an unverifiable check keeps the session (warned), while a definite
- * mismatch — or a host with no company at all, which `requireSupabaseAuth`
- * also refuses — drops it.
+ * When a user has a verified TOTP factor and is still at `aal1`, Postgres hides
+ * all company rows (`current_company_id()` returns null until `aal2`), so the
+ * profile read returns no row. Checking `getAuthenticatorAssuranceLevel()`
+ * distinguishes `aal1` → `aal2` (`"pending"`, so the code screen can appear
+ * and `useSecondFactorGate` can run `confirmHostCompany()` before opening the
+ * shell) from a genuine missing/foreign profile (`"mismatch"`).
+ *
+ * A check that cannot run is not a mismatch (`"unverifiable"`): the fallback
+ * exists so a resolver outage cannot lock everyone out, and refusing on an
+ * outage would do exactly that. So `"pending"` and `"unverifiable"` keep the
+ * session, while a definite mismatch — or a host with no company at all,
+ * which `requireSupabaseAuth` also refuses — drops it.
  */
 async function hostCompanyMembership(userId: string): Promise<CompanyMembership> {
   let requestCompanyId: string | null;
@@ -55,15 +63,33 @@ async function hostCompanyMembership(userId: string): Promise<CompanyMembership>
       console.warn("[auth] profile company unreadable; keeping the session", error.message);
       return "unverifiable";
     }
-    return data?.company_id === requestCompanyId ? "match" : "mismatch";
+    if (data) {
+      return data.company_id === requestCompanyId ? "match" : "mismatch";
+    }
   } catch (error) {
     console.warn("[auth] profile company unreadable; keeping the session", error);
     return "unverifiable";
   }
+
+  try {
+    const { data: aal, error: aalError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aalError) {
+      console.warn("[auth] MFA assurance level unreadable; dropping the session", aalError.message);
+      return "mismatch";
+    }
+    if (aal?.currentLevel === "aal1" && aal?.nextLevel === "aal2") {
+      return "pending";
+    }
+    return "mismatch";
+  } catch (error) {
+    console.warn("[auth] MFA assurance level unreadable; dropping the session", error);
+    return "mismatch";
+  }
 }
 
 /**
- * يقبل الجلسة بعد المصادقة: جلسة من شركة أخرى تُلغى وتُعاد كفشل دخول عادي.
+ * يقبل الجلسة بعد المصادقة: جلسة من شركة أخرى تُلغى وتُعاد كفشل دخول عادي،
+ * وتُبقى الجلسات المعلّقة (`pending`) أو التي تعذّر التحقق منها (`unverifiable`).
  *
  * Same wording as a wrong password, so the form cannot be used as an oracle
  * for which accounts exist on which company's address.
@@ -186,6 +212,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         if (error) return { error: error.message };
         return acceptSignedInSession(data?.session?.user?.id ?? null);
+      },
+      /**
+       * يعيد التحقق من انتماء الجلسة لشركة المضيف بعد اجتياز العامل الثاني.
+       *
+       * At `aal1` → `aal2` Postgres hides `profiles` (`current_company_id()` is
+       * null), so the session was kept until the code was entered. Re-checking
+       * here at `aal2` stops a user of another company from seeing their data
+       * inside this host's shell after using the direct sign-in fallback.
+       */
+      async confirmHostCompany() {
+        const currentUserId = session?.user.id;
+        if (!currentUserId) return false;
+        if ((await hostCompanyMembership(currentUserId)) === "mismatch") {
+          await supabase.auth.signOut();
+          return false;
+        }
+        return true;
       },
       async signOut() {
         await supabase.auth.signOut();

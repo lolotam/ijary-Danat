@@ -36,8 +36,8 @@ services:
     # (validateEnv in src/worker/main.ts → src/lib/env.server.ts), so these
     # names must be present in .env.worker or the process refuses to start:
     #   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_PUBLISHABLE_KEY,
-    #   SUPABASE_JWT_SECRET, INTEGRATIONS_MASTER_KEY, PLATFORM_ROOT_HOST,
-    #   PLATFORM_ADMIN_HOST, CRON_SECRET.
+    #   SUPABASE_JWT_SECRET, INTEGRATIONS_MASTER_KEY, MFA_RECOVERY_CODE_PEPPER,
+    #   PLATFORM_ROOT_HOST, PLATFORM_ADMIN_HOST, CRON_SECRET.
     # Optional, only for the integrations a company actually enabled:
     #   APP_BASE_URL, TRUST_FORWARDED_HOST, MYFATOORAH_API_KEY,
     #   MYFATOORAH_WEBHOOK_SECRET, MYFATOORAH_BASE_URL, PLATFORM_EMAIL_PROVIDER,

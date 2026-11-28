@@ -26,20 +26,6 @@ export const platform: Record<string, string> = {
   "platform.login.error.generic": "Sign-in failed. Please try again.",
   "platform.login.note": "After signing in you will set up or enter a second factor.",
 
-  "platform.mfa.title": "Two-factor verification",
-  "platform.mfa.subtitle": "No platform data is shown before the second factor.",
-  "platform.mfa.enrollHint":
-    "Scan the QR code or add the key to your authenticator app, then enter its code.",
-  "platform.mfa.scan": "Enrollment QR code",
-  "platform.mfa.secret": "Enrollment key",
-  "platform.mfa.verifiedHint": "Enter the current code from your authenticator app.",
-  "platform.mfa.code": "Verification code",
-  "platform.mfa.submit": "Verify code",
-  "platform.mfa.submitting": "Verifying…",
-  "platform.mfa.error.code": "Enter a six-digit code.",
-  "platform.mfa.error.generic": "Verification failed. Check the code and try again.",
-  "platform.mfa.signOut": "Sign out",
-
   "platform.audit.title": "Platform audit log",
   "platform.audit.subtitle": "Every super admin action, with no secrets or passwords.",
   "platform.audit.time": "Time",

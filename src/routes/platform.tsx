@@ -1,8 +1,8 @@
 import { createFileRoute, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Power } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useAuth } from "@/auth/AuthProvider";
+import { AccountMenu } from "@/components/account/AccountMenu";
 import { PlatformSidebar } from "@/components/platform/PlatformSidebar";
 import { BrandLogo } from "@/components/BrandLogo";
 import { Button } from "@/components/ui/button";
@@ -191,20 +191,15 @@ export function PlatformLayout() {
               >
                 {t("platform.language")}
               </button>
-              <span className="hidden text-xs text-muted-foreground xl:inline">{user?.email}</span>
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label={t("platform.signOut")}
-                className="shrink-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                onClick={async () => {
+              <AccountMenu
+                name={user?.email ?? ""}
+                roleLabel={t("account.role.superAdmin")}
+                accountPath="/platform/account"
+                onSignOut={async () => {
                   await signOut();
                   void navigate({ to: "/platform/login" });
                 }}
-              >
-                <Power className="size-4 sm:hidden" />
-                <span className="hidden sm:inline">{t("platform.signOut")}</span>
-              </Button>
+              />
             </div>
           </header>
           <main id="main-content" className="flex-1 bg-muted/20 p-4 sm:p-6 lg:p-8">

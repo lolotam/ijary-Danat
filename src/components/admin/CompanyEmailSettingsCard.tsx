@@ -9,6 +9,7 @@ import {
   CompanyEmailOptionFields,
   type EmailSettingsFormValues,
 } from "@/components/admin/CompanyEmailOptionFields";
+import { CompanyEmailLogoField } from "@/components/admin/CompanyEmailLogoField";
 import { CompanyEmailTestForm } from "@/components/admin/CompanyEmailTestForm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,8 @@ import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 const emailSettingsFormSchema = z
   .object({
     option: z.enum(["platform", "resend", "smtp"]),
-    fromEmail: z.string(),
+    resendFromEmail: z.string(),
+    smtpFromEmail: z.string(),
     apiKey: z.string(),
     webhookSecret: z.string(),
     host: z.string(),
@@ -40,10 +42,11 @@ const emailSettingsFormSchema = z
   .superRefine((values, ctx) => {
     if (values.option === "platform") return;
 
-    if (!z.string().trim().email().safeParse(values.fromEmail).success) {
+    const fromField = values.option === "resend" ? "resendFromEmail" : "smtpFromEmail";
+    if (!z.string().trim().email().safeParse(values[fromField]).success) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["fromEmail"],
+        path: [fromField],
         message: "emailSender.error.invalidEmail",
       });
     }
@@ -84,19 +87,36 @@ function buildSavePayload(values: EmailSettingsFormValues): SaveCompanyEmailSett
   if (values.option === "resend") {
     return {
       option: "resend",
-      fromEmail: values.fromEmail.trim(),
+      fromEmail: values.resendFromEmail.trim(),
       ...(values.apiKey.trim() ? { apiKey: values.apiKey.trim() } : {}),
       ...(values.webhookSecret.trim() ? { webhookSecret: values.webhookSecret.trim() } : {}),
     };
   }
   return {
     option: "smtp",
-    fromEmail: values.fromEmail.trim(),
+    fromEmail: values.smtpFromEmail.trim(),
     host: values.host.trim(),
     port: Number(values.port),
     user: values.user.trim(),
     // Password keeps edge spaces when provided; blank/whitespace-only is omitted.
     ...(values.password.trim() ? { password: values.password } : {}),
+  };
+}
+
+/**
+ * يبني قيم النموذج من حالة المُرسِل المحفوظة، مع مسودة «من» مستقلة لكل مزوّد وأسرار فارغة.
+ */
+function formValuesFromStatus(status: EmailSenderStatus | undefined): EmailSettingsFormValues {
+  return {
+    option: status?.option ?? "platform",
+    resendFromEmail: status?.savedFrom?.resend ?? "",
+    smtpFromEmail: status?.savedFrom?.smtp ?? "",
+    apiKey: "",
+    webhookSecret: "",
+    host: status?.smtp?.host ?? "",
+    port: String(status?.smtp?.port ?? 587),
+    user: status?.smtp?.user ?? "",
+    password: "",
   };
 }
 
@@ -126,12 +146,17 @@ export function CompanyEmailSettingsCard({
   status,
   canSave = true,
   onSaved,
+  emailLogoUrl,
+  onSaveEmailLogo,
 }: {
   failed: boolean;
   loading: boolean;
   status?: EmailSenderStatus;
   canSave?: boolean;
   onSaved?: () => void;
+  /** `companies.email_logo_url`؛ يُحفظ عبر مسار تحديث الشركة لا عبر إعدادات المُرسِل. */
+  emailLogoUrl?: string | null;
+  onSaveEmailLogo?: (url: string | null) => Promise<void>;
 }) {
   const { t } = useI18n();
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -139,30 +164,16 @@ export function CompanyEmailSettingsCard({
 
   const form = useForm<EmailSettingsFormValues>({
     resolver: zodResolver(emailSettingsFormSchema),
-    defaultValues: {
-      option: status?.option ?? "platform",
-      fromEmail: status?.option && status.option !== "platform" ? (status.from ?? "") : "",
-      apiKey: "",
-      webhookSecret: "",
-      host: status?.smtp?.host ?? "",
-      port: String(status?.smtp?.port ?? 587),
-      user: status?.smtp?.user ?? "",
-      password: "",
-    },
+    defaultValues: formValuesFromStatus(status),
   });
 
+  // `keepDirtyValues`: a refetch (after a save, or a window refocus) fills only
+  // the fields the admin has not touched, so an edit made after a save is not
+  // overwritten when the saved status arrives. A save makes its own values the
+  // new baseline (see `handleSave`), so the fields it saved count as clean.
   useEffect(() => {
     if (!status) return;
-    form.reset({
-      option: status.option,
-      fromEmail: status.option !== "platform" ? (status.from ?? "") : "",
-      apiKey: "",
-      webhookSecret: "",
-      host: status.smtp?.host ?? "",
-      port: String(status.smtp?.port ?? 587),
-      user: status.smtp?.user ?? "",
-      password: "",
-    });
+    form.reset(formValuesFromStatus(status), { keepDirtyValues: true });
   }, [form, status]);
 
   const selectedOption = form.watch("option");
@@ -178,9 +189,9 @@ export function CompanyEmailSettingsCard({
     setSaving(true);
     try {
       await saveCompanyEmailSettings({ data: buildSavePayload(values) });
-      form.setValue("apiKey", "");
-      form.setValue("webhookSecret", "");
-      form.setValue("password", "");
+      // The saved values become the clean baseline; anything typed from here on
+      // is dirty and survives the refetch that `onSaved` triggers.
+      form.reset({ ...values, apiKey: "", webhookSecret: "", password: "" });
       toast.success(t("emailSender.saved"));
       onSaved?.();
     } catch (error) {
@@ -338,7 +349,13 @@ export function CompanyEmailSettingsCard({
               </Button>
             </form>
 
-            <CompanyEmailTestForm />
+            {/* The server requires the same two permissions as Save. */}
+            {canSave ? <CompanyEmailTestForm /> : null}
+
+            {/* Passed only to a user who may update the company row (company.update). */}
+            {onSaveEmailLogo ? (
+              <CompanyEmailLogoField emailLogoUrl={emailLogoUrl} onSave={onSaveEmailLogo} />
+            ) : null}
           </>
         )}
       </CardContent>

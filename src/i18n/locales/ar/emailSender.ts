@@ -56,4 +56,23 @@ export const emailSender: Record<string, string> = {
   "emailSender.test.sending": "جارٍ الإرسال...",
   "emailSender.test.success": "تم إرسال رسالة الاختبار بنجاح.",
   "emailSender.test.failed": "تعذّر إرسال رسالة الاختبار.",
+  "emailSender.testError.EMAIL_TEST_AUTH_FAILED":
+    "رفض المزوّد بيانات الدخول. راجع مفتاح API أو اسم مستخدم وكلمة مرور SMTP.",
+  "emailSender.testError.EMAIL_TEST_SENDER_REJECTED":
+    "رفض المزوّد المُرسِل. تحقّق من نطاق الإرسال أو عنوان المُرسِل.",
+  "emailSender.testError.EMAIL_TEST_RATE_LIMITED":
+    "رسائل اختبار كثيرة. المسموح 5 رسائل في الساعة؛ حاول لاحقاً.",
+  "emailSender.testError.EMAIL_TEST_NOT_CONFIGURED":
+    "خيار البريد المختار غير مكتمل الإعداد. احفظ إعداداته أولاً.",
+  "emailSender.testError.EMAIL_TEST_HOST_FORBIDDEN":
+    "خادم SMTP يشير إلى عنوان داخلي أو غير مسموح. استخدم خادماً عاماً.",
+  "emailSender.testError.EMAIL_TEST_CREDENTIAL_UNREADABLE":
+    "تعذّرت قراءة بيانات الدخول المحفوظة. أدخلها مرة أخرى واحفظ.",
+  "emailSender.testError.EMAIL_TEST_RESERVATION_FAILED":
+    "تعذّر بدء الاختبار. حاول مرة أخرى بعد قليل.",
+  "emailSender.testError.EMAIL_TEST_PROVIDER_ERROR":
+    "رفض مزوّد البريد الرسالة. راجع الإعدادات وحاول مرة أخرى.",
+  "emailSender.logo.save": "حفظ الشعار",
+  "emailSender.logo.saved": "تم حفظ شعار البريد.",
+  "emailSender.logo.saveError": "تعذّر حفظ شعار البريد.",
 };

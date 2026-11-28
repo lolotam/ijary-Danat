@@ -304,6 +304,40 @@ describe("Resend webhook routing & D14 secret rotation", () => {
     expect(store.notifications[0].state).toBe("needs_review");
   });
 
+  it("company route skips an unreadable previous version and still verifies the current secret", async () => {
+    store.providerConfigs.push({
+      id: "pc-a",
+      company_id: COMPANY_A,
+      provider: "resend",
+      is_enabled: true,
+      secrets_version: 2,
+    });
+    seedSecret(COMPANY_A, "pc-a", SECRET_A_V1, 1);
+    seedSecret(COMPANY_A, "pc-a", SECRET_A_V2, 2);
+    // Damage version 1 so it cannot be decrypted.
+    store.secrets[0].auth_tag = encodeByteaHex(Buffer.alloc(16));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    store.notifications.push({
+      id: "notif-a-cur",
+      company_id: COMPANY_A,
+      state: "sent",
+      provider_message_id: "em_a_cur",
+      failure_reason: null,
+    });
+
+    const req = signedWebhookRequest(
+      `https://ijary.app/api/public/webhooks/resend/${COMPANY_A}`,
+      SECRET_A_V2,
+      "em_a_cur",
+      "svix_a_cur",
+    );
+    const res = await handleCompanyResendWebhook(req, COMPANY_A);
+    expect(res.status).toBe(200);
+    expect(warn).toHaveBeenCalledWith("RESEND_WEBHOOK_SECRET_UNREADABLE", { version: 1 });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(SECRET_A_V1);
+    warn.mockRestore();
+  });
+
   it("company route refuses the previous secret once the 72h grace window has passed", async () => {
     store.providerConfigs.push({
       id: "pc-a",

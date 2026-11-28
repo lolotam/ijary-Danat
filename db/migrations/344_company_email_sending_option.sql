@@ -28,7 +28,8 @@
 -- Rollback:
 --   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid);
 --   drop function if exists public.reserve_platform_email_test(uuid, text, int);
---   drop function if exists public.reserve_company_email_test(text, text, int);
+--   drop function if exists public.reserve_company_email_test(uuid, text, text, int);
+--   drop table if exists public.email_test_reservations;
 --   drop trigger if exists provider_configs_guard_email_rows on public.provider_configs;
 --   drop function if exists public.tg_provider_configs_guard_email_rows();
 --   drop trigger if exists companies_guard_email_sending_option on public.companies;
@@ -130,8 +131,10 @@ create trigger provider_configs_guard_email_rows
 -- Backfill: keep companies that already send through their own provider
 ------------------------------------------------------------
 
--- A company whose enabled resend/smtp row already holds its own encrypted
--- secret keeps sending through it; the primary row wins, Resend on a tie.
+-- A company whose enabled resend/smtp row is usable keeps sending through it;
+-- the primary row wins, Resend on a tie. "Usable" is the resolver's rule
+-- (`ownRowUsable` in `src/fns/emailSender.server.ts`): its own credential at
+-- the current version, a nonblank From, and for SMTP a typed host and port.
 -- Rows still on env references (`secrets_version = 0`) never qualified as a
 -- company's own sender, so those companies stay on `platform`.
 update public.companies c
@@ -143,6 +146,27 @@ update public.companies c
      where pc.provider::text in ('resend', 'smtp')
        and pc.is_enabled
        and pc.secrets_version > 0
+       and nullif(btrim(pc.from_email), '') is not null
+       -- Company sends drop every `*_env` key, so an SMTP host or port that
+       -- lives only in the environment never reaches the transport.
+       and (
+         pc.provider::text <> 'smtp'
+         or (
+           nullif(btrim(pc.config->>'host'), '') is not null
+           and (
+             nullif(btrim(pc.config->>'port'), '') is not null
+             or pc.config->>'port_env' is null
+           )
+         )
+       )
+       and exists (
+         select 1
+           from public.company_secrets cs
+          where cs.owner_kind = 'email'
+            and cs.owner_id = pc.id
+            and cs.version = pc.secrets_version
+            and cs.name = case pc.provider::text when 'resend' then 'api_key' else 'password' end
+       )
      order by pc.company_id, pc.is_primary desc, (pc.provider::text = 'resend') desc
   ) pick
  where pick.company_id = c.id
@@ -295,11 +319,64 @@ grant execute on function public.save_company_email_settings(text, text, jsonb, 
 -- and writes its own attempt row in the same transaction, so at most
 -- `p_limit` sends start per hour. Refused attempts write nothing.
 
+-- The company counter lives in its own table rather than in `audit_logs`:
+-- `write_audit` is granted to `authenticated` with a caller-chosen action and
+-- `audit_logs_insert_own` lets a signed-in user insert rows directly, so any
+-- staff account could exhaust its company's quota by writing attempt rows.
+-- Only `company_service` (the server) may insert here.
+create table if not exists public.email_test_reservations (
+  id         uuid primary key default gen_random_uuid(),
+  company_id uuid not null references public.companies(id),
+  -- The admin who pressed "send test": the company_service JWT has no `sub`,
+  -- so the server passes the actor explicitly.
+  actor_id   uuid not null references auth.users(id) on delete cascade,
+  recipient  text not null,
+  option     text not null check (option in ('platform', 'resend', 'smtp')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists email_test_reservations_company_created_idx
+  on public.email_test_reservations (company_id, created_at);
+create index if not exists email_test_reservations_actor_idx
+  on public.email_test_reservations (actor_id);
+
+alter table public.email_test_reservations enable row level security;
+alter table public.email_test_reservations force row level security;
+
+revoke all on public.email_test_reservations
+  from public, anon, authenticated, company_service, service_role;
+grant select, insert on public.email_test_reservations to company_service;
+grant all on public.email_test_reservations to service_role;
+
+drop policy if exists email_test_reservations_select_company on public.email_test_reservations;
+create policy email_test_reservations_select_company on public.email_test_reservations
+  for select to authenticated, company_service
+  using (company_id = (select public.current_company_id()));
+
+drop policy if exists email_test_reservations_insert_company on public.email_test_reservations;
+create policy email_test_reservations_insert_company on public.email_test_reservations
+  for insert to company_service
+  with check (company_id = (select public.current_company_id()));
+
+drop policy if exists email_test_reservations_service_role_all on public.email_test_reservations;
+create policy email_test_reservations_service_role_all on public.email_test_reservations
+  for all to service_role
+  using (true)
+  with check (true);
+
 /*
- * يحجز محاولة إرسال بريد اختبار للشركة الحالية بحد `p_limit` في الساعة، أو يرفع
- * `EMAIL_TEST_RATE_LIMITED`.
+ * يحجز محاولة إرسال بريد اختبار للشركة الحالية باسم المشرف `p_actor_id` بحد
+ * `p_limit` في الساعة، أو يرفع `EMAIL_TEST_RATE_LIMITED`.
+ *
+ * The actor must be a profile of the current company, so a reservation always
+ * names a real staff member of the company it counts against.
  */
-create or replace function public.reserve_company_email_test(p_to text, p_option text, p_limit int)
+create or replace function public.reserve_company_email_test(
+  p_actor_id uuid,
+  p_to text,
+  p_option text,
+  p_limit int
+)
 returns void
 language plpgsql
 security invoker
@@ -312,24 +389,32 @@ begin
   if v_company is null then
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
   end if;
+  if p_actor_id is null or not exists (
+    select 1 from public.profiles where id = p_actor_id and company_id = v_company
+  ) then
+    raise exception 'EMAIL_TEST_ACTOR_REQUIRED' using errcode = '42501';
+  end if;
   perform pg_advisory_xact_lock(hashtext('email_test:company:' || v_company::text));
   select count(*) into v_count
-    from public.audit_logs
+    from public.email_test_reservations
    where company_id = v_company
-     and action = 'email_settings.test.attempt'
      and created_at >= now() - interval '1 hour';
   if v_count >= p_limit then
     raise exception 'EMAIL_TEST_RATE_LIMITED' using errcode = 'P0001';
   end if;
+  insert into public.email_test_reservations (company_id, actor_id, recipient, option)
+  values (v_company, p_actor_id, p_to, p_option);
   perform public.write_audit(
     'email_settings.test.attempt', 'company', v_company, null,
-    jsonb_build_object('to', p_to, 'option', p_option), 'success'
+    jsonb_build_object('to', p_to, 'option', p_option, 'initiated_by', p_actor_id), 'success'
   );
 end;
 $$;
 
-revoke execute on function public.reserve_company_email_test(text, text, int) from public, anon, authenticated;
-grant execute on function public.reserve_company_email_test(text, text, int) to company_service;
+revoke execute on function public.reserve_company_email_test(uuid, text, text, int)
+  from public, anon, authenticated;
+grant execute on function public.reserve_company_email_test(uuid, text, text, int)
+  to company_service;
 
 /*
  * يحجز محاولة إرسال بريد اختبار من مُرسِل المنصة لمشرف المنصة بحد `p_limit` في الساعة،
@@ -349,6 +434,10 @@ begin
     from public.platform_audit_log
    where actor_id = p_actor_id
      and action = 'platform.email.test.attempt'
+     -- `write_audit` also inserts here during a support session, with the
+     -- company set and a caller-chosen action; only rows this function wrote
+     -- (no company) count.
+     and company_id is null
      and created_at >= now() - interval '1 hour';
   if v_count >= p_limit then
     raise exception 'EMAIL_TEST_RATE_LIMITED' using errcode = 'P0001';

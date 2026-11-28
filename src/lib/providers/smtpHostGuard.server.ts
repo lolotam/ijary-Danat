@@ -76,15 +76,16 @@ export function isForbiddenSmtpAddress(address: string): boolean {
 }
 
 /**
- * يتحقق من منفذ وخادم SMTP الذي كتبته الشركة ويعيد عنواناً عاماً واحداً للاتصال به.
+ * يتحقق من منفذ وخادم SMTP الذي كتبته الشركة ويعيد كل عناوينه العامة بترتيب DNS للاتصال بها.
  *
  * Every resolved address must be public, not just the first: a name that
  * resolves to one public and one private address would otherwise let the
- * connector pick the private one. The caller connects to the returned address
- * (pinning), so a DNS answer that changes between check and connect
- * (rebinding) cannot redirect the socket.
+ * connector pick the private one. The caller connects only to the returned
+ * literals (pinning), so a DNS answer that changes between check and connect
+ * (rebinding) cannot redirect the socket; the whole list is returned so the
+ * sender can fail over to a later record without resolving the name again.
  */
-export async function resolveSafeSmtpAddress(host: string, port: number): Promise<string> {
+export async function resolveSafeSmtpAddresses(host: string, port: number): Promise<string[]> {
   if (!(ALLOWED_SMTP_PORTS as readonly number[]).includes(port)) {
     throw new Error(`${SMTP_HOST_FORBIDDEN}: port ${port} is not an SMTP port.`);
   }
@@ -94,5 +95,5 @@ export async function resolveSafeSmtpAddress(host: string, port: number): Promis
   if (addresses.length === 0 || addresses.some(isForbiddenSmtpAddress)) {
     throw new Error(`${SMTP_HOST_FORBIDDEN}: the SMTP host points to a private address.`);
   }
-  return addresses[0];
+  return addresses;
 }

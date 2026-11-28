@@ -7,20 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { sendCompanyTestEmail } from "@/fns/companyEmailSettings";
 import { useI18n } from "@/i18n/provider";
+import { emailTestErrorKey } from "@/lib/emailTestErrors";
 
 const testRecipientSchema = z.string().trim().email();
-
-/**
- * يترجم رموز أخطاء إرسال البريد الاختباري إلى رسائل مفهومة للمستخدم.
- */
-function mapTestEmailError(raw: string | undefined, t: (key: string) => string): string {
-  if (!raw) return t("emailSender.test.failed");
-  if (raw.includes("EMAIL_TEST_RATE_LIMITED")) return t("emailSender.error.rateLimited");
-  if (raw.includes("EMAIL_SECRET_REQUIRED")) return t("emailSender.error.secretRequired");
-  if (raw.includes("SMTP_HOST_FORBIDDEN")) return t("emailSender.error.hostForbidden");
-  if (raw.includes("EMAIL_TEST_AUTH_FAILED")) return t("emailSender.error.authFailed");
-  return t("emailSender.test.failed");
-}
 
 /**
  * نموذج إرسال بريد اختباري متزامن عبر الخيار المحفوظ للشركة.
@@ -50,11 +39,11 @@ export function CompanyEmailTestForm({ disabled }: { disabled?: boolean }) {
       if (response.ok) {
         setResult({ ok: true, message: t("emailSender.test.success") });
       } else {
-        setResult({ ok: false, message: mapTestEmailError(response.error, t) });
+        setResult({ ok: false, message: t(emailTestErrorKey(response.error)) });
       }
-    } catch (error) {
-      const raw = error instanceof Error ? error.message : undefined;
-      setResult({ ok: false, message: mapTestEmailError(raw, t) });
+    } catch {
+      // A thrown error (network, permission) carries no code worth showing.
+      setResult({ ok: false, message: t("emailSender.test.failed") });
     } finally {
       setSending(false);
     }

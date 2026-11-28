@@ -11,10 +11,12 @@ import {
 import { RESEND_WEBHOOK_SECRET_NAME } from "@/fns/emailSenderStatus";
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Json } from "@/integrations/supabase/database.types";
+import type { EmailTestErrorCode, EmailTestResult } from "@/lib/emailTestErrors";
+import { emailTestFailureCode } from "@/lib/providers/emailTestFailure.server";
 import { sendWithResend } from "@/lib/providers/resend";
-import { DECRYPTED_SECRET_KEY } from "@/lib/providers/types";
+import { EMAIL_SENDER_NOT_CONFIGURED } from "@/lib/providers/types";
 import { sendWithSmtp } from "@/lib/providers/smtp";
-import { resolveSafeSmtpAddress, SMTP_HOST_FORBIDDEN } from "@/lib/providers/smtpHostGuard.server";
+import { resolveSafeSmtpAddresses } from "@/lib/providers/smtpHostGuard.server";
 import { encryptSecret, last4 } from "@/lib/secrets.server";
 
 /*
@@ -137,7 +139,7 @@ async function smtpPayload(
   requireSecret(password, stored, EMAIL_SECRET_NAMES.smtp, "SMTP password");
   const host = input.host.trim();
   // Refused at save as well as at connect, so a forbidden host is never stored.
-  await resolveSafeSmtpAddress(host, input.port);
+  await resolveSafeSmtpAddresses(host, input.port);
 
   return {
     fromEmail: input.fromEmail.trim(),
@@ -187,50 +189,6 @@ export async function saveCompanyEmailSettingsForCompany(
 }
 
 /**
- * يحوّل فشل اختبار SMTP إلى رمز ثابت بدل نص مكتبة الاتصال.
- *
- * The raw nodemailer text (ECONNREFUSED vs timeout vs banner) tells a caller
- * whether something answers at a host and port, which turns the test button
- * into a port scanner; a fixed code keeps only what the admin can act on.
- */
-function smtpTestFailureCode(error: unknown): string {
-  const message = error instanceof Error ? error.message : "";
-  const code = (error as { code?: unknown } | null)?.code;
-  if (message.startsWith(SMTP_HOST_FORBIDDEN)) return SMTP_HOST_FORBIDDEN;
-  if (code === "EAUTH") return "EMAIL_TEST_AUTH_FAILED";
-  return "EMAIL_TEST_FAILED";
-}
-
-/**
- * يجمع قيم الأسرار الفعلية التي يحملها إعداد المزوّد، لتُحذف من أي رسالة خطأ.
- *
- * Pattern redaction alone misses an SMTP password (no fixed prefix), and some
- * SMTP libraries echo the AUTH exchange into their error text.
- */
-function secretValuesOf(config: unknown): string[] {
-  const values: string[] = [];
-  const record = (config ?? {}) as Record<string, unknown>;
-  const decrypted = record[DECRYPTED_SECRET_KEY];
-  if (typeof decrypted === "string" && decrypted.length > 0) values.push(decrypted);
-  const envName = record.secret_env;
-  const fromEnv = typeof envName === "string" ? process.env[envName] : undefined;
-  if (fromEnv) values.push(fromEnv);
-  return values;
-}
-
-/**
- * يزيل الأسرار المعروفة وأي نمط قد يشبه سرّاً من رسالة الخطأ قبل إعادتها إلى المتصفح.
- */
-function sanitizeTestEmailError(error: unknown, secrets: string[]): string {
-  let raw = error instanceof Error ? error.message : String(error);
-  for (const secret of secrets) raw = raw.split(secret).join("[redacted]");
-  return raw
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/re_[A-Za-z0-9_]+/g, "[redacted]")
-    .replace(/whsec_[A-Za-z0-9+/=]+/g, "[redacted]");
-}
-
-/**
  * يبني رسالة الاختبار الثنائية اللغة (عربي / إنجليزي).
  */
 function buildTestEmailHtml(): { subject: string; html: string; text: string } {
@@ -248,73 +206,137 @@ function buildTestEmailHtml(): { subject: string; html: string; text: string } {
 }
 
 /**
+ * يقرأ خيار الإرسال المحفوظ للشركة، ليُسجَّل مع الحجز قبل حسم المُرسِل.
+ */
+async function readSendingOption(
+  db: ReturnType<typeof companyClient>,
+  companyId: string,
+): Promise<"platform" | "resend" | "smtp"> {
+  const { data, error } = await db
+    .from("companies")
+    .select("email_sending_option")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (error || !data) throw new Error("EMAIL_TEST_OPTION_READ_FAILED");
+  const option = data.email_sending_option;
+  return option === "resend" || option === "smtp" ? option : "platform";
+}
+
+/**
+ * يحجز خانة من حصة الساعة باسم المشرف، ويعيد رمز الرفض الثابت إن لم يُحجز.
+ *
+ * The count and the reservation run in one locked transaction, so a burst of
+ * concurrent requests cannot all pass the hourly limit. The database message
+ * is never returned or logged: it can name tables and constraint values.
+ */
+async function reserveTestSlot(
+  db: ReturnType<typeof companyClient>,
+  companyId: string,
+  actorId: string,
+  to: string,
+): Promise<{ option: "platform" | "resend" | "smtp" } | { error: EmailTestErrorCode }> {
+  try {
+    const option = await readSendingOption(db, companyId);
+    const { error } = await db.rpc("reserve_company_email_test", {
+      p_actor_id: actorId,
+      p_to: to,
+      p_option: option,
+      p_limit: TEST_EMAIL_HOURLY_LIMIT,
+    });
+    if (!error) return { option };
+    if (error.message.includes("EMAIL_TEST_RATE_LIMITED"))
+      return { error: "EMAIL_TEST_RATE_LIMITED" };
+  } catch {
+    // Falls through to the fixed reservation failure below.
+  }
+  console.error("EMAIL_TEST_RESERVATION_FAILED", { companyId });
+  return { error: "EMAIL_TEST_RESERVATION_FAILED" };
+}
+
+/**
+ * يحسم مُرسِل الشركة ويرسل رسالة الاختبار، ويعيد النتيجة برمز ثابت عند الفشل.
+ *
+ * Runs after the reservation, so a missing or undecryptable credential is
+ * counted and audited like any other failed attempt.
+ */
+async function deliverTestEmail(
+  companyId: string,
+  to: string,
+): Promise<{ option?: "platform" | "resend" | "smtp"; result: EmailTestResult }> {
+  let sender: Awaited<ReturnType<typeof resolveEmailSender>>;
+  try {
+    sender = await resolveEmailSender({ companyId, locale: "ar" });
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    return {
+      result: {
+        ok: false,
+        error:
+          code === EMAIL_SENDER_NOT_CONFIGURED
+            ? "EMAIL_TEST_NOT_CONFIGURED"
+            : "EMAIL_TEST_CREDENTIAL_UNREADABLE",
+      },
+    };
+  }
+  const provider = sender.providers[0];
+  if (!provider || sender.mode === "none") {
+    return { option: sender.option, result: { ok: false, error: "EMAIL_TEST_NOT_CONFIGURED" } };
+  }
+
+  const content = buildTestEmailHtml();
+  const message = {
+    config: provider.config,
+    from: provider.from,
+    to: [to],
+    subject: content.subject,
+    body: content.html,
+    text: content.text,
+    ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
+  };
+  try {
+    if (provider.provider === "resend") await sendWithResend(message);
+    else await sendWithSmtp(message);
+    return { option: sender.option, result: { ok: true } };
+  } catch (error) {
+    return { option: sender.option, result: { ok: false, error: emailTestFailureCode(error) } };
+  }
+}
+
+/**
  * يرسل رسالة اختبار متزامنة عبر خيار البريد المحفوظ للشركة، مع حدّ 5 رسائل في الساعة وتدقيق كل محاولة.
+ *
+ * Returns only `{ ok }` or a fixed `EMAIL_TEST_*` code, never provider or
+ * database text. An outcome audit that fails to write is logged with a fixed
+ * code and does not turn a delivered test into an error: the attempt itself is
+ * already recorded by the reservation.
  */
 export async function sendCompanyTestEmailForCompany(
   companyId: string,
   actorId: string,
   input: SendCompanyTestEmailInput,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<EmailTestResult> {
   const db = companyClient(companyId);
-  const sender = await resolveEmailSender({ companyId, locale: "ar" });
-  const provider = sender.providers[0];
+  const reservation = await reserveTestSlot(db, companyId, actorId, input.to);
+  if ("error" in reservation) return { ok: false, error: reservation.error };
 
-  // Count and reservation run in one locked transaction, so a burst of
-  // concurrent requests cannot all pass the hourly limit.
-  const { error: reserveError } = await db.rpc("reserve_company_email_test", {
-    p_to: input.to,
-    p_option: sender.option,
-    p_limit: TEST_EMAIL_HOURLY_LIMIT,
-  });
-  if (reserveError) {
-    if (reserveError.message.includes("EMAIL_TEST_RATE_LIMITED")) {
-      throw new Error("EMAIL_TEST_RATE_LIMITED");
-    }
-    throw new Error(`Rate limit reservation failed: ${reserveError.message}`);
-  }
-
-  let ok = false;
-  let errorMessage: string | undefined;
-
-  if (!provider || sender.mode === "none") {
-    errorMessage = sender.reason ?? "Email sender is not configured.";
-  } else {
-    const content = buildTestEmailHtml();
-    try {
-      const message = {
-        config: provider.config,
-        from: provider.from,
-        to: [input.to],
-        subject: content.subject,
-        body: content.html,
-        text: content.text,
-        ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
-      };
-      if (provider.provider === "resend") {
-        await sendWithResend(message);
-      } else {
-        await sendWithSmtp(message);
-      }
-      ok = true;
-    } catch (error) {
-      errorMessage =
-        provider.provider === "smtp"
-          ? smtpTestFailureCode(error)
-          : sanitizeTestEmailError(error, secretValuesOf(provider.config));
-    }
-  }
-
+  const { option, result } = await deliverTestEmail(companyId, input.to);
   const { error: auditError } = await db.rpc("write_audit", {
     p_action: "email_settings.test",
     p_entity_type: "company",
     p_entity_id: companyId,
     p_before: null,
-    p_after: { to: input.to, option: sender.option, ok },
-    p_result: ok ? "success" : "failure",
-    p_error_code: ok ? null : "EMAIL_TEST_FAILED",
+    // `initiated_by`: write_audit ignores `p_actor_id` for company_service.
+    p_after: {
+      to: input.to,
+      option: option ?? reservation.option,
+      ok: result.ok,
+      initiated_by: actorId,
+    },
+    p_result: result.ok ? "success" : "failure",
+    p_error_code: result.ok ? null : result.error,
     p_actor_id: actorId,
   });
-  if (auditError) throw new Error(`Audit log write failed: ${auditError.message}`);
+  if (auditError) console.error("EMAIL_TEST_AUDIT_FAILED", { companyId });
 
-  return ok ? { ok: true } : { ok: false, error: errorMessage };
+  return result;
 }

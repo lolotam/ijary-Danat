@@ -2,32 +2,68 @@ import { describe, expect, it } from "vitest";
 
 import {
   PREVIOUS_WEBHOOK_SECRET_GRACE_MS,
-  selectVerifiableSecretRows,
+  selectVerifiableSecrets,
+  type DecryptedWebhookSecret,
 } from "@/routes/api/public/webhooks/resend.$companyId";
 
 const NOW = Date.parse("2026-11-28T12:00:00Z");
+const OLD = "2026-01-01T00:00:00Z";
 
 /**
- * يبني صفّي إصدار حالي (أُنشئ قبل `ageMs`) وإصدار سابق لسرّ الويب هوك.
+ * يبني إصداراً مفكوكاً من سرّ الويب هوك، أُنشئ قبل `ageMs` من الآن.
  */
-function rows(ageMs: number) {
-  return [
-    { version: 3, created_at: new Date(NOW - ageMs).toISOString() },
-    { version: 2, created_at: "2026-01-01T00:00:00Z" },
-  ];
+function secret(version: number, value: string, ageMs: number): DecryptedWebhookSecret {
+  return { version, value, created_at: new Date(NOW - ageMs).toISOString() };
 }
 
-describe("selectVerifiableSecretRows (company Resend webhook rotation)", () => {
+describe("selectVerifiableSecrets (company Resend webhook rotation)", () => {
   it.each([
-    ["inside the grace window keeps the previous secret", 60_000, [3, 2]],
-    ["past the grace window drops the previous secret", PREVIOUS_WEBHOOK_SECRET_GRACE_MS + 1, [3]],
+    ["inside the grace window keeps the previous secret", 60_000, ["whsec_new", "whsec_old"]],
+    [
+      "past the grace window drops the previous secret",
+      PREVIOUS_WEBHOOK_SECRET_GRACE_MS + 1,
+      ["whsec_new"],
+    ],
   ])("%s", (_label, ageMs, expected) => {
-    expect(selectVerifiableSecretRows(rows(ageMs), 3, NOW).map((row) => row.version)).toEqual(
-      expected,
-    );
+    const rows = [
+      secret(3, "whsec_new", ageMs),
+      { version: 2, value: "whsec_old", created_at: OLD },
+    ];
+    expect(selectVerifiableSecrets(rows, 3, NOW)).toEqual(expected);
   });
 
-  it("accepts nothing when the current version row is missing", () => {
-    expect(selectVerifiableSecretRows([rows(0)[1]], 3, NOW)).toEqual([]);
+  it("accepts nothing when the current version is missing or unreadable", () => {
+    expect(
+      selectVerifiableSecrets([{ version: 2, value: "whsec_old", created_at: OLD }], 3, NOW),
+    ).toEqual([]);
+  });
+
+  it("skips re-saved copies of the current key and keeps the prior distinct key", () => {
+    // v4 and v5 are ordinary re-saves that copied the v3 key forward.
+    const rows = [
+      secret(5, "whsec_new", 1_000),
+      secret(4, "whsec_new", 2_000),
+      secret(3, "whsec_new", 3_000),
+      { version: 2, value: "whsec_old", created_at: OLD },
+    ];
+    expect(selectVerifiableSecrets(rows, 5, NOW)).toEqual(["whsec_new", "whsec_old"]);
+  });
+
+  it("measures the grace window from when the current key first appeared, not the last re-save", () => {
+    const rows = [
+      secret(4, "whsec_new", 1_000),
+      secret(3, "whsec_new", PREVIOUS_WEBHOOK_SECRET_GRACE_MS + 1),
+      { version: 2, value: "whsec_old", created_at: OLD },
+    ];
+    expect(selectVerifiableSecrets(rows, 4, NOW)).toEqual(["whsec_new"]);
+  });
+
+  it("uses the newest readable older key when an older version was skipped as unreadable", () => {
+    // v2 failed to decrypt and is absent; v1 is the newest readable distinct key.
+    const rows = [
+      secret(3, "whsec_new", 1_000),
+      { version: 1, value: "whsec_first", created_at: OLD },
+    ];
+    expect(selectVerifiableSecrets(rows, 3, NOW)).toEqual(["whsec_new", "whsec_first"]);
   });
 });

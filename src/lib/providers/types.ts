@@ -294,12 +294,14 @@ export function requiredEnv(config: Json, key: string): string {
  *
  * A password may legitimately start or end with a space, and the save path
  * stores it untouched; trimming here would make a saved password fail SMTP
- * authentication. Only an empty string counts as absent.
+ * authentication. A value of spaces only counts as absent, the same rule the
+ * save path and the settings form apply, so nothing can store a password that
+ * this reader would then send differently.
  */
 export function verbatimDecryptedSecret(config: Json): string | null {
   if (!config || Array.isArray(config) || typeof config !== "object") return null;
   const value = config[DECRYPTED_SECRET_KEY];
-  return typeof value === "string" && value !== "" ? value : null;
+  return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
 /**

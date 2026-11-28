@@ -28,7 +28,7 @@ import { decryptSecret } from "@/lib/secrets.server";
  */
 
 /** المزوّدان اللذان يرسلان البريد. */
-const EMAIL_PROVIDERS = ["resend", "smtp"] as const;
+export const EMAIL_PROVIDERS = ["resend", "smtp"] as const;
 
 export type EmailProviderKind = (typeof EMAIL_PROVIDERS)[number];
 
@@ -87,6 +87,13 @@ export interface EmailSenderStatus {
     webhookSecret?: string;
     password?: string;
   };
+  /**
+   * عنوان المُرسِل المحفوظ في صف كل مزوّد خاص، كلٌّ على حدة.
+   *
+   * The form keeps one From draft per provider; one shared value would carry
+   * the Resend address into the SMTP panel (or back) on a switch.
+   */
+  savedFrom: { resend?: string; smtp?: string };
   /** إعدادات خادم SMTP غير السرية إن وُجدت. */
   smtp?: {
     host: string;
@@ -202,9 +209,28 @@ export function isPlatformEmailAvailable(): boolean {
 }
 
 /**
+ * هل صف مُرسِل الشركة صالح للإرسال كما يتطلّبه المُرسِل فعلاً؟
+ *
+ * Enabled and holding its own encrypted credentials (`secrets_version > 0`).
+ * An SMTP row also needs a typed host, and a typed port when it names one
+ * through `port_env`: company sends drop every `*_env` key (`ownConfigFields`),
+ * so a host or port that lives only in the environment would never reach the
+ * transport. Migration 344's backfill applies the same rule. A blank From is
+ * not checked here on purpose: the send then fails with "sender address is not
+ * configured" (visible and retried) instead of being skipped; the status marks
+ * it not configured. The credential row itself is checked where it is read.
+ */
+export function ownRowUsable(row: EmailProviderRow): boolean {
+  if (!row.is_enabled || (row.secrets_version ?? 0) <= 0) return false;
+  if (row.provider !== "smtp") return true;
+  if (!configValue(row.config, "host")) return false;
+  return Boolean(configValue(row.config, "port")) || !configValue(row.config, "port_env");
+}
+
+/**
  * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
  */
-async function planSender(
+export async function planSender(
   db: SupabaseClient<Database>,
   companyId: string,
   locale: LocaleCode,
@@ -235,9 +261,7 @@ async function planSender(
     };
   }
 
-  const ownRow = ownProviders.find(
-    (row) => row.provider === identity.option && row.is_enabled && (row.secrets_version ?? 0) > 0,
-  );
+  const ownRow = ownProviders.find((row) => row.provider === identity.option && ownRowUsable(row));
   if (!ownRow) {
     return {
       option: identity.option,
@@ -333,12 +357,16 @@ async function ownProvider(
  * يحسم مُرسِل البريد للشركة مع أسرارها مفكوكة، جاهزاً للإرسال.
  *
  * Reads `companies.email_sending_option` and resolves only that path — no
- * silent fallback between an own option and the platform sender.
+ * silent fallback between an own option and the platform sender. With
+ * `requiredOption`, a company on any other option gets the `none` result
+ * before any credential is read or decrypted (the mailbox send needs the
+ * company's own Resend and nothing else).
  */
 export async function resolveEmailSender(input: {
   companyId: string;
   locale: LocaleCode;
   ownProviders?: EmailProviderRow[];
+  requiredOption?: EmailSendingOption;
 }): Promise<ResolvedEmailSender> {
   const db = companyClient(input.companyId);
   let ownProviders = input.ownProviders;
@@ -353,6 +381,17 @@ export async function resolveEmailSender(input: {
   }
 
   const plan = await planSender(db, input.companyId, input.locale, ownProviders);
+
+  if (input.requiredOption && plan.option !== input.requiredOption) {
+    return {
+      option: plan.option,
+      mode: "none",
+      reason: "own_not_configured",
+      providers: [],
+      from: null,
+      replyTo: plan.replyTo,
+    };
+  }
 
   if (plan.mode === "own" && plan.ownRow) {
     const provider = await ownProvider(db, plan.ownRow);
@@ -388,97 +427,5 @@ export async function resolveEmailSender(input: {
     providers: [],
     from: null,
     replyTo: plan.replyTo,
-  };
-}
-
-/**
- * يقرأ آخر 4 محارف من أسرار البريد المحفوظة عند الإصدار الحالي لكل صف مزوّد.
- *
- * Selects only `name` and `last4` — never ciphertext or plaintext.
- */
-async function readEmailLast4(
-  db: SupabaseClient<Database>,
-  rows: EmailProviderRow[],
-): Promise<EmailSenderStatus["last4"]> {
-  const result: EmailSenderStatus["last4"] = {};
-  for (const row of rows) {
-    if ((row.secrets_version ?? 0) <= 0) continue;
-    const { data, error } = await db
-      .from("company_secrets")
-      .select("name, last4")
-      .eq("owner_kind", "email")
-      .eq("owner_id", row.id)
-      .eq("version", row.secrets_version);
-    if (error) throw new Error(`company_secrets last4 read failed: ${error.message}`);
-    for (const secret of data ?? []) {
-      if (!secret.last4) continue;
-      if (row.provider === "resend" && secret.name === EMAIL_SECRET_NAMES.resend) {
-        result.apiKey = secret.last4;
-      }
-      if (row.provider === "resend" && secret.name === RESEND_WEBHOOK_SECRET_NAME) {
-        result.webhookSecret = secret.last4;
-      }
-      if (row.provider === "smtp" && secret.name === EMAIL_SECRET_NAMES.smtp) {
-        result.password = secret.last4;
-      }
-    }
-  }
-  return result;
-}
-
-/**
- * يستخرج إعدادات SMTP غير السرية للعرض في واجهة الإعدادات.
- */
-function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | undefined {
-  const smtpRow = rows.find((row) => row.provider === "smtp");
-  if (!smtpRow) return undefined;
-  const host = configValue(smtpRow.config, "host");
-  if (!host) return undefined;
-  const portRaw = configValue(smtpRow.config, "port");
-  const port = portRaw ? Number(portRaw) : 587;
-  const user = configValue(smtpRow.config, "user") ?? "";
-  return {
-    host,
-    port: Number.isFinite(port) ? port : 587,
-    user,
-  };
-}
-
-/**
- * يقرأ حالة مُرسِل البريد للشركة: الخيار، والوضع، والسبب، وآخر 4 محارف فقط.
- *
- * Never selects or returns ciphertext or plaintext secrets.
- */
-export async function getEmailSenderStatus(
-  companyId: string,
-  locale: LocaleCode,
-): Promise<EmailSenderStatus> {
-  const db = companyClient(companyId);
-  const { data, error } = await db
-    .from("provider_configs")
-    .select("*")
-    .in("provider", [...EMAIL_PROVIDERS]);
-  if (error) throw new Error(`provider_configs read failed: ${error.message}`);
-
-  const rows = (data ?? []) as EmailProviderRow[];
-  const plan = await planSender(db, companyId, locale, rows);
-  const last4 = await readEmailLast4(db, rows);
-  const smtp = readSmtpPreview(rows);
-
-  return {
-    option: plan.option,
-    mode: plan.mode,
-    ...(plan.reason ? { reason: plan.reason } : {}),
-    from: plan.from,
-    replyTo: plan.replyTo,
-    configured: plan.mode !== "none",
-    // Read independently of the saved option, so a company on its own sender
-    // is not offered a platform sender that cannot deliver.
-    platformAvailable: isPlatformEmailAvailable(),
-    last4,
-    ...(smtp ? { smtp } : {}),
-    // Returned for every option: the admin registers this URL in Resend to get
-    // the webhook secret that the first Resend save requires.
-    webhookPath: `/api/public/webhooks/resend/${companyId}`,
   };
 }

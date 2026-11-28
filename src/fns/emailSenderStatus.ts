@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-import { getEmailSenderStatus } from "@/fns/emailSender.server";
+import { getEmailSenderStatus } from "@/fns/emailSenderStatus.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { requirePermission } from "@/fns/requirePermission";

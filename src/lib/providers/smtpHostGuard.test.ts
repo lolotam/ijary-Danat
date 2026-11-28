@@ -1,0 +1,95 @@
+/**
+ * يثبت أن خادم SMTP الذي تكتبه الشركة لا يصل إلى الشبكة الداخلية للمنصة (SSRF).
+ *
+ * Regression for the 2026-11-28 review finding on the company "own SMTP"
+ * option: the host and port were used as typed, so a test send could probe
+ * internal services and read reachability back from the error text.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { lookup, createTransport } = vi.hoisted(() => ({
+  lookup: vi.fn(),
+  createTransport: vi.fn(() => ({ sendMail: vi.fn(async () => ({ messageId: "m1" })) })),
+}));
+vi.mock("node:dns/promises", () => ({ lookup }));
+vi.mock("nodemailer", () => ({ default: { createTransport } }));
+
+const { isForbiddenSmtpAddress, resolveSafeSmtpAddress } =
+  await import("@/lib/providers/smtpHostGuard.server");
+const { sendWithSmtp } = await import("@/lib/providers/smtp");
+const { DECRYPTED_SECRET_KEY } = await import("@/lib/providers/types");
+
+beforeEach(() => {
+  lookup.mockReset();
+  createTransport.mockClear();
+});
+
+describe("isForbiddenSmtpAddress", () => {
+  it.each([
+    ["127.0.0.1", true],
+    ["10.1.2.3", true],
+    ["172.17.0.2", true],
+    ["172.31.255.255", true],
+    ["192.168.1.10", true],
+    ["169.254.169.254", true],
+    ["100.64.0.1", true],
+    ["0.0.0.0", true],
+    ["255.255.255.255", true],
+    ["::1", true],
+    ["::", true],
+    ["fe80::1", true],
+    ["fd12:3456::1", true],
+    ["::ffff:127.0.0.1", true],
+    ["not-an-ip", true],
+    ["172.32.0.1", false],
+    ["8.8.8.8", false],
+    ["2a00:1450:4001::1", false],
+    ["::ffff:8.8.8.8", false],
+  ])("%s forbidden=%s", (address, forbidden) => {
+    expect(isForbiddenSmtpAddress(address)).toBe(forbidden);
+  });
+});
+
+describe("resolveSafeSmtpAddress", () => {
+  it("returns the public address a host resolves to", async () => {
+    lookup.mockResolvedValue([{ address: "203.0.113.10", family: 4 }]);
+    await expect(resolveSafeSmtpAddress("smtp.company.test", 587)).resolves.toBe("203.0.113.10");
+  });
+
+  it("refuses a name with any private answer, even beside a public one", async () => {
+    lookup.mockResolvedValue([
+      { address: "203.0.113.10", family: 4 },
+      { address: "10.0.0.5", family: 4 },
+    ]);
+    await expect(resolveSafeSmtpAddress("mixed.company.test", 587)).rejects.toThrow(
+      "SMTP_HOST_FORBIDDEN",
+    );
+  });
+
+  it("refuses a private IP literal without a DNS lookup", async () => {
+    await expect(resolveSafeSmtpAddress("127.0.0.1", 25)).rejects.toThrow("SMTP_HOST_FORBIDDEN");
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it.each([6379, 5432, 80])("refuses non-SMTP port %i", async (port) => {
+    await expect(resolveSafeSmtpAddress("203.0.113.10", port)).rejects.toThrow(
+      "SMTP_HOST_FORBIDDEN",
+    );
+  });
+});
+
+describe("sendWithSmtp with a company-typed host", () => {
+  it("never opens a connection to an internal service name", async () => {
+    lookup.mockResolvedValue([{ address: "172.18.0.4", family: 4 }]);
+    await expect(
+      sendWithSmtp({
+        config: { host: "redis", port: "587", [DECRYPTED_SECRET_KEY]: "pw" },
+        from: "a@company.test",
+        to: ["b@company.test"],
+        subject: "s",
+        body: "<p>x</p>",
+      } as never),
+    ).rejects.toThrow("SMTP_HOST_FORBIDDEN");
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+});

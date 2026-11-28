@@ -10,6 +10,7 @@ import type { Json } from "@/integrations/supabase/database.types";
 import { sendWithResend } from "@/lib/providers/resend";
 import { DECRYPTED_SECRET_KEY } from "@/lib/providers/types";
 import { sendWithSmtp } from "@/lib/providers/smtp";
+import { resolveSafeSmtpAddress, SMTP_HOST_FORBIDDEN } from "@/lib/providers/smtpHostGuard.server";
 import { encryptSecret, last4 } from "@/lib/secrets.server";
 
 /*
@@ -133,10 +134,13 @@ async function smtpPayload(
   const password = suppliedSecret(input.password);
   const stored = await existingSecretNames(companyId, "smtp");
   requireSecret(password, stored, EMAIL_SECRET_NAMES.smtp, "SMTP password");
+  const host = input.host.trim();
+  // Refused at save as well as at connect, so a forbidden host is never stored.
+  await resolveSafeSmtpAddress(host, input.port);
 
   return {
     fromEmail: input.fromEmail.trim(),
-    config: { host: input.host.trim(), port: String(input.port), user: input.user.trim() },
+    config: { host, port: String(input.port), user: input.user.trim() },
     secrets: password ? [buildEncryptedSecretItem(EMAIL_SECRET_NAMES.smtp, password)] : [],
   };
 }
@@ -174,6 +178,21 @@ export async function saveCompanyEmailSettingsForCompany(
     option: input.option,
     secretsVersion: Number(result.secrets_version ?? 0),
   };
+}
+
+/**
+ * يحوّل فشل اختبار SMTP إلى رمز ثابت بدل نص مكتبة الاتصال.
+ *
+ * The raw nodemailer text (ECONNREFUSED vs timeout vs banner) tells a caller
+ * whether something answers at a host and port, which turns the test button
+ * into a port scanner; a fixed code keeps only what the admin can act on.
+ */
+function smtpTestFailureCode(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const code = (error as { code?: unknown } | null)?.code;
+  if (message.startsWith(SMTP_HOST_FORBIDDEN)) return SMTP_HOST_FORBIDDEN;
+  if (code === "EAUTH") return "EMAIL_TEST_AUTH_FAILED";
+  return "EMAIL_TEST_FAILED";
 }
 
 /**
@@ -270,7 +289,10 @@ export async function sendCompanyTestEmailForCompany(
       }
       ok = true;
     } catch (error) {
-      errorMessage = sanitizeTestEmailError(error, secretValuesOf(provider.config));
+      errorMessage =
+        provider.provider === "smtp"
+          ? smtpTestFailureCode(error)
+          : sanitizeTestEmailError(error, secretValuesOf(provider.config));
     }
   }
 

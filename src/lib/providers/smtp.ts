@@ -9,6 +9,7 @@ import {
   providerSetting,
   readProviderEnv,
 } from "@/lib/providers/types";
+import { resolveSafeSmtpAddress } from "@/lib/providers/smtpHostGuard.server";
 import { stripMarkup } from "@/lib/templateRender";
 
 /**
@@ -69,11 +70,16 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
   if (!Number.isFinite(port)) throw new Error("SMTP port is invalid.");
   const user = providerSetting(message.config, "user") ?? undefined;
   const pass = providerSecret(message.config) ?? undefined;
+  // A host the company typed is vetted and the socket pinned to the vetted
+  // address (SSRF); TLS still checks the certificate against the typed name.
+  const companyTypedHost = Boolean(configValue(message.config, "host"));
+  const connectHost = companyTypedHost ? await resolveSafeSmtpAddress(host, port) : host;
 
   const transporter = nodemailer.createTransport({
-    host,
+    host: connectHost,
     port,
     secure: port === 465,
+    ...(companyTypedHost ? { tls: { servername: host } } : {}),
     auth: user && pass ? { user, pass } : undefined,
     // nodemailer's defaults are 2 minutes to connect and 10 minutes of socket
     // silence, long enough to stall the whole notification drain (audit H13).

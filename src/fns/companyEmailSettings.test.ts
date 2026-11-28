@@ -8,32 +8,35 @@ import { decryptSecret } from "@/lib/secrets.server";
  * اختبارات وحدة إعدادات إرسال البريد للشركة: الصلاحيات، والتشفير، وحدّ رسائل الاختبار.
  */
 
-const { state, COMPANY_ID, USER_ID, sendWithResendMock, sendWithSmtpMock } = vi.hoisted(() => ({
-  COMPANY_ID: "00000000-0000-4000-8000-000000000010",
-  USER_ID: "00000000-0000-4000-8000-000000000099",
-  sendWithResendMock: vi.fn(),
-  sendWithSmtpMock: vi.fn(),
-  state: {
-    permissions: new Set<string>(["settings.integrations", "users.update"]),
-    providerConfigs: [] as Record<string, unknown>[],
-    secrets: [] as Record<string, unknown>[],
-    auditLogsCount: 0,
-    rpcCalls: [] as Array<{ fn: string; args: Record<string, unknown> }>,
-    resolvedSender: {
-      option: "resend" as "platform" | "resend" | "smtp",
-      mode: "own" as "own" | "platform" | "none",
-      providers: [
-        {
-          provider: "resend" as "resend" | "smtp",
-          config: { __decrypted_secret: "re_test_key" } as Record<string, unknown>,
-          from: "billing@bayt.test",
-        },
-      ],
-      from: "billing@bayt.test",
-      replyTo: "hello@bayt.test" as string | null,
+const { state, COMPANY_ID, USER_ID, sendWithResendMock, sendWithSmtpMock, dnsLookup } = vi.hoisted(
+  () => ({
+    dnsLookup: vi.fn(),
+    COMPANY_ID: "00000000-0000-4000-8000-000000000010",
+    USER_ID: "00000000-0000-4000-8000-000000000099",
+    sendWithResendMock: vi.fn(),
+    sendWithSmtpMock: vi.fn(),
+    state: {
+      permissions: new Set<string>(["settings.integrations", "users.update"]),
+      providerConfigs: [] as Record<string, unknown>[],
+      secrets: [] as Record<string, unknown>[],
+      auditLogsCount: 0,
+      rpcCalls: [] as Array<{ fn: string; args: Record<string, unknown> }>,
+      resolvedSender: {
+        option: "resend" as "platform" | "resend" | "smtp",
+        mode: "own" as "own" | "platform" | "none",
+        providers: [
+          {
+            provider: "resend" as "resend" | "smtp",
+            config: { __decrypted_secret: "re_test_key" } as Record<string, unknown>,
+            from: "billing@bayt.test",
+          },
+        ],
+        from: "billing@bayt.test",
+        replyTo: "hello@bayt.test" as string | null,
+      },
     },
-  },
-}));
+  }),
+);
 
 vi.mock("@tanstack/react-start", () => {
   // Each createServerFn() call gets its own chain; a shared one would let the
@@ -92,6 +95,7 @@ vi.mock("@/fns/emailSender.server", async (importOriginal) => {
 
 vi.mock("@/lib/providers/resend", () => ({ sendWithResend: sendWithResendMock }));
 vi.mock("@/lib/providers/smtp", () => ({ sendWithSmtp: sendWithSmtpMock }));
+vi.mock("node:dns/promises", () => ({ lookup: dnsLookup }));
 
 vi.mock("@/company/companyClient.server", () => {
   function resultFor(table: string, filters: Array<{ column: string; value: unknown }>) {
@@ -174,6 +178,7 @@ describe("companyEmailSettings", () => {
     };
     sendWithResendMock.mockReset().mockResolvedValue({ messageId: "msg-1" });
     sendWithSmtpMock.mockReset().mockResolvedValue({ messageId: "smtp-1" });
+    dnsLookup.mockReset().mockResolvedValue([{ address: "203.0.113.10", family: 4 }]);
   });
 
   afterEach(() => {
@@ -314,28 +319,71 @@ describe("companyEmailSettings", () => {
       },
     });
   });
-  it("strips the decrypted SMTP password, which has no recognisable prefix, from a failed test", async () => {
-    // Some SMTP libraries echo the AUTH exchange into the error text; pattern
-    // redaction cannot spot a free-form password, so the known value is cut.
-    state.resolvedSender = {
-      option: "smtp",
-      mode: "own",
-      providers: [
-        {
-          provider: "smtp",
-          config: { host: "smtp.bayt.test", __decrypted_secret: "Hunter2-plain" },
-          from: "billing@bayt.test",
+  it("refuses to store an SMTP host that resolves to a private address (SSRF)", async () => {
+    dnsLookup.mockResolvedValue([{ address: "172.18.0.4", family: 4 }]);
+    await expect(
+      saveCompanyEmailSettings({
+        data: {
+          option: "smtp",
+          fromEmail: "mail@bayt.test",
+          host: "redis",
+          port: 587,
+          user: "mailer",
+          password: "pw",
         },
-      ],
-      from: "billing@bayt.test",
-      replyTo: null,
-    };
-    sendWithSmtpMock.mockRejectedValueOnce(new Error("535 AUTH failed for pass Hunter2-plain"));
-
-    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
-
-    expect(result.ok).toBe(false);
-    expect(result.error).not.toContain("Hunter2-plain");
-    expect(result.error).toContain("535 AUTH failed");
+      }),
+    ).rejects.toThrow("SMTP_HOST_FORBIDDEN");
+    expect(state.rpcCalls).toHaveLength(0);
   });
+
+  it("rejects a non-SMTP port before anything connects", () => {
+    expect(() =>
+      saveCompanyEmailSettingsSchema.parse({
+        option: "smtp",
+        fromEmail: "mail@bayt.test",
+        host: "smtp.bayt.test",
+        port: 6379,
+        user: "u",
+      }),
+    ).toThrowError(/SMTP_PORT_NOT_ALLOWED/);
+  });
+
+  it.each([
+    [
+      Object.assign(new Error("connect ECONNREFUSED 10.0.0.5:587"), { code: "ESOCKET" }),
+      "EMAIL_TEST_FAILED",
+    ],
+    [
+      Object.assign(new Error("535 AUTH failed for pass Hunter2-plain"), { code: "EAUTH" }),
+      "EMAIL_TEST_AUTH_FAILED",
+    ],
+    [
+      new Error("SMTP_HOST_FORBIDDEN: the SMTP host points to a private address."),
+      "SMTP_HOST_FORBIDDEN",
+    ],
+  ])(
+    "reports an SMTP test failure as the fixed code %#, never the library text",
+    async (failure, code) => {
+      // The library text (refused vs timeout vs banner, or an echoed AUTH line)
+      // would reveal what answers at a host, or the password itself.
+      state.resolvedSender = {
+        option: "smtp",
+        mode: "own",
+        providers: [
+          {
+            provider: "smtp",
+            config: { host: "smtp.bayt.test", __decrypted_secret: "Hunter2-plain" },
+            from: "billing@bayt.test",
+          },
+        ],
+        from: "billing@bayt.test",
+        replyTo: null,
+      };
+      sendWithSmtpMock.mockRejectedValueOnce(failure);
+
+      const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+      expect(result).toEqual({ ok: false, error: code });
+    },
+  );
 });

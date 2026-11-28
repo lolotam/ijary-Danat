@@ -8,6 +8,7 @@ import {
 } from "@/fns/companyEmailSettings.server";
 import { requirePermission } from "@/fns/requirePermission";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 
 /*
  * واجهة المتصفح لإعدادات إرسال البريد للشركة: مخطّطات التحقق ودوال الخادم.
@@ -31,7 +32,12 @@ export const saveCompanyEmailSettingsSchema = z.discriminatedUnion("option", [
     option: z.literal("smtp"),
     fromEmail: z.string().trim().email(),
     host: z.string().trim().min(1),
-    port: z.coerce.number().int().min(1).max(65535),
+    port: z.coerce
+      .number()
+      .int()
+      .refine((port) => (ALLOWED_SMTP_PORTS as readonly number[]).includes(port), {
+        message: "SMTP_PORT_NOT_ALLOWED",
+      }),
     user: z.string().trim().min(1),
     // Not trimmed: a password's edge spaces are part of the credential.
     password: z.string().optional(),

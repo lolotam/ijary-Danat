@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toInternationalDigits } from "./types";
+import { effectiveSmtpPort, parseSmtpPort, toInternationalDigits } from "./types";
 
 describe("toInternationalDigits", () => {
   it.each([
@@ -35,5 +35,42 @@ describe("toInternationalDigits", () => {
 
   it("refuses an empty recipient", () => {
     expect(() => toInternationalDigits("  ")).toThrow(/empty/i);
+  });
+});
+
+describe("effectiveSmtpPort (shared rule with migration 344's backfill)", () => {
+  it.each([
+    [{ port: 465 }, 465],
+    [{ port: "\t2525\n" }, 2525],
+    [{}, 587],
+    [{ port: "\t", port_env: "SMTP_PORT" }, null],
+    [{ port_env: "SMTP_PORT" }, null],
+    [{ port: "587abc" }, null],
+    [{ port: 587.5 }, null],
+    [{ port: "587.0" }, 587],
+    [{ port: " 0587 " }, 587],
+    [{ port: "9".repeat(400) }, null],
+  ])("reads %j as %s", (config, expected) => {
+    expect(effectiveSmtpPort(config)).toBe(expected);
+  });
+});
+
+describe("parseSmtpPort (one rule for the resolver, the transport and the backfill)", () => {
+  it.each([
+    [587, 587],
+    ["587", 587],
+    ["587.0", 587],
+    ["587.000", 587],
+    ["0587", 587],
+    ["000", 0],
+    ["587.5", null],
+    ["1e3", null],
+    [-587, null],
+    ["", null],
+    ["9".repeat(400), null],
+    [Number("9".repeat(400)), null],
+    [null, null],
+  ])("parses %j as %s", (value, expected) => {
+    expect(parseSmtpPort(value)).toBe(expected);
   });
 });

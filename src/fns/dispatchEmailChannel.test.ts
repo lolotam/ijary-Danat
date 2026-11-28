@@ -253,15 +253,33 @@ describe("email sender per company (US10)", () => {
     expect(outcome.senderAddress).toBe("billing@bayt.test");
   });
 
-  it("does not send the message a second time when the provider may have delivered it", async () => {
-    // The default provider stopped answering mid-send: the message may be on
-    // its way, so the message must not be retried — a second attempt would
-    // deliver it twice.
+  it.each([
+    ["the idle socket timeout", Object.assign(new Error("Timeout"), { code: "ETIMEDOUT" })],
+    [
+      // nodemailer 9.1.1 reports a reset after DATA as ESOCKET with the Node
+      // error's `read` syscall; the relay may already have queued the message.
+      "a connection reset after DATA",
+      Object.assign(new Error("read ECONNRESET"), {
+        code: "ESOCKET",
+        syscall: "read",
+        command: "CONN",
+      }),
+    ],
+    [
+      "an unexpected close after the greeting",
+      Object.assign(new Error("Connection closed unexpectedly"), {
+        code: "ECONNECTION",
+        command: "CONN",
+      }),
+    ],
+  ])("does not send the message a second time after %s", async (_label, smtpError) => {
+    // The default provider failed mid-send: the message may be on its way,
+    // so it must not be retried — a second attempt would deliver it twice.
     // The company's own sender carries its own stored password; the
     // platform's SMTP_PASS is never sent to a host the company typed.
     db.company.email_sending_option = "smtp";
     db.secrets = [secretRow("pc-smtp", "password", "company-smtp-password")];
-    sendMail.mockRejectedValue(Object.assign(new Error("Timeout"), { code: "ETIMEDOUT" }));
+    sendMail.mockRejectedValue(smtpError);
 
     const smtp = providerRow({
       id: "pc-smtp",

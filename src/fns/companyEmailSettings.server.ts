@@ -5,6 +5,8 @@ import type {
 } from "@/fns/companyEmailSettings";
 import {
   EMAIL_SECRET_NAMES,
+  EMAIL_SETTINGS_READ_FAILED,
+  emailSettingsReadFailed,
   isPlatformEmailAvailable,
   readCompanySecret,
   resolveEmailSender,
@@ -76,7 +78,9 @@ async function existingSecrets(
     .select("id, secrets_version")
     .eq("provider", provider)
     .maybeSingle();
-  if (rowError) throw new Error(`Failed to read provider config: ${rowError.message}`);
+  if (rowError) {
+    throw emailSettingsReadFailed("EMAIL_SETTINGS_PROVIDER_READ_FAILED", companyId, rowError);
+  }
   if (!row || (row.secrets_version ?? 0) <= 0) {
     return { names: new Set(), ownerId: null, version: 0 };
   }
@@ -87,7 +91,13 @@ async function existingSecrets(
     .eq("owner_kind", "email")
     .eq("owner_id", row.id)
     .eq("version", row.secrets_version);
-  if (secretsError) throw new Error(`Failed to read stored secret names: ${secretsError.message}`);
+  if (secretsError) {
+    throw emailSettingsReadFailed(
+      "EMAIL_SETTINGS_SECRET_NAMES_READ_FAILED",
+      companyId,
+      secretsError,
+    );
+  }
   return {
     names: new Set((secrets ?? []).map((s) => s.name)),
     ownerId: row.id,
@@ -102,6 +112,21 @@ interface EmailOptionPayload {
   secrets: EncryptedSecretRpcItem[];
   /** هل تغيّرت بايتات مفتاح توقيع الويب هوك فعلاً (وليس مجرد كتابته بشكل آخر). */
   webhookRotated: boolean;
+  /** إصدار أسرار صف المزوّد الذي قُرئ وبُني عليه الحكم؛ null لخيار المنصة. */
+  expectedVersion: number | null;
+}
+
+/**
+ * يرفض حفظاً بُني نموذجه على إصدار أقدم من صف المزوّد المحفوظ الآن.
+ *
+ * Runs right after the stored row is read and before any stored credential is
+ * checked, decrypted or carried forward: a form loaded before another admin's
+ * save would otherwise pair its old host (or From) with the newer password.
+ * A first setup sends null, read as version 0, the version a row that does
+ * not exist yet has. The RPC repeats the check under the row lock.
+ */
+function assertFormRevision(stored: StoredEmailSecrets, expectedRevision: number | null): void {
+  if ((expectedRevision ?? 0) !== stored.version) throw new Error("EMAIL_SETTINGS_CONFLICT");
 }
 
 /**
@@ -125,6 +150,7 @@ async function webhookKeyChanged(
   try {
     const current = await readCompanySecret(
       companyClient(companyId),
+      companyId,
       stored.ownerId,
       RESEND_WEBHOOK_SECRET_NAME,
       stored.version,
@@ -171,6 +197,7 @@ async function resendPayload(
   const apiKey = suppliedSecret(input.apiKey);
   const webhookSecret = suppliedSecret(input.webhookSecret);
   const stored = await existingSecrets(companyId, "resend");
+  assertFormRevision(stored, input.expectedRevision);
   requireSecret(apiKey, stored, EMAIL_SECRET_NAMES.resend, "Resend API key");
   requireSecret(webhookSecret, stored, RESEND_WEBHOOK_SECRET_NAME, "Resend webhook secret");
 
@@ -184,6 +211,7 @@ async function resendPayload(
     config: {},
     secrets,
     webhookRotated: await webhookKeyChanged(companyId, stored, webhookSecret),
+    expectedVersion: input.expectedRevision ?? 0,
   };
 }
 
@@ -196,6 +224,7 @@ async function smtpPayload(
 ): Promise<EmailOptionPayload> {
   const password = suppliedSecret(input.password);
   const stored = await existingSecrets(companyId, "smtp");
+  assertFormRevision(stored, input.expectedRevision);
   requireSecret(password, stored, EMAIL_SECRET_NAMES.smtp, "SMTP password");
   const host = input.host.trim();
   // Refused at save as well as at connect, so a forbidden host is never stored.
@@ -206,6 +235,7 @@ async function smtpPayload(
     config: { host, port: String(input.port), user: input.user.trim() },
     secrets: password ? [buildEncryptedSecretItem(EMAIL_SECRET_NAMES.smtp, password)] : [],
     webhookRotated: false,
+    expectedVersion: input.expectedRevision ?? 0,
   };
 }
 
@@ -214,6 +244,11 @@ async function smtpPayload(
  *
  * First save of an own option must supply all required secrets; subsequent
  * saves may omit a secret to copy the stored one forward inside the RPC.
+ * The form sends the revision it was built from; a stale one fails with the
+ * fixed `EMAIL_SETTINGS_CONFLICT` before any stored credential is reused, and
+ * the same version travels to the RPC with the rotation verdict, so a save
+ * that lost a race to another one fails there too and the admin reloads. A
+ * failed read fails with `EMAIL_SETTINGS_READ_FAILED`, never database text.
  */
 export async function saveCompanyEmailSettingsForCompany(
   companyId: string,
@@ -231,7 +266,13 @@ export async function saveCompanyEmailSettingsForCompany(
       ? await resendPayload(companyId, input)
       : input.option === "smtp"
         ? await smtpPayload(companyId, input)
-        : { fromEmail: null, config: {}, secrets: [], webhookRotated: false };
+        : {
+            fromEmail: null,
+            config: {},
+            secrets: [],
+            webhookRotated: false,
+            expectedVersion: null,
+          };
 
   const { data, error } = await db.rpc("save_company_email_settings", {
     p_option: input.option,
@@ -240,9 +281,16 @@ export async function saveCompanyEmailSettingsForCompany(
     p_secrets: payload.secrets as unknown as Json,
     p_actor_id: actorId,
     p_webhook_rotated: payload.webhookRotated,
+    p_expected_version: payload.expectedVersion,
   });
 
-  if (error) throw new Error(`Failed to save email settings: ${error.message}`);
+  if (error?.message.includes("EMAIL_SETTINGS_CONFLICT"))
+    throw new Error("EMAIL_SETTINGS_CONFLICT");
+  if (error) {
+    // Raw Postgres text can name constraints and columns; keep it in the server log only.
+    console.error("EMAIL_SETTINGS_SAVE_FAILED", { companyId, code: error.code });
+    throw new Error("EMAIL_SETTINGS_SAVE_FAILED");
+  }
   const result = (data ?? {}) as { option?: string; secrets_version?: number };
   return {
     option: input.option,
@@ -316,6 +364,24 @@ async function reserveTestSlot(
 }
 
 /**
+ * يحوّل خطأ حسم المُرسِل قبل رسالة الاختبار إلى رمز ثابت.
+ *
+ * A failed settings read is transient, so it gets the "try again in a moment"
+ * code rather than the one asking the admin to re-enter a credential that may
+ * be fine; anything else thrown while decrypting means the stored credential
+ * itself is unreadable.
+ */
+function resolveFailureCode(error: unknown): EmailTestErrorCode {
+  if ((error as { code?: unknown } | null)?.code === EMAIL_SENDER_NOT_CONFIGURED) {
+    return "EMAIL_TEST_NOT_CONFIGURED";
+  }
+  if (error instanceof Error && error.message === EMAIL_SETTINGS_READ_FAILED) {
+    return "EMAIL_TEST_RESERVATION_FAILED";
+  }
+  return "EMAIL_TEST_CREDENTIAL_UNREADABLE";
+}
+
+/**
  * يحسم مُرسِل الشركة ويرسل رسالة الاختبار، ويعيد النتيجة برمز ثابت عند الفشل.
  *
  * Runs after the reservation, so a missing or undecryptable credential is
@@ -329,16 +395,7 @@ async function deliverTestEmail(
   try {
     sender = await resolveEmailSender({ companyId, locale: "ar" });
   } catch (error) {
-    const code = (error as { code?: unknown } | null)?.code;
-    return {
-      result: {
-        ok: false,
-        error:
-          code === EMAIL_SENDER_NOT_CONFIGURED
-            ? "EMAIL_TEST_NOT_CONFIGURED"
-            : "EMAIL_TEST_CREDENTIAL_UNREADABLE",
-      },
-    };
+    return { result: { ok: false, error: resolveFailureCode(error) } };
   }
   const provider = sender.providers[0];
   if (!provider || sender.mode === "none") {

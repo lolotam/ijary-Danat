@@ -417,12 +417,20 @@ tests assert that this function is the only `public` function that deletes from
   failures.
 - **D11 (A3).** Migration 344 backfills existing companies: an enabled resend
   or smtp row with `secrets_version > 0` sets the option (the `is_primary` row
-  wins; Resend on a tie); everything else stays `platform`.
+  wins; Resend on a tie) only when the resolver would use it (`ownRowUsable`):
+  its own credential, a nonblank From, and for SMTP a typed host that is not an
+  IP literal the send guard forbids and a port that `parseSmtpPort` reads onto
+  the transport's allowlist. Everything else stays `platform`.
 - **D12 (A3).** Saving is atomic: the server encrypts in the app, then one SQL
   function (`save_company_email_settings`, security invoker, runs as
   `company_service`) writes the new secrets version, **copies forward every
   secret left blank**, flips the option and the provider flags, and writes the
-  audit row in one transaction.
+  audit row in one transaction. The status read returns each provider row's
+  `secrets_version` as a nonsecret `revision`; the card sends it back, and a
+  save from an older revision fails with `EMAIL_SETTINGS_CONFLICT` before any
+  stored credential is reused (the RPC repeats the check under the row lock
+  as `p_expected_version`). A failed settings read fails with
+  `EMAIL_SETTINGS_READ_FAILED` and logs only `{ companyId, code }`.
 - **D13 (A3).** `resendMailboxSend.ts` sends only when the option is `resend`,
   using the resolver's decrypted key; under `platform` / `smtp` it refuses with
   `MAILBOX_NEEDS_OWN_RESEND`.

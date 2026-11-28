@@ -245,7 +245,12 @@ describe("companyEmailSettings", () => {
   it("requires every secret on first setup of resend or smtp", async () => {
     await expect(
       saveCompanyEmailSettings({
-        data: { option: "resend", fromEmail: "billing@bayt.test", apiKey: "re_123456" },
+        data: {
+          option: "resend",
+          fromEmail: "billing@bayt.test",
+          apiKey: "re_123456",
+          expectedRevision: null,
+        },
       }),
     ).rejects.toThrow(/EMAIL_SECRET_REQUIRED/);
 
@@ -257,6 +262,7 @@ describe("companyEmailSettings", () => {
           host: "smtp.bayt.test",
           port: 587,
           user: "mailer",
+          expectedRevision: null,
         },
       }),
     ).rejects.toThrow(/EMAIL_SECRET_REQUIRED/);
@@ -269,6 +275,7 @@ describe("companyEmailSettings", () => {
         fromEmail: "billing@bayt.test",
         apiKey: "re_live_987654",
         webhookSecret: "whsec_secret_4321",
+        expectedRevision: null,
       },
     });
 
@@ -304,7 +311,12 @@ describe("companyEmailSettings", () => {
     ];
 
     await saveCompanyEmailSettings({
-      data: { option: "resend", fromEmail: "new@bayt.test", apiKey: "re_rotated_1111" },
+      data: {
+        option: "resend",
+        fromEmail: "new@bayt.test",
+        apiKey: "re_rotated_1111",
+        expectedRevision: 1,
+      },
     });
 
     const secrets = state.rpcCalls[0].args.p_secrets as Array<Record<string, unknown>>;
@@ -401,6 +413,11 @@ describe("companyEmailSettings", () => {
       () => new Error("bad auth tag"),
       "EMAIL_TEST_CREDENTIAL_UNREADABLE",
     ],
+    [
+      "a failed settings read",
+      () => new Error("EMAIL_SETTINGS_READ_FAILED"),
+      "EMAIL_TEST_RESERVATION_FAILED",
+    ],
   ])("counts and audits %s found while resolving the sender", async (_label, makeError, code) => {
     state.resolveError = makeError();
 
@@ -436,6 +453,7 @@ describe("companyEmailSettings", () => {
           port: 587,
           user: "mailer",
           password: "pw",
+          expectedRevision: null,
         },
       }),
     ).rejects.toThrow("SMTP_HOST_FORBIDDEN");

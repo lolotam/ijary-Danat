@@ -56,6 +56,7 @@ const PLATFORM_STATUS: EmailSenderStatus = {
   platformAvailable: true,
   last4: {},
   savedFrom: {},
+  revision: { resend: null, smtp: null },
 };
 
 let container: HTMLDivElement;
@@ -174,6 +175,7 @@ describe("CompanyEmailSettingsCard", () => {
         platformAvailable: true,
         last4: { apiKey: "9876", webhookSecret: "4321" },
         savedFrom: { resend: "billing@company.kw" },
+        revision: { resend: 3, smtp: null },
         webhookPath: "/api/public/webhooks/resend/company-1",
       },
       { onSaved },
@@ -202,8 +204,76 @@ describe("CompanyEmailSettingsCard", () => {
     expect(payload).toEqual({
       option: "resend",
       fromEmail: "billing@company.kw",
+      expectedRevision: 3,
     });
     expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  describe("stale-form protection", () => {
+    const RESEND_STATUS: EmailSenderStatus = {
+      option: "resend",
+      mode: "own",
+      from: "billing@company.kw",
+      replyTo: null,
+      configured: true,
+      platformAvailable: true,
+      last4: { apiKey: "9876" },
+      savedFrom: { resend: "billing@company.kw" },
+      revision: { resend: 3, smtp: null },
+    };
+
+    /** يضغط زرّ الحفظ ويعيد `expectedRevision` من آخر حمولة أُرسلت. */
+    async function savedRevision(): Promise<unknown> {
+      await click(buttonByText("emailSender.saveButton"));
+      return mocks.saveCompanyEmailSettings.mock.calls.at(-1)?.[0].data.expectedRevision;
+    }
+
+    it("keeps the loaded revision when another admin's save arrives while edits are pending", async () => {
+      mount(RESEND_STATUS);
+      await settle();
+
+      await type(inputById("email-resend-from"), "edited@company.kw");
+      render({ status: { ...RESEND_STATUS, revision: { resend: 4, smtp: null } } });
+      await settle();
+
+      // The edits were made against revision 3; the server refuses that save.
+      expect(await savedRevision()).toBe(3);
+    });
+
+    it("adopts a refetched revision when the form has no edits", async () => {
+      mount(RESEND_STATUS);
+      await settle();
+
+      render({ status: { ...RESEND_STATUS, revision: { resend: 4, smtp: null } } });
+      await settle();
+
+      expect(await savedRevision()).toBe(4);
+    });
+
+    it("sends the version its own save returned for edits typed before the refetch", async () => {
+      mocks.saveCompanyEmailSettings.mockResolvedValue({ option: "resend", secretsVersion: 4 });
+      mount(RESEND_STATUS);
+      await settle();
+      await click(buttonByText("emailSender.saveButton"));
+
+      await type(inputById("email-resend-from"), "later@company.kw");
+
+      expect(await savedRevision()).toBe(4);
+    });
+
+    it.each([
+      ["EMAIL_SETTINGS_CONFLICT", "emailSender.error.settingsConflict"],
+      ["EMAIL_SETTINGS_READ_FAILED", "common.error"],
+    ])("maps %s to its translated message only", async (code, key) => {
+      mocks.saveCompanyEmailSettings.mockRejectedValue(new Error(code));
+      mount(RESEND_STATUS);
+      await settle();
+
+      await click(buttonByText("emailSender.saveButton"));
+
+      expect(container.textContent).toContain(dictionaries.ar[key]);
+      expect(container.textContent).not.toContain(code);
+    });
   });
 
   it.each([
@@ -253,6 +323,7 @@ describe("CompanyEmailSettingsCard", () => {
       last4: { password: "abcd" },
       smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
       savedFrom: { smtp: "billing@company.kw" },
+      revision: { resend: null, smtp: null },
     });
     await settle();
 
@@ -285,6 +356,7 @@ describe("CompanyEmailSettingsCard", () => {
       last4: { password: "abcd" },
       smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
       savedFrom: { smtp: "billing@company.kw" },
+      revision: { resend: null, smtp: null },
     });
     await settle();
 
@@ -303,6 +375,7 @@ describe("CompanyEmailSettingsCard", () => {
       last4: { apiKey: "9876", password: "abcd" },
       smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
       savedFrom: { resend: "billing@company.kw", smtp: "mailer@company.kw" },
+      revision: { resend: null, smtp: null },
     });
     await settle();
     expect(inputById("email-resend-from").value).toBe("billing@company.kw");
@@ -315,6 +388,8 @@ describe("CompanyEmailSettingsCard", () => {
     expect(mocks.saveCompanyEmailSettings.mock.calls[0][0].data).toMatchObject({
       option: "smtp",
       fromEmail: "mailer@company.kw",
+      // No SMTP row was loaded: a first setup sends null.
+      expectedRevision: null,
     });
   });
 
@@ -328,6 +403,7 @@ describe("CompanyEmailSettingsCard", () => {
       platformAvailable: true,
       last4: { apiKey: "9876" },
       savedFrom: { resend: "billing@company.kw" },
+      revision: { resend: null, smtp: null },
     };
     mount(status);
     await settle();

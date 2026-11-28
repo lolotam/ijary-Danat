@@ -41,6 +41,8 @@ export const emailSender: Record<string, string> = {
   "emailSender.savePermissionHint":
     "يتطلب حفظ إعدادات البريد صلاحية إدارة المستخدمين بالإضافة إلى صلاحية التكاملات.",
   "emailSender.error.secretRequired": "يرجى إدخال جميع الأسرار المطلوبة عند الإعداد لأول مرة.",
+  "emailSender.error.settingsConflict":
+    "تغيّرت إعدادات البريد بعد فتح الصفحة (ربما حفظها مشرف آخر). أعد تحميل الصفحة ثم احفظ من جديد.",
   "emailSender.error.rateLimited":
     "تم تجاوز الحد الأقصى لرسائل الاختبار (5 رسائل في الساعة). حاول لاحقاً.",
   "emailSender.error.invalidEmail": "يرجى إدخال بريد إلكتروني صحيح.",

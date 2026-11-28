@@ -3,10 +3,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { companyClient } from "@/company/companyClient.server";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json, LocaleCode, Tables } from "@/integrations/supabase/database.types";
+import { isForbiddenSmtpLiteral } from "@/lib/providers/smtpHostGuard.server";
+import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 import {
-  configPortValue,
   configValue,
   DECRYPTED_SECRET_KEY,
+  effectiveSmtpPort,
   EmailSenderNotConfiguredError,
 } from "@/lib/providers/types";
 import { decryptSecret } from "@/lib/secrets.server";
@@ -95,6 +97,14 @@ export interface EmailSenderStatus {
    * the Resend address into the SMTP panel (or back) on a switch.
    */
   savedFrom: { resend?: string; smtp?: string };
+  /**
+   * إصدار صف كل مزوّد خاص الذي بُني منه النموذج، أو null إن لم يوجد الصف بعد.
+   *
+   * The form sends it back with a save; a save made from an older revision is
+   * refused with `EMAIL_SETTINGS_CONFLICT` before any stored credential is
+   * reused, so a stale form cannot pair its old host with a newer password.
+   */
+  revision: { resend: number | null; smtp: number | null };
   /** إعدادات خادم SMTP غير السرية إن وُجدت. */
   smtp?: {
     host: string;
@@ -148,6 +158,26 @@ interface SenderPlan {
   platform: "resend" | null;
 }
 
+/** رمز ثابت لفشل قراءة إعدادات البريد من قاعدة البيانات؛ لا يحمل نصّها أبداً. */
+export const EMAIL_SETTINGS_READ_FAILED = "EMAIL_SETTINGS_READ_FAILED";
+
+/**
+ * يسجّل فشل قراءة إعدادات البريد بحدث ثابت، ومعه الشركة ورمز Postgres فقط، ويعيد خطأً برمز ثابت.
+ *
+ * The settings, test and status handlers are called from the browser, and a
+ * thrown message reaches the caller. Postgres text can name tables,
+ * constraints and values, so it stays out of both the log and the response;
+ * the SQLSTATE code is enough to tell a timeout from a permission error.
+ */
+export function emailSettingsReadFailed(
+  event: string,
+  companyId: string,
+  error: { code?: string } | null,
+): Error {
+  console.error(event, { companyId, code: error?.code ?? null });
+  return new Error(EMAIL_SETTINGS_READ_FAILED);
+}
+
 /**
  * يتحقق من صلاحية قيمة خيار الإرسال ويعيد `"platform"` كافتراضي آمن.
  */
@@ -169,8 +199,8 @@ async function readCompanyIdentity(
     .select("name_ar, name_en, email, email_sending_option")
     .eq("id", companyId)
     .maybeSingle();
-  if (error) throw new Error(`company identity read failed: ${error.message}`);
-  if (!data) throw new Error(`company identity read failed: company ${companyId} not found`);
+  if (error) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_READ_FAILED", companyId, error);
+  if (!data) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_MISSING", companyId, null);
   return {
     displayName: (locale === "en" ? data.name_en : data.name_ar) || data.name_ar,
     email: data.email?.trim() || null,
@@ -216,7 +246,9 @@ export function isPlatformEmailAvailable(): boolean {
  * An SMTP row also needs a typed host, and a typed port when it names one
  * through `port_env`: company sends drop every `*_env` key (`ownConfigFields`),
  * so a host or port that lives only in the environment would never reach the
- * transport. Migration 344's backfill applies the same rule. A blank From is
+ * transport. The effective port must also be on the transport's allowlist, and
+ * a host typed as an IP literal must not be one the send guard forbids, or
+ * every send would be refused. Migration 344's backfill applies the same rule. A blank From is
  * not checked here on purpose: the send then fails with "sender address is not
  * configured" (visible and retried) instead of being skipped; the status marks
  * it not configured. The credential row itself is checked where it is read.
@@ -224,8 +256,10 @@ export function isPlatformEmailAvailable(): boolean {
 export function ownRowUsable(row: EmailProviderRow): boolean {
   if (!row.is_enabled || (row.secrets_version ?? 0) <= 0) return false;
   if (row.provider !== "smtp") return true;
-  if (!configValue(row.config, "host")) return false;
-  return Boolean(configPortValue(row.config)) || !configValue(row.config, "port_env");
+  const host = configValue(row.config, "host");
+  if (!host || isForbiddenSmtpLiteral(host)) return false;
+  const port = effectiveSmtpPort(row.config);
+  return port !== null && (ALLOWED_SMTP_PORTS as readonly number[]).includes(port);
 }
 
 /**
@@ -290,10 +324,12 @@ export async function planSender(
  *
  * The credential is stored per provider row and per version, exactly like the
  * payment gateways' credentials (migration 319), so a rotated secret never
- * leaves the previous version readable by the running send.
+ * leaves the previous version readable by the running send. `companyId` only
+ * labels the fixed log line of a failed read (`emailSettingsReadFailed`).
  */
 export async function readCompanySecret(
   db: SupabaseClient<Database>,
+  companyId: string,
   ownerId: string,
   name: string,
   version: number,
@@ -305,7 +341,7 @@ export async function readCompanySecret(
     .eq("owner_id", ownerId)
     .eq("name", name)
     .eq("version", version);
-  if (error) throw new Error(`company secret read failed: ${error.message}`);
+  if (error) throw emailSettingsReadFailed("EMAIL_COMPANY_SECRET_READ_FAILED", companyId, error);
 
   const row = (data ?? [])[0];
   if (!row) return null;
@@ -343,7 +379,9 @@ async function ownProvider(
   const provider = row.provider as EmailProviderKind;
   const version = row.secrets_version ?? 0;
   const secret =
-    version > 0 ? await readCompanySecret(db, row.id, EMAIL_SECRET_NAMES[provider], version) : null;
+    version > 0
+      ? await readCompanySecret(db, row.company_id, row.id, EMAIL_SECRET_NAMES[provider], version)
+      : null;
   if (!secret) {
     throw new EmailSenderNotConfiguredError(
       `The company's ${provider} sender has no encrypted credential.`,
@@ -377,7 +415,9 @@ export async function resolveEmailSender(input: {
       .select("*")
       .eq("is_enabled", true)
       .in("provider", [...EMAIL_PROVIDERS]);
-    if (error) throw new Error(`provider_configs read failed: ${error.message}`);
+    if (error) {
+      throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", input.companyId, error);
+    }
     ownProviders = (data ?? []) as EmailProviderRow[];
   }
 

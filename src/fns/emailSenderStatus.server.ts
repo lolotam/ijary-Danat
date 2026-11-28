@@ -4,6 +4,7 @@ import { companyClient } from "@/company/companyClient.server";
 import {
   EMAIL_PROVIDERS,
   EMAIL_SECRET_NAMES,
+  emailSettingsReadFailed,
   isPlatformEmailAvailable,
   planSender,
   RESEND_WEBHOOK_SECRET_NAME,
@@ -12,7 +13,7 @@ import {
   type EmailSenderStatus,
 } from "@/fns/emailSender.server";
 import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
-import { configPortValue, configValue } from "@/lib/providers/types";
+import { configPortValue, configValue, parseSmtpPort } from "@/lib/providers/types";
 
 /*
  * حالة مُرسِل البريد للشركة كما تعرضها شاشة الإعدادات: بلا أي سرّ.
@@ -32,6 +33,7 @@ type CurrentSecrets = Map<string, string | null>;
  */
 async function readCurrentSecrets(
   db: SupabaseClient<Database>,
+  companyId: string,
   rows: EmailProviderRow[],
 ): Promise<Map<string, CurrentSecrets>> {
   const byRow = new Map<string, CurrentSecrets>();
@@ -43,7 +45,7 @@ async function readCurrentSecrets(
       .eq("owner_kind", "email")
       .eq("owner_id", row.id)
       .eq("version", row.secrets_version);
-    if (error) throw new Error(`company_secrets last4 read failed: ${error.message}`);
+    if (error) throw emailSettingsReadFailed("EMAIL_SECRET_LAST4_READ_FAILED", companyId, error);
     byRow.set(row.id, new Map((data ?? []).map((secret) => [secret.name, secret.last4])));
   }
   return byRow;
@@ -95,13 +97,27 @@ function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | 
   const host = configValue(smtpRow.config, "host");
   if (!host) return undefined;
   const portRaw = configPortValue(smtpRow.config);
-  const port = portRaw ? Number(portRaw) : 587;
   const user = configValue(smtpRow.config, "user") ?? "";
   return {
     host,
-    port: Number.isFinite(port) ? port : 587,
+    port: (portRaw ? parseSmtpPort(portRaw) : null) ?? 587,
     user,
   };
+}
+
+/**
+ * يعيد إصدار صف كل مزوّد خاص كما قُرئ، ليرسله النموذج مع الحفظ فيُرفض إن كان قديماً.
+ *
+ * The revision is the row's `secrets_version`, which every save of that row
+ * bumps; null when the row does not exist yet (a first setup). It is not a
+ * secret: it only counts saves.
+ */
+function revisionOf(rows: EmailProviderRow[]): EmailSenderStatus["revision"] {
+  const versionOf = (provider: EmailProviderKind) => {
+    const row = rows.find((candidate) => candidate.provider === provider);
+    return row ? (row.secrets_version ?? 0) : null;
+  };
+  return { resend: versionOf("resend"), smtp: versionOf("smtp") };
 }
 
 /**
@@ -121,11 +137,11 @@ export async function getEmailSenderStatus(
     .from("provider_configs")
     .select("*")
     .in("provider", [...EMAIL_PROVIDERS]);
-  if (error) throw new Error(`provider_configs read failed: ${error.message}`);
+  if (error) throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", companyId, error);
 
   const rows = (data ?? []) as EmailProviderRow[];
   const plan = await planSender(db, companyId, locale, rows);
-  const secrets = await readCurrentSecrets(db, rows);
+  const secrets = await readCurrentSecrets(db, companyId, rows);
   const smtp = readSmtpPreview(rows);
   const ownUnusable =
     plan.mode === "own" &&
@@ -149,6 +165,7 @@ export async function getEmailSenderStatus(
     platformAvailable: isPlatformEmailAvailable(),
     last4: last4Of(rows, secrets),
     savedFrom: savedFromOf(rows),
+    revision: revisionOf(rows),
     ...(smtp ? { smtp } : {}),
     // Returned for every option: the admin registers this URL in Resend to get
     // the webhook secret that the first Resend save requires.

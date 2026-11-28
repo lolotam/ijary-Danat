@@ -17,6 +17,8 @@ const { state, COMPANY_ID } = vi.hoisted(() => ({
     rpcCalls: [] as Array<Record<string, unknown>>,
     /** يُفشل قراءة السرّ المشفّر وحدها، بعد نجاح قراءة أسماء الأسرار. */
     secretsReadError: null as { message: string } | null,
+    /** خطأ تعيده دالة الحفظ، كما يرفعه Postgres. */
+    rpcError: null as { message: string } | null,
   },
 }));
 
@@ -51,6 +53,7 @@ vi.mock("@/company/companyClient.server", () => {
     from: builder,
     rpc: async (_fn: string, args: Record<string, unknown>) => {
       state.rpcCalls.push(args);
+      if (state.rpcError) return { data: null, error: state.rpcError };
       return { data: { option: args.p_option, secrets_version: 2 }, error: null };
     },
   };
@@ -92,6 +95,7 @@ async function rotatedFlagFor(webhookSecret: string | undefined): Promise<unknow
     fromEmail: "billing@bayt.test",
     apiKey: webhookSecret === undefined ? "re_live_2222" : undefined,
     webhookSecret,
+    expectedRevision: 1,
   } as never);
   return state.rpcCalls.at(-1)?.p_webhook_rotated;
 }
@@ -102,10 +106,12 @@ beforeEach(() => {
   state.secrets = [];
   state.rpcCalls = [];
   state.secretsReadError = null;
+  state.rpcError = null;
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
@@ -125,6 +131,7 @@ describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
       fromEmail: "billing@bayt.test",
       apiKey: "re_live_1111",
       webhookSecret: STORED_WEBHOOK,
+      expectedRevision: null,
     } as never);
     expect(state.rpcCalls[0].p_webhook_rotated).toBe(false);
   });
@@ -138,10 +145,29 @@ describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
   it("fails the save when the stored key cannot be read, instead of guessing a rotation", async () => {
     seedStoredResend(STORED_WEBHOOK);
     state.secretsReadError = { message: "connection reset" };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await expect(rotatedFlagFor(`whsec_${randomBytes(24).toString("base64")}`)).rejects.toThrow(
-      "connection reset",
+      "EMAIL_SETTINGS_READ_FAILED",
     );
     expect(state.rpcCalls).toEqual([]);
+  });
+
+  it("sends the version its verdict was computed against, so a lost race is refused", async () => {
+    seedStoredResend(STORED_WEBHOOK);
+    await rotatedFlagFor(`whsec_${randomBytes(24).toString("base64")}`);
+    expect(state.rpcCalls[0]).toMatchObject({ p_webhook_rotated: true, p_expected_version: 1 });
+  });
+
+  it("reports a conflicting concurrent save with the fixed code only", async () => {
+    seedStoredResend(STORED_WEBHOOK);
+    state.rpcError = {
+      message:
+        "EMAIL_SETTINGS_CONFLICT: the email settings changed since they were read (provider_configs)",
+    };
+
+    const failure = await rotatedFlagFor(STORED_WEBHOOK).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("EMAIL_SETTINGS_CONFLICT");
   });
 });

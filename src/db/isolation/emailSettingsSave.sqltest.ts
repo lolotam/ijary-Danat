@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { PoolClient } from "pg";
 
 import { runAsCompanyService, seedTwoCompanies } from "@/db/isolation/twoCompanies";
-import { closePool, withRollback } from "@/db/testDb";
+import { captureRaise, closePool, withRollback } from "@/db/testDb";
 
 afterAll(closePool);
 
@@ -26,13 +26,16 @@ async function storedOption(client: PoolClient, companyId: string): Promise<stri
 /**
  * يُنشئ صف SMTP مفعّلاً بكلمة مرور خاصة عند الإصدار 1 والإعداد المعطى، كما تتركه
  * الإعدادات القديمة قبل الترحيل.
+ *
+ * A string is stored as raw JSON text, for numbers JavaScript cannot write
+ * exactly (`587.0`, a 400-digit port).
  */
-async function seedLegacySmtp(client: PoolClient, companyId: string, config: object) {
+async function seedLegacySmtp(client: PoolClient, companyId: string, config: object | string) {
   const { rows } = await client.query<{ id: string }>(
     `insert into public.provider_configs
        (company_id, provider, is_enabled, is_primary, secrets_version, from_email, config)
      values ($1, 'smtp', true, true, 1, 'billing@bayt.test', $2::jsonb) returning id`,
-    [companyId, JSON.stringify(config)],
+    [companyId, typeof config === "string" ? config : JSON.stringify(config)],
   );
   await client.query(
     `insert into public.company_secrets
@@ -59,6 +62,42 @@ describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () 
       "platform",
     ],
     ["a non-string host", { host: 1234, port: "587" }, "platform"],
+    // JavaScript's trim, which the resolver uses, strips tabs and line breaks.
+    ["a tab-only host", { host: "\t\t", port: "587" }, "platform"],
+    ["a host of line breaks and NBSP", { host: "\n\u00a0\n", port: "587" }, "platform"],
+    [
+      "a tab-only port beside port_env",
+      { host: "smtp.bayt.test", port: "\t", port_env: "SMTP_PORT" },
+      "platform",
+    ],
+    ["a padded allowed port", { host: "smtp.bayt.test", port: "\t465\n" }, "smtp"],
+    // The transport refuses every port off ALLOWED_SMTP_PORTS.
+    ["a refused string port", { host: "smtp.bayt.test", port: "2526" }, "platform"],
+    ["a refused JSON number port", { host: "smtp.bayt.test", port: 6379 }, "platform"],
+    ["an allowed JSON number port", { host: "smtp.bayt.test", port: 2525 }, "smtp"],
+    ["a port that is not digits", { host: "smtp.bayt.test", port: "587abc" }, "platform"],
+    // `parseSmtpPort`: leading zeros and a zero fraction are the same port.
+    ["a port with a leading zero", { host: "smtp.bayt.test", port: "0587" }, "smtp"],
+    ["a port with a zero fraction", { host: "smtp.bayt.test", port: "587.0" }, "smtp"],
+    ["a JSON number port with a zero fraction", '{"host":"smtp.bayt.test","port":587.0}', "smtp"],
+    ["a port with a nonzero fraction", { host: "smtp.bayt.test", port: "587.5" }, "platform"],
+    // Never cast: an oversized port must not abort the migration.
+    ["an oversized string port", { host: "smtp.bayt.test", port: "9".repeat(400) }, "platform"],
+    [
+      "an oversized JSON number port",
+      `{"host":"smtp.bayt.test","port":${"9".repeat(400)}}`,
+      "platform",
+    ],
+    // `isForbiddenSmtpLiteral`: the send-time guard refuses these literals.
+    ["a loopback IPv4 host", { host: "127.0.0.1", port: 587 }, "platform"],
+    ["a padded private IPv4 host", { host: " 10.1.2.3 ", port: 587 }, "platform"],
+    ["a loopback IPv6 host", { host: "::1", port: 587 }, "platform"],
+    ["an IPv4-mapped private host", { host: "::ffff:10.0.0.1", port: 587 }, "platform"],
+    ["a 6to4 host", { host: "2002::1", port: 587 }, "platform"],
+    ["a link-local host with a zone", { host: "fe80::1%eth0", port: 587 }, "platform"],
+    ["a public IPv4 host", { host: "93.184.215.14", port: 587 }, "smtp"],
+    ["a public IPv6 host", { host: "2606:2800:220:1::1", port: 587 }, "smtp"],
+    ["an IPv6-shaped name that is not an address", { host: "1::2::3", port: 587 }, "smtp"],
   ])("%s backfills to %s", async (_label, config, expected) => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
@@ -81,18 +120,21 @@ function secretItem(name: string) {
   };
 }
 
-/** يحفظ خيار Resend بالأسرار المعطاة وحكم التدوير، بصفة خادم الشركة. */
+/**
+ * يحفظ خيار Resend بالأسرار المعطاة وحكم التدوير والإصدار المتوقّع، بصفة خادم الشركة.
+ */
 function saveResend(
   client: PoolClient,
   companyId: string,
   actorId: string,
   names: string[],
   rotated: boolean,
+  expectedVersion: number | null = null,
 ) {
   return runAsCompanyService(client, companyId, () =>
     client.query(
-      `select public.save_company_email_settings('resend', 'billing@bayt.test', '{}'::jsonb, $1::jsonb, $2, $3)`,
-      [JSON.stringify(names.map(secretItem)), actorId, rotated],
+      `select public.save_company_email_settings('resend', 'billing@bayt.test', '{}'::jsonb, $1::jsonb, $2, $3, $4)`,
+      [JSON.stringify(names.map(secretItem)), actorId, rotated, expectedVersion],
     ),
   );
 }
@@ -149,6 +191,40 @@ describe("save_company_email_settings records the previous webhook key (migratio
         previous: 1,
         rotated_at: pinned,
       });
+    });
+  });
+});
+
+describe("save_company_email_settings refuses a stale rotation verdict (migration 344)", () => {
+  test("the second of two saves read at the same version writes nothing", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const actor = A.users.admin.id;
+      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0);
+
+      // Two admins both read version 1 and both supply the same new key.
+      await saveResend(client, A.id, actor, ["webhook_secret"], true, 1);
+      const message = await captureRaise(client, () =>
+        saveResend(client, A.id, actor, ["webhook_secret"], true, 1),
+      );
+
+      expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
+      // The grace window still points at version 1, which holds the real previous key.
+      expect(await rotationOf(client, A.id)).toMatchObject({ secrets_version: 2, previous: 1 });
+    });
+  });
+
+  test("a first setup read before the row existed conflicts once another save created it", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const actor = A.users.admin.id;
+      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0);
+
+      const message = await captureRaise(client, () =>
+        saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0),
+      );
+      expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
+      expect((await rotationOf(client, A.id)).secrets_version).toBe(1);
     });
   });
 });

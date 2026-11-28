@@ -39,10 +39,11 @@ export function emailProviders(configs: EnabledConfigs): EmailConfig[] {
 /**
  * هل يعني هذا الخطأ أن الرسالة ربما وصلت رغم فشل الطلب؟
  *
- * A timeout is the one failure the fallback must not answer: the default
- * provider may have accepted the mail after we stopped waiting, and sending it
- * again through the other provider would reach the tenant twice. SMTP says so
- * with DELIVERY_INDETERMINATE; Resend's fetch rejects with the abort itself.
+ * A timeout, or an SMTP connection that dropped mid-send, is the failure the
+ * fallback must not answer: the default provider may have accepted the mail
+ * after we stopped waiting, and sending it again through the other provider
+ * would reach the tenant twice. SMTP says so with DELIVERY_INDETERMINATE;
+ * Resend's fetch rejects with the abort itself.
  */
 function mayHaveDelivered(error: unknown): boolean {
   if (error instanceof ProviderDeliveryError) return error.code === DELIVERY_INDETERMINATE;

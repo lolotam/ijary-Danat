@@ -3,6 +3,7 @@ import {
   configPortValue,
   configValue,
   DELIVERY_INDETERMINATE,
+  parseSmtpPort,
   PROVIDER_TIMEOUT_MS,
   ProviderDeliveryError,
   providerSecret,
@@ -27,33 +28,40 @@ function stableMessageId(from: string, idempotencyKey?: string): string | undefi
 }
 
 /**
- * يحدّد هل انتهت مهلة SMTP بعد احتمال قبول الخادم للرسالة (فلا تُعاد تلقائياً).
+ * رموز أخطاء Node التي تعني أن اتصال TCP لم يُفتح أصلاً، فلا رسالة سُلّمت.
  *
- * nodemailer reports three timeouts with code ETIMEDOUT. "Connection timeout"
- * and "Greeting never received" happen before any mail is handed over, so a
- * retry is safe. The socket idle "Timeout" can fire mid-transaction, after the
- * server has accepted the message but before its reply reached us. Anything
- * that is not one of the two safe ones is treated as ambiguous.
+ * Each is raised only while the socket is being set up: no local address or
+ * port to bind (EADDRNOTAVAIL, EADDRINUSE), a refusal or no route
+ * (ECONNREFUSED, EHOSTUNREACH, ENETUNREACH), or a name that did not resolve
+ * (ENOTFOUND, EAI_AGAIN). ECONNRESET is absent on purpose.
  */
-function isAmbiguousTimeout(error: unknown): boolean {
-  if (!(error instanceof Error) || (error as { code?: string }).code !== "ETIMEDOUT") return false;
-  return !/connection timeout|greeting never received/i.test(error.message);
-}
+const NEVER_CONNECTED_CODES =
+  /\b(EADDRNOTAVAIL|EADDRINUSE|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN)\b/;
 
-/** رموز أخطاء Node التي تعني أن الاتصال TCP لم يُفتح أصلاً، فلا رسالة سُلّمت. */
-const NEVER_CONNECTED_CODES = /\b(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b/;
+/**
+ * استدعاءات النظام التي تسبق فتح المقبس: الاتصال نفسه، وحلّ الاسم قبله.
+ *
+ * Node stamps `syscall` on the error of the call that failed. `connect` is set
+ * only by a connect() that never completed and `getaddrinfo` only by the
+ * lookup before it; an error on an open socket says `read` or `write`.
+ */
+const SOCKET_SETUP_SYSCALLS: ReadonlySet<string> = new Set(["connect", "getaddrinfo"]);
 
 /**
  * هل فشل الاتصال قبل تحية الخادم، فيصحّ تجربة العنوان التالي دون خطر إرسال مكرّر؟
  *
  * Checked against nodemailer 9.1.1 `lib/smtp-connection/index.js`:
- * - `command: "CONN"` proves nothing. `_onConnect` swaps the connect-phase
- *   handler for `_onSocketError`, which also reports `ESOCKET` / `CONN`, so a
- *   reset after DATA looks the same. `_formatError` also overwrites the Node
- *   `code` with `ESOCKET`.
- * - What survives is the Node error itself: `syscall: "connect"` with
- *   ECONNREFUSED / EHOSTUNREACH / ENETUNREACH in its text is only raised by a
- *   socket that never opened, so no byte of the message left this process.
+ * - `command: "CONN"` proves nothing, and nodemailer has no other
+ *   connect-phase marker. The connect-phase handler
+ *   (`_onConnectionSocketError`, line 233, via `_onConnectionError`, line 434)
+ *   and the open-socket one `_onConnect` swaps in (`_onSocketError`, line 225)
+ *   both report `ESOCKET` / `CONN`, so a reset after DATA looks the same.
+ * - `_formatError` (line 932) keeps the Node error object and overwrites only
+ *   its `code` with `ESOCKET`. What survives is Node's own `syscall` and its
+ *   message ("connect EADDRNOTAVAIL 1.2.3.4:587 - Local (0.0.0.0:0)"): a
+ *   setup syscall (`SOCKET_SETUP_SYSCALLS`) with one of
+ *   `NEVER_CONNECTED_CODES` in that text is only raised by a socket that never
+ *   opened, so no byte of the message left this process.
  * - The two connect-phase timers raise `ETIMEDOUT` with the exact texts
  *   "Connection timeout" (`_setupConnectionHandlers`) and "Greeting never
  *   received" (`_onConnect`, only while the greeting is still awaited). The
@@ -66,7 +74,47 @@ export function isPreGreetingConnectionError(error: unknown): boolean {
   const { code, syscall } = error as { code?: unknown; syscall?: unknown };
   if (code === "ETIMEDOUT")
     return /^(connection timeout|greeting never received)$/i.test(error.message);
-  return syscall === "connect" && NEVER_CONNECTED_CODES.test(`${String(code)} ${error.message}`);
+  return (
+    typeof syscall === "string" &&
+    SOCKET_SETUP_SYSCALLS.has(syscall) &&
+    NEVER_CONNECTED_CODES.test(`${String(code)} ${error.message}`)
+  );
+}
+
+/**
+ * رموز nodemailer التي تعني أن الإرسال رُفض قبل أن تكتمل الرسالة، فلا رسالة سُلّمت.
+ *
+ * Each is raised either before DATA (authentication, the envelope, STARTTLS,
+ * DNS, REQUIRETLS) or as the server's own refusal of the message (`EMESSAGE`
+ * carries the reply to the final dot). `ESOCKET`, `ECONNECTION`, `EPROTOCOL`,
+ * `ESTREAM` and the idle `ETIMEDOUT` are absent: they can follow an accepted
+ * DATA whose reply never reached us.
+ */
+const REFUSED_BEFORE_DELIVERY_CODES: ReadonlySet<string> = new Set([
+  "EAUTH",
+  "EENVELOPE",
+  "EMESSAGE",
+  "ETLS",
+  "EDNS",
+  "EREQUIRETLS",
+]);
+
+/**
+ * هل يثبت خطأ SMTP أن الرسالة لم تُسلَّم، فيصحّ أن يعيد طابور الإشعارات إرسالها؟
+ *
+ * Proven undelivered: the connection never opened or never got a greeting,
+ * the server answered with a reply code (`responseCode`, set by nodemailer's
+ * `_formatError` from the server's line), or one of the refusal codes above.
+ * Everything else (a reset, an unexpected close, the idle timeout, an error
+ * nodemailer did not classify) happened on an open connection and may follow
+ * an accepted message, so the caller reports it as indeterminate.
+ */
+function provesNotDelivered(error: unknown): boolean {
+  if (isPreGreetingConnectionError(error)) return true;
+  if (!(error instanceof Error)) return false;
+  const { code, responseCode } = error as { code?: unknown; responseCode?: unknown };
+  if (typeof responseCode === "number" && responseCode > 0) return true;
+  return typeof code === "string" && REFUSED_BEFORE_DELIVERY_CODES.has(code);
 }
 
 /**
@@ -74,12 +122,45 @@ export function isPreGreetingConnectionError(error: unknown): boolean {
  *
  * Each address used to get its own fresh connection and greeting timeout, so a
  * host with five dead addresses held a test request for about 100 s. Every
- * attempt now caps its timers at what is left of this budget.
+ * attempt now gets a share of what is left of this budget (`attemptAllowanceMs`).
  */
 export const SMTP_FAILOVER_BUDGET_MS = PROVIDER_TIMEOUT_MS;
 
 /** أقل وقت متبقٍّ يستحق فتح اتصال جديد؛ تحته يُعاد الخطأ الأخير بدل محاولة محكوم عليها. */
 const MIN_ATTEMPT_MS = 1_000;
+
+/**
+ * يحسب نصيب محاولة الاتصال الحالية من المهلة المتبقية.
+ *
+ * A non-final attempt gets an equal share of what is left across the
+ * addresses still to try, never less than `MIN_ATTEMPT_MS`, so one address
+ * that silently drops packets cannot spend the time a healthy later address
+ * needs. The final attempt gets everything left. Never below `MIN_ATTEMPT_MS`
+ * either: a zero timer is read by nodemailer as "use the 2-minute default".
+ */
+function attemptAllowanceMs(remainingMs: number, addressesLeft: number): number {
+  const remaining = Math.max(remainingMs, MIN_ATTEMPT_MS);
+  if (addressesLeft <= 1) return remaining;
+  return Math.min(remaining, Math.max(Math.floor(remaining / addressesLeft), MIN_ATTEMPT_MS));
+}
+
+/**
+ * يقسم نصيب المحاولة بين مؤقّت الاتصال ومؤقّت التحية بحيث لا يتجاوز مجموعهما النصيب.
+ *
+ * nodemailer starts the greeting timer only once the socket connects, so the
+ * two run one after the other: each given the whole allowance, a host that
+ * connects just before its timer fires and then never greets held the request
+ * for nearly twice the budget. Half each keeps the sum within the allowance;
+ * both are also capped at `PROVIDER_TIMEOUT_MS`, the per-phase limit.
+ */
+function connectTimers(allowanceMs: number): {
+  connectionTimeout: number;
+  greetingTimeout: number;
+} {
+  const connectionTimeout = Math.min(PROVIDER_TIMEOUT_MS, Math.floor(allowanceMs / 2));
+  const greetingTimeout = Math.min(PROVIDER_TIMEOUT_MS, allowanceMs - connectionTimeout);
+  return { connectionTimeout, greetingTimeout };
+}
 
 /** ما يلزم لفتح اتصال SMTP واحد إلى عنوان محدّد. */
 interface SmtpTarget {
@@ -89,12 +170,18 @@ interface SmtpTarget {
   companyTypedHost: boolean;
   user?: string;
   pass?: string;
-  /** أقصى مهلة للاتصال وللتحية في هذه المحاولة (ما تبقّى من المهلة الكلية). */
+  /** أقصى مدة للاتصال والتحية معاً في هذه المحاولة (نصيبها من المهلة الكلية). */
   connectBudgetMs: number;
 }
 
 /**
  * يرسل الرسالة عبر اتصال واحد إلى عنوان محدّد ويعيد معرّفها.
+ *
+ * A failure that does not prove the message undelivered becomes a
+ * `ProviderDeliveryError` with `DELIVERY_INDETERMINATE`: the dispatch then
+ * skips the fallback provider and the notification drain parks the row in
+ * `needs_review` instead of sending it again. A proven pre-greeting failure
+ * stays raw so the caller can still try the next vetted address.
  */
 async function sendOnce(
   nodemailer: Pick<typeof import("nodemailer"), "createTransport">,
@@ -115,8 +202,7 @@ async function sendOnce(
     // silence, long enough to stall the whole notification drain (audit H13).
     // The socket limit is idle time, not total time, so a large PDF upload
     // that keeps sending bytes is not cut off by it.
-    connectionTimeout: Math.min(PROVIDER_TIMEOUT_MS, connectBudgetMs),
-    greetingTimeout: Math.min(PROVIDER_TIMEOUT_MS, connectBudgetMs),
+    ...connectTimers(connectBudgetMs),
     socketTimeout: PROVIDER_TIMEOUT_MS * 3,
   });
 
@@ -141,9 +227,9 @@ async function sendOnce(
       })),
     })
     .catch((error: unknown) => {
-      if (!isAmbiguousTimeout(error)) throw error;
+      if (provesNotDelivered(error)) throw error;
       throw new ProviderDeliveryError(
-        "The SMTP server stopped answering mid-send; the message may have been delivered.",
+        "The SMTP connection failed mid-send; the message may have been delivered.",
         DELIVERY_INDETERMINATE,
       );
     });
@@ -174,17 +260,18 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
   if (!companySecret && configValue(message.config, "host")) {
     throw new Error("A platform credential can only be sent to the platform's own endpoint.");
   }
-  // The port may be written directly or named through `port_env`. An unset
-  // variable used to make the port NaN and the send fail loudly, and that is
-  // still the safer reading than quietly defaulting to 587.
+  // The port may be written directly or named through `port_env`, and both are
+  // read by `parseSmtpPort`, the rule the resolver and migration 344 share. An
+  // unset variable or an unreadable port fails the send loudly, the safer
+  // reading than quietly defaulting to 587.
   const portValue = configPortValue(message.config);
   const portEnvName = configValue(message.config, "port_env");
   const port = portValue
-    ? Number(portValue)
+    ? parseSmtpPort(portValue)
     : portEnvName
-      ? Number(readProviderEnv(portEnvName) ?? Number.NaN)
+      ? parseSmtpPort(readProviderEnv(portEnvName))
       : 587;
-  if (!Number.isFinite(port)) throw new Error("SMTP port is invalid.");
+  if (port === null) throw new Error("SMTP port is invalid.");
   const user = providerSetting(message.config, "user") ?? undefined;
   const pass = companySecret ?? providerSecret(message.config) ?? undefined;
   // A host the company typed is vetted and the socket pinned to the vetted
@@ -206,7 +293,7 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
           companyTypedHost,
           user,
           pass,
-          connectBudgetMs: Math.max(deadline - Date.now(), MIN_ATTEMPT_MS),
+          connectBudgetMs: attemptAllowanceMs(deadline - Date.now(), connectHosts.length - index),
         },
         message,
       );

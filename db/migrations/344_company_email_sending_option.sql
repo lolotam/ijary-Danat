@@ -29,10 +29,14 @@
 --     secrets version, so the previous key cannot be found by walking versions;
 --     the row records the version that held it and when the key actually
 --     changed. The app decides "actually changed" by comparing decoded key
---     bytes (a `whsec_` prefix edit is not a rotation) and passes the result.
+--     bytes (a `whsec_` prefix edit is not a rotation) and passes the result,
+--     together with the secrets version it compared against. The save refuses
+--     (`EMAIL_SETTINGS_CONFLICT`) when the locked row has moved past that
+--     version, so two concurrent saves of the same new key cannot both count
+--     as a rotation and point the grace window at a copy of the new key.
 --
 -- Rollback:
---   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean);
+--   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, int);
 --   drop function if exists public.reserve_platform_email_test(uuid, text, int);
 --   drop function if exists public.reserve_company_email_test(uuid, text, text, int);
 --   drop table if exists public.email_test_reservations;
@@ -44,6 +48,8 @@
 --   alter table public.provider_configs
 --     drop column if exists webhook_previous_secret_version,
 --     drop column if exists webhook_secret_rotated_at;
+--   (The backfill's `pg_temp.email_backfill_forbidden_ip_host` is dropped
+--   by the migration itself and needs no rollback step.)
 
 alter table public.companies
   add column if not exists email_sending_option text not null default 'platform';
@@ -150,51 +156,140 @@ create trigger provider_configs_guard_email_rows
 -- A company whose enabled resend/smtp row is usable keeps sending through it;
 -- the primary row wins, Resend on a tie. "Usable" is the resolver's rule
 -- (`ownRowUsable` in `src/fns/emailSender.server.ts`): its own credential at
--- the current version, a nonblank From, and for SMTP a typed host and port.
--- Rows still on env references (`secrets_version = 0`) never qualified as a
--- company's own sender, so those companies stay on `platform`.
+-- the current version, a nonblank From, and for SMTP a typed host and an
+-- effective port the transport accepts. Rows still on env references
+-- (`secrets_version = 0`) never qualified as a company's own sender, so those
+-- companies stay on `platform`.
+--
+-- Blank: a value is blank exactly when JavaScript's `String.prototype.trim`
+-- leaves nothing, which is what `configValue` tests. Postgres `btrim` only
+-- strips spaces, so a tab-only host passed here and was refused at send time,
+-- with no fallback to the platform sender. `blank.ws` lists every character
+-- `trim` removes (ASCII whitespace, NBSP, the Unicode space separators, the
+-- line and paragraph separators, BOM) for the regular expressions below.
+--
+-- Port: `parseSmtpPort` in `src/lib/providers/types.ts`, shared by the
+-- resolver and the transport. A typed port (a JSON number, or a string once
+-- trimmed) counts when it is digits with an optional `.0…` fraction; leading
+-- zeros are stripped. The digits stay text and are compared to the
+-- transport's allowlist (`ALLOWED_SMTP_PORTS` in
+-- `src/lib/providers/smtpPorts.ts`) as text, so an oversized value is never
+-- cast and cannot abort the migration. An absent port falls back to 587, as
+-- the transport does. A row whose port exists only as a nonblank `port_env`
+-- is never selected: company sends drop every `*_env` key and SQL cannot read
+-- the environment, so no port the transport would really use can be checked.
+--
+-- Host: a host that is an IP literal the send-time guard refuses
+-- (`isForbiddenSmtpLiteral` in `src/lib/providers/smtpHostGuard.server.ts`)
+-- is never selected, or the company would be moved off the platform sender
+-- onto a server every send refuses. `pg_temp.email_backfill_forbidden_ip_host`
+-- below mirrors that rule. Names are left to the send-time DNS check.
+/*
+ * هل المضيف المكتوب عنوانُ IP حرفيٌّ يرفضه حارس SMTP عند الإرسال؟
+ *
+ * Mirrors `isForbiddenSmtpAddress` / `isForbiddenSmtpLiteral` in
+ * `src/lib/providers/smtpHostGuard.server.ts`; keep both range lists equal.
+ * Only shapes Node's `isIP` accepts count as literals: a dotted quad without
+ * leading zeros, or an IPv6 address with an optional `%zone` (which the guard
+ * ignores). Anything else is a name and returns false. The cast sits in an
+ * exception block because a text that looks like IPv6 may still be invalid,
+ * and one bad legacy row must not abort the migration; `pg_input_is_valid`
+ * would avoid that, but it needs Postgres 16. The function lives in `pg_temp`
+ * and is dropped right after the backfill, so it never outlives this session.
+ */
+create function pg_temp.email_backfill_forbidden_ip_host(host text)
+returns boolean
+language plpgsql
+immutable
+as $$
+declare
+  octet constant text := '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])';
+  address inet;
+begin
+  if host ~ ('^' || octet || '(\.' || octet || '){3}$') then
+    address := host::inet;
+    return address <<= any (array[
+      '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+      '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.168.0.0/16',
+      '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3'
+    ]::inet[]);
+  end if;
+  if host !~ '^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(%[0-9A-Za-z.:-]+)?$' then
+    return false;
+  end if;
+  begin
+    address := split_part(host, '%', 1)::inet;
+  exception when invalid_text_representation then
+    return false;
+  end;
+  -- Only global unicast is allowed, minus the ranges that reach IPv4.
+  return not (address <<= '2000::/3'::inet)
+      or address <<= any (array['2001::/23', '2001:db8::/32', '2002::/16']::inet[]);
+end;
+$$;
+
+with blank as (
+  -- `\x0b` is the vertical tab: an E'' string has no `\v` escape.
+  select E' \t\n\x0b\f\r\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'::text as ws
+),
+own_row as (
+  select pc.id,
+         pc.company_id,
+         pc.provider::text as provider,
+         pc.is_primary,
+         coalesce(pc.from_email, '') ~ ('[^' || b.ws || ']') as from_typed,
+         jsonb_typeof(pc.config->'host') = 'string'
+           and (pc.config->>'host') ~ ('[^' || b.ws || ']')
+           and not pg_temp.email_backfill_forbidden_ip_host(
+             regexp_replace(pc.config->>'host', '^[' || b.ws || ']+|[' || b.ws || ']+$', '', 'g')
+           ) as host_typed,
+         -- Digits as text with leading zeros stripped; never cast to a number.
+         regexp_replace(
+           case
+             when jsonb_typeof(pc.config->'port') = 'number'
+                  or (jsonb_typeof(pc.config->'port') = 'string'
+                      and (pc.config->>'port') ~ ('[^' || b.ws || ']'))
+               then substring(
+                      pc.config->>'port'
+                      from '^[' || b.ws || ']*([0-9]+)(?:\.0+)?[' || b.ws || ']*$'
+                    )
+             when jsonb_typeof(pc.config->'port_env') = 'string'
+                  and (pc.config->>'port_env') ~ ('[^' || b.ws || ']')
+               then null
+             else '587'
+           end,
+           '^0+(?=[0-9])', ''
+         ) as smtp_port
+    from public.provider_configs pc
+   cross join blank b
+   where pc.provider::text in ('resend', 'smtp')
+     and pc.is_enabled
+     and pc.secrets_version > 0
+     and exists (
+       select 1
+         from public.company_secrets cs
+        where cs.owner_kind = 'email'
+          and cs.owner_id = pc.id
+          and cs.version = pc.secrets_version
+          and cs.name = case pc.provider::text when 'resend' then 'api_key' else 'password' end
+     )
+)
 update public.companies c
    set email_sending_option = pick.provider
   from (
-    select distinct on (pc.company_id)
-           pc.company_id, pc.provider::text as provider
-      from public.provider_configs pc
-     where pc.provider::text in ('resend', 'smtp')
-       and pc.is_enabled
-       and pc.secrets_version > 0
-       and nullif(btrim(pc.from_email), '') is not null
-       -- Company sends drop every `*_env` key, so an SMTP host or port that
-       -- lives only in the environment never reaches the transport. A value
-       -- counts as typed exactly when the resolver reads it: a nonblank JSON
-       -- string (`configValue`), and for the port also a JSON number
-       -- (`configPortValue`); a blank or non-string `port_env` is absent.
+    select distinct on (o.company_id) o.company_id, o.provider
+      from own_row o
+     where o.from_typed
        and (
-         pc.provider::text <> 'smtp'
-         or (
-           jsonb_typeof(pc.config->'host') = 'string'
-           and btrim(pc.config->>'host') <> ''
-           and (
-             jsonb_typeof(pc.config->'port') = 'number'
-             or (jsonb_typeof(pc.config->'port') = 'string' and btrim(pc.config->>'port') <> '')
-             or not (
-               jsonb_typeof(pc.config->'port_env') is not distinct from 'string'
-               and btrim(coalesce(pc.config->>'port_env', '')) <> ''
-             )
-           )
-         )
+         o.provider <> 'smtp'
+         or (o.host_typed and o.smtp_port in ('25', '465', '587', '2525'))
        )
-       and exists (
-         select 1
-           from public.company_secrets cs
-          where cs.owner_kind = 'email'
-            and cs.owner_id = pc.id
-            and cs.version = pc.secrets_version
-            and cs.name = case pc.provider::text when 'resend' then 'api_key' else 'password' end
-       )
-     order by pc.company_id, pc.is_primary desc, (pc.provider::text = 'resend') desc
+     order by o.company_id, o.is_primary desc, (o.provider = 'resend') desc
   ) pick
  where pick.company_id = c.id
    and c.email_sending_option = 'platform';
+
+drop function pg_temp.email_backfill_forbidden_ip_host(text);
 
 ------------------------------------------------------------
 -- Atomic save of the company email settings
@@ -222,15 +317,24 @@ update public.companies c
  * `webhook_previous_secret_version` (the version being replaced) and
  * `webhook_secret_rotated_at` moved; a re-save or a re-spelling of the same
  * key leaves the running grace window untouched.
+ *
+ * p_expected_version: the `secrets_version` of the chosen provider row the app
+ * read before it computed that verdict (0 when the row did not exist). The
+ * verdict is only true of that version, so once the row is locked a different
+ * version means another save won the race: the function raises
+ * `EMAIL_SETTINGS_CONFLICT` and writes nothing, and the admin reloads. Null
+ * skips the check (the platform option has no provider row to compare).
  */
 drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid);
+drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean);
 create or replace function public.save_company_email_settings(
   p_option text,
   p_from_email text,
   p_config jsonb,
   p_secrets jsonb,
   p_actor_id uuid,
-  p_webhook_rotated boolean default false
+  p_webhook_rotated boolean default false,
+  p_expected_version int default null
 )
 returns jsonb
 language plpgsql
@@ -272,6 +376,11 @@ begin
       from public.provider_configs
      where company_id = v_company and provider::text = p_option
      for update;
+
+    if p_expected_version is not null and v_row.secrets_version <> p_expected_version then
+      raise exception 'EMAIL_SETTINGS_CONFLICT: the email settings changed since they were read'
+        using errcode = '40001';
+    end if;
 
     v_next := v_row.secrets_version + 1;
     -- A rotation needs a stored key to rotate away from and a new one supplied.
@@ -349,9 +458,9 @@ begin
 end;
 $$;
 
-revoke execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean)
+revoke execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, int)
   from public, anon, authenticated;
-grant execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean)
+grant execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, int)
   to company_service;
 
 ------------------------------------------------------------

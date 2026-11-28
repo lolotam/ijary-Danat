@@ -87,6 +87,9 @@ create table if not exists auth.mfa_factors (
   updated_at timestamptz not null default now(),
   secret text
 );
+-- Real GoTrue grants every privilege on its auth tables to `postgres`, the
+-- owner of `current_company_id()`; without it every aal1 request fails.
+grant all on auth.mfa_factors to postgres;
 
 ------------------------------------------------------------
 -- schema storage — in supabase/postgres:15.1.1.78, `storage` is owned by

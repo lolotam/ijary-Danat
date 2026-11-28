@@ -23,7 +23,7 @@ import { acceptSupportSessionToken } from "@/platform/supportSessionFns";
  * The client refuses a session without a refresh token, so the impersonation
  * token stands in for one. It is not a GoTrue refresh token and can never be
  * exchanged, so the session ends with the token itself instead of being
- * renewed past the fifteen minutes the platform allows (see
+ * renewed past the sixty minutes the platform allows (see
  * `SUPPORT_SESSION_TTL_SECONDS` in `src/platform/supportSession.ts`).
  */
 const NO_REFRESH_TOKEN = "support-session-no-refresh";

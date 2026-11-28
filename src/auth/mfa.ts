@@ -31,6 +31,12 @@ export interface TotpFactors {
 /** قرار بوابة العامل الثاني للوحة الشركة وبوابة المستأجر. */
 export type SecondFactorGate = "pass" | "challenge";
 
+/** نتيجة فحص بوابة العامل الثاني ومؤشر امتلاك عامل مؤكَّد. */
+export interface SecondFactorGateStatus {
+  gate: SecondFactorGate;
+  hasVerifiedFactor: boolean;
+}
+
 /** مدخلات قرار البوابة. */
 export interface SecondFactorGateInput {
   currentLevel: string | null;
@@ -79,16 +85,20 @@ export function resolveSecondFactorGate(input: SecondFactorGateInput): SecondFac
  * يعرف من رمز الجلسة هل هي جلسة دعم فتحها مشرف المنصة.
  *
  * Only reads the payload of a token the server signed; it grants nothing. The
- * claim cannot be added client-side without breaking the signature, and
- * `write_audit()` records it as the acting super admin.
+ * `impersonation_session` claim matches the SQL exemption in
+ * `current_company_id()` (validated server-side against
+ * `public.impersonation_sessions`) and cannot be added client-side without
+ * breaking the signature.
  */
 export function isSupportSessionToken(accessToken: string | null | undefined): boolean {
   const payload = accessToken?.split(".")[1];
   if (!payload) return false;
   try {
     const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
-    const claims = JSON.parse(json) as { impersonator?: unknown };
-    return typeof claims.impersonator === "string" && claims.impersonator.length > 0;
+    const claims = JSON.parse(json) as { impersonation_session?: unknown };
+    return (
+      typeof claims.impersonation_session === "string" && claims.impersonation_session.length > 0
+    );
   } catch {
     return false;
   }
@@ -166,15 +176,19 @@ export async function disableTotpFactor(factorId: string, code: string): Promise
 /**
  * يحسب قرار البوابة للجلسة الحالية من مستوى التحقق الذي يعلنه GoTrue.
  */
-export async function currentSecondFactorGate(): Promise<SecondFactorGate> {
+export async function currentSecondFactorGate(): Promise<SecondFactorGateStatus> {
   const [{ data: level, error }, { data: sessionData }] = await Promise.all([
     supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
     supabase.auth.getSession(),
   ]);
   if (error) throw error;
-  return resolveSecondFactorGate({
-    currentLevel: level?.currentLevel ?? null,
-    nextLevel: level?.nextLevel ?? null,
-    supportSession: isSupportSessionToken(sessionData.session?.access_token),
-  });
+  const nextLevel = level?.nextLevel ?? null;
+  return {
+    gate: resolveSecondFactorGate({
+      currentLevel: level?.currentLevel ?? null,
+      nextLevel,
+      supportSession: isSupportSessionToken(sessionData.session?.access_token),
+    }),
+    hasVerifiedFactor: nextLevel === "aal2",
+  };
 }

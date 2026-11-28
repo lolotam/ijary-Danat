@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 
@@ -55,22 +56,33 @@ function AdminLayout() {
   const { t, dir, toggle } = useI18n();
   const brandName = useHostBrandName();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const secondFactor = useSecondFactorGate();
 
   // Staff-only shell: any authenticated non-staff (e.g. tenant portal sessions)
   // must not see the admin sidebar or child routes. Unauthenticated → /auth.
   // When roles fail to load, do not treat empty roles as "tenant" and bounce
-  // a real admin to /portal — show an error instead.
+  // a real admin to /portal — show an error instead. Wait for `secondFactor ===
+  // "pass"` too, because at `aal1` + verified factor Postgres hides all roles.
   useEffect(() => {
     if (loading) return;
     if (!user) {
       navigate({ to: "/auth" });
       return;
     }
+    if (secondFactor !== "pass") return;
     if (!permissions.isLoading && !permissions.error && !permissions.isStaff) {
       navigate({ to: "/portal", search: {} });
     }
-  }, [loading, user, permissions.isLoading, permissions.error, permissions.isStaff, navigate]);
+  }, [
+    loading,
+    user,
+    secondFactor,
+    permissions.isLoading,
+    permissions.error,
+    permissions.isStaff,
+    navigate,
+  ]);
 
   const blocking = loading || !user || permissions.isLoading || secondFactor === "checking";
 
@@ -82,12 +94,20 @@ function AdminLayout() {
     navigate({ to: "/auth" });
   }
 
+  /**
+   * يعيد تحميل الاستعلامات بعد اجتياز العامل الثاني، فلا يطرد الأثر القديم المستخدم قبل وصول بيانات الجلسة الجديدة.
+   */
+  function handleSecondFactorVerified() {
+    // Reset (not invalidate) so stale aal1 cache does not fire the redirect effect before aal2 refetches.
+    void queryClient.resetQueries();
+  }
+
   if (user && secondFactor === "challenge") {
     return (
       <SecondFactorScreen
         inputId="admin-mfa-code"
         enrollWhenMissing={false}
-        onVerified={() => undefined}
+        onVerified={handleSecondFactorVerified}
         onSignOut={signOutToAuth}
       />
     );

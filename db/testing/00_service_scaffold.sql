@@ -71,6 +71,24 @@ alter table auth.users
   add column if not exists banned_until timestamptz;
 
 ------------------------------------------------------------
+-- auth.mfa_factors — GoTrue MFA factors table, added to GoTrue after this
+-- image's baseline. Forced by migration 342, which checks `auth.mfa_factors`
+-- in `current_company_id()` so `aal1` sessions of MFA-enrolled users cannot
+-- bypass two-step verification via PostgREST. Plain text columns suffice here
+-- (real GoTrue uses enums; `status = 'verified'` works for both).
+------------------------------------------------------------
+create table if not exists auth.mfa_factors (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  friendly_name text,
+  factor_type text not null default 'totp',
+  status text not null default 'unverified',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  secret text
+);
+
+------------------------------------------------------------
 -- schema storage — in supabase/postgres:15.1.1.78, `storage` is owned by
 -- `supabase_admin`, so `postgres` lacks GRANT OPTION when running migration 285
 -- (`grant usage on schema storage to company_service`). Grant it here just as

@@ -2,10 +2,12 @@ import type { Factor } from "@supabase/supabase-js";
 import { ShieldCheck, ShieldOff } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { useAuth } from "@/auth/AuthProvider";
 import {
   disableTotpFactor,
   discardUnverifiedTotp,
   enrollTotp,
+  isSupportSessionToken,
   listTotpFactors,
   verifyTotpCode,
   type TotpEnrollment,
@@ -30,6 +32,7 @@ export interface TwoFactorSettingsProps {
 /** ما يعرضه قسم التحقق بخطوتين. */
 type View =
   | { kind: "loading" }
+  | { kind: "supportSession" }
   | { kind: "failed" }
   | { kind: "off" }
   | { kind: "enrolling"; enrollment: TotpEnrollment }
@@ -43,11 +46,25 @@ type View =
  * Enabling shows a QR code and the text secret, and only counts once the first
  * code is accepted; disabling asks for a fresh code first, so a session left
  * open on someone else's screen cannot switch the protection off on its own.
+ *
+ * A support session — a super admin signed in as a company staff member —
+ * never touches the account's sign-in factors: the section shows the notice
+ * alone, with no buttons and no factor list. Enrolling a factor there would
+ * plant an authenticator the staff member does not own and the super admin
+ * keeps; removing one would strip the staff member's protection. Both change
+ * another person's sign-in from a session that exists to look at their
+ * account, not to administer it.
  */
 export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
   const { t } = useI18n();
-  const [view, setView] = useState<View>({ kind: "loading" });
+  const { session, loading } = useAuth();
+  const [factorsView, setFactorsView] = useState<View>({ kind: "loading" });
   const [notice, setNotice] = useState<string | null>(null);
+
+  const supportSession = isSupportSessionToken(session?.access_token);
+  // What is on screen: a support session shows the notice instead of the
+  // factors, so the factor list is never read from GoTrue.
+  const view: View = supportSession ? { kind: "supportSession" } : factorsView;
 
   /**
    * يعيد قراءة العوامل ويعرض الحالة المناسبة لها.
@@ -55,30 +72,33 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
   const reload = useCallback(async () => {
     try {
       const { verified } = await listTotpFactors();
-      setView(verified.length > 0 ? { kind: "on", factors: verified } : { kind: "off" });
+      setFactorsView(verified.length > 0 ? { kind: "on", factors: verified } : { kind: "off" });
     } catch (cause) {
       console.warn("[account/2fa] listing factors failed", cause);
-      setView({ kind: "failed" });
+      setFactorsView({ kind: "failed" });
     }
   }, []);
 
   useEffect(() => {
+    // The session is still resolving, so it is not yet known whether this is a
+    // support session: the factors are not read before the answer arrives.
+    if (loading || supportSession) return;
     void reload();
-  }, [reload]);
+  }, [reload, loading, supportSession]);
 
   /**
    * يحذف التسجيلات غير المكتملة ثم يبدأ تسجيلاً جديداً.
    */
   async function startEnrollment() {
     setNotice(null);
-    setView({ kind: "loading" });
+    setFactorsView({ kind: "loading" });
     try {
       const { unverified } = await listTotpFactors();
       await discardUnverifiedTotp(unverified);
-      setView({ kind: "enrolling", enrollment: await enrollTotp() });
+      setFactorsView({ kind: "enrolling", enrollment: await enrollTotp() });
     } catch (cause) {
       console.warn("[account/2fa] enrollment failed", cause);
-      setView({ kind: "failed" });
+      setFactorsView({ kind: "failed" });
     }
   }
 
@@ -86,7 +106,7 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
    * يلغي تسجيلاً لم يُؤكَّد بعد، فلا يبقى عامل معلّق في الحساب.
    */
   async function cancelEnrollment(enrollment: TotpEnrollment) {
-    setView({ kind: "loading" });
+    setFactorsView({ kind: "loading" });
     try {
       const { unverified } = await listTotpFactors();
       await discardUnverifiedTotp(unverified.filter((factor) => factor.id === enrollment.factorId));
@@ -98,6 +118,9 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
 
   let body: React.ReactNode;
   switch (view.kind) {
+    case "supportSession":
+      body = <p className="text-sm text-muted-foreground">{t("account.2fa.supportSession")}</p>;
+      break;
     case "loading":
       body = (
         <p className="text-sm text-muted-foreground" role="status">
@@ -167,7 +190,11 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
               variant="outline"
               onClick={() => {
                 setNotice(null);
-                setView({ kind: "disabling", factors: view.factors, factorId: view.factors[0].id });
+                setFactorsView({
+                  kind: "disabling",
+                  factors: view.factors,
+                  factorId: view.factors[0].id,
+                });
               }}
             >
               <ShieldOff className="size-4" />
@@ -187,7 +214,7 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
               />
               <Button
                 variant="ghost"
-                onClick={() => setView({ kind: "on", factors: view.factors })}
+                onClick={() => setFactorsView({ kind: "on", factors: view.factors })}
               >
                 {t("common.cancel")}
               </Button>
@@ -214,7 +241,7 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
         )}
       </CardHeader>
       <CardContent className="space-y-4">
-        {notice && (
+        {view.kind !== "supportSession" && notice && (
           <p className="text-sm text-emerald-700 dark:text-emerald-400" role="status">
             {notice}
           </p>

@@ -48,4 +48,6 @@ export const account: Record<string, string> = {
   "account.2fa.factorFallback": "تطبيق المصادقة",
   "account.2fa.addedOn": "أُضيف في",
   "account.2fa.retry": "إعادة المحاولة",
+  "account.2fa.supportSession":
+    "لا يمكن تغيير التحقق بخطوتين أثناء جلسة دعم. يغيّره صاحب الحساب من حسابه.",
 };

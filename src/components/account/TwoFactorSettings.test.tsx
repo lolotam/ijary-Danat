@@ -5,7 +5,8 @@
  *
  * GoTrue is faked at the client boundary; the section, its forms and the MFA
  * module are the real ones, so a skipped verification or a removal without a
- * fresh code fails here.
+ * fresh code fails here. The session is faked at the AuthProvider boundary:
+ * a support session must not touch the account's factors at all.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -19,6 +20,12 @@ const gotrue = vi.hoisted(() => ({
   unenroll: vi.fn(),
   challenge: vi.fn(),
   verify: vi.fn(),
+}));
+
+const auth = vi.hoisted(() => ({ accessToken: "" }));
+
+vi.mock("@/auth/AuthProvider", () => ({
+  useAuth: () => ({ session: { access_token: auth.accessToken }, loading: false }),
 }));
 
 vi.mock("@/i18n/provider", () => {
@@ -57,6 +64,13 @@ function factors(...list: Array<{ id: string; status: "verified" | "unverified" 
     },
     error: null,
   };
+}
+
+/** يبني رمز JWT غير موقّع بحمولة معيّنة، كما يقرؤه المتصفح. */
+function jwtWith(claims: Record<string, unknown>): string {
+  const encode = (value: object) =>
+    btoa(JSON.stringify(value)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  return `${encode({ alg: "HS256" })}.${encode(claims)}.signature`;
 }
 
 let container: HTMLDivElement;
@@ -110,6 +124,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  auth.accessToken = jwtWith({ sub: "staff-1" });
   gotrue.listFactors.mockReset();
   gotrue.enroll.mockReset();
   gotrue.unenroll.mockReset().mockResolvedValue({ data: {}, error: null });
@@ -223,5 +238,25 @@ describe("turning two-step verification off", () => {
     await mount(true);
 
     expect(container.textContent).toContain("account.2fa.enable");
+  });
+});
+
+describe("during a support session", () => {
+  it("shows the notice and leaves the account's factors alone", async () => {
+    auth.accessToken = jwtWith({
+      sub: "staff-1",
+      impersonator: "admin-1",
+      impersonation_session: "imp-1",
+    });
+
+    await mount(false);
+
+    expect(container.textContent).toContain("account.2fa.supportSession");
+    // The section renders no button at all, so neither "enable" nor "disable"
+    // is on the screen to be pressed.
+    expect([...container.querySelectorAll("button")].map((node) => node.textContent)).toEqual([]);
+    expect(gotrue.listFactors).not.toHaveBeenCalled();
+    expect(gotrue.enroll).not.toHaveBeenCalled();
+    expect(gotrue.unenroll).not.toHaveBeenCalled();
   });
 });

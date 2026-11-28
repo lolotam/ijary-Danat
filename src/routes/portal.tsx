@@ -10,7 +10,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { supabase } from "@/integrations/supabase/client";
 
@@ -85,6 +85,7 @@ function PortalLayout() {
   const { dir, locale, setLocale, t, toggle } = useI18n();
   const brandName = useHostBrandName();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const secondFactor = useSecondFactorGate();
   const tenantRecord = identity.data?.tenant ?? null;
@@ -141,6 +142,7 @@ function PortalLayout() {
   // this deliberately does nothing rather than looping.
   const firstVisibleTab = visibleTabs[0]?.to;
   useEffect(() => {
+    if (secondFactor !== "pass") return;
     if (tabsLoading || !tenantRecord || !firstVisibleTab) return;
     const current = portalTabForPath(pathname);
     // Routes outside the six tabs (payment callbacks) are never gated.
@@ -151,9 +153,19 @@ function PortalLayout() {
       search: viewTenantId ? { tenant: viewTenantId } : {},
       replace: true,
     });
-  }, [firstVisibleTab, navigate, pathname, tabsLoading, tenantRecord, viewTenantId, visibleTabs]);
+  }, [
+    firstVisibleTab,
+    navigate,
+    pathname,
+    secondFactor,
+    tabsLoading,
+    tenantRecord,
+    viewTenantId,
+    visibleTabs,
+  ]);
 
   useEffect(() => {
+    if (secondFactor !== "pass") return;
     if (!identity.data || identity.data.isTenant) return;
     // Staff linked to tenants resolve a default tenant in usePortalIdentity,
     // so they stay here even without an explicit ?tenant target.
@@ -163,7 +175,7 @@ function PortalLayout() {
     // /portal without a preview target, and non-staff to the portal sign-in.
     if (identity.data.viewingAsStaff) return;
     navigate({ to: identity.data.isStaff ? "/admin" : "/portal/auth" });
-  }, [identity.data, navigate]);
+  }, [identity.data, navigate, secondFactor]);
 
   useEffect(() => {
     // Don't hijack an admin's chosen UI language while they preview a portal.
@@ -181,12 +193,20 @@ function PortalLayout() {
     navigate({ to: "/portal/auth" });
   }
 
+  /**
+   * يعيد تحميل الاستعلامات بعد اجتياز العامل الثاني، فلا يطرد الأثر القديم المستخدم قبل وصول بيانات الجلسة الجديدة.
+   */
+  function handleSecondFactorVerified() {
+    // Reset (not invalidate) so stale aal1 cache does not fire the redirect effect before aal2 refetches.
+    void queryClient.resetQueries();
+  }
+
   if (user && secondFactor === "challenge") {
     return (
       <SecondFactorScreen
         inputId="portal-mfa-code"
         enrollWhenMissing={false}
-        onVerified={() => undefined}
+        onVerified={handleSecondFactorVerified}
         onSignOut={signOutToPortalAuth}
       />
     );

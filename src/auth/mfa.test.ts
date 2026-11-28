@@ -11,21 +11,26 @@ const mfa = vi.hoisted(() => ({
   challenge: vi.fn(),
   verify: vi.fn(),
   unenroll: vi.fn(),
+  getAuthenticatorAssuranceLevel: vi.fn(),
+  getSession: vi.fn(),
 }));
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
+      getSession: () => mfa.getSession(),
       mfa: {
         challenge: (args: unknown) => mfa.challenge(args),
         verify: (args: unknown) => mfa.verify(args),
         unenroll: (args: unknown) => mfa.unenroll(args),
+        getAuthenticatorAssuranceLevel: () => mfa.getAuthenticatorAssuranceLevel(),
       },
     },
   },
 }));
 
 const {
+  currentSecondFactorGate,
   disableTotpFactor,
   isSupportSessionToken,
   parseTotpCode,
@@ -56,6 +61,11 @@ beforeEach(() => {
   mfa.challenge.mockReset().mockResolvedValue({ data: { id: "challenge-1" }, error: null });
   mfa.verify.mockReset().mockResolvedValue({ data: {}, error: null });
   mfa.unenroll.mockReset().mockResolvedValue({ data: {}, error: null });
+  mfa.getAuthenticatorAssuranceLevel.mockReset().mockResolvedValue({
+    data: { currentLevel: "aal1", nextLevel: "aal1" },
+    error: null,
+  });
+  mfa.getSession.mockReset().mockResolvedValue({ data: { session: null } });
 });
 
 describe("parseTotpCode", () => {
@@ -112,8 +122,16 @@ describe("resolveSecondFactorGate", () => {
 });
 
 describe("isSupportSessionToken", () => {
-  it("recognises the impersonator claim of a support session", () => {
-    expect(isSupportSessionToken(jwtWith({ sub: "staff-1", impersonator: "admin-1" }))).toBe(true);
+  it("recognises the impersonation_session claim of a support session", () => {
+    expect(
+      isSupportSessionToken(
+        jwtWith({ sub: "staff-1", impersonator: "admin-1", impersonation_session: "imp-1" }),
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects a token with impersonator but no impersonation_session", () => {
+    expect(isSupportSessionToken(jwtWith({ sub: "staff-1", impersonator: "admin-1" }))).toBe(false);
   });
 
   it("treats an ordinary session as an ordinary session", () => {
@@ -145,5 +163,44 @@ describe("disableTotpFactor", () => {
 
     await expect(disableTotpFactor("factor-1", "000000")).rejects.toThrow("Invalid TOTP code");
     expect(mfa.unenroll).not.toHaveBeenCalled();
+  });
+});
+
+describe("currentSecondFactorGate", () => {
+  it("reports pass without a verified factor when nextLevel is aal1", async () => {
+    const status = await currentSecondFactorGate();
+
+    expect(status).toEqual({ gate: "pass", hasVerifiedFactor: false });
+  });
+
+  it("reports pass with a verified factor when currentLevel and nextLevel are aal2", async () => {
+    mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal2", nextLevel: "aal2" },
+      error: null,
+    });
+
+    const status = await currentSecondFactorGate();
+
+    expect(status).toEqual({ gate: "pass", hasVerifiedFactor: true });
+  });
+
+  it("reports challenge with a verified factor at aal1", async () => {
+    mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal2" },
+      error: null,
+    });
+
+    const status = await currentSecondFactorGate();
+
+    expect(status).toEqual({ gate: "challenge", hasVerifiedFactor: true });
+  });
+
+  it("throws when GoTrue returns an AAL error", async () => {
+    mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({
+      data: null,
+      error: new Error("aal failed"),
+    });
+
+    await expect(currentSecondFactorGate()).rejects.toThrow("aal failed");
   });
 });

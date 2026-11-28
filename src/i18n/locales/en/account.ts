@@ -48,4 +48,6 @@ export const account: Record<string, string> = {
   "account.2fa.factorFallback": "Authenticator app",
   "account.2fa.addedOn": "Added on",
   "account.2fa.retry": "Try again",
+  "account.2fa.supportSession":
+    "Two-step verification can't be changed during a support session. The account owner changes it from their own account.",
 };

@@ -169,6 +169,57 @@ export type TariffType = "flat" | "tiered" | "per_unit";
 export type ElectricityChargeStatus = "draft" | "issued" | "paid" | "cancelled";
 export type MaintenancePriority = "low" | "medium" | "high" | "urgent";
 export type MaintenanceStatus = "open" | "in_progress" | "completed" | "cancelled";
+/** Migration 254 — حالة الشركة في المنصة. */
+export type CompanyStatus = "active" | "suspended";
+/** Migration 254 — نوع نطاق الشركة (فرعي أو مخصص). */
+export type CompanyDomainKind = "subdomain" | "custom";
+/** Migration 254 — حالة التحقق من النطاق. */
+export type DomainVerificationStatus = "verified" | "pending" | "failed";
+
+export type CompanyDomainRow = {
+  id: string;
+  company_id: string;
+  host: string;
+  kind: CompanyDomainKind;
+  is_primary: boolean;
+  verification_status: DomainVerificationStatus;
+  provider_ref: string | null;
+  /** Migration 331 — ownership-check records the provider returned for a custom host. */
+  verification_records: Json | null;
+  /** Migration 331 — when the status was last read from the provider. */
+  last_checked_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ReservedSlugRow = {
+  slug: string;
+  created_at: string;
+};
+
+/** Migration 284 — أنواع عدّادات الترقيم المعزولة لكل شركة. */
+export type CompanyCounterKind =
+  | "invoice"
+  | "payment"
+  | "receipt"
+  | "contract"
+  | "refund"
+  | "property"
+  | "building"
+  | "unit"
+  | "tenant"
+  | "payment_request"
+  | "expense"
+  | "deposit"
+  | "electricity_charge"
+  | "employee"
+  | "maintenance_request";
+
+export type CompanyCounterRow = {
+  company_id: string;
+  kind: CompanyCounterKind;
+  last_value: number;
+};
 
 type TableDefinition<Row, RequiredInsert extends keyof Row = never> = {
   Row: Row;
@@ -186,6 +237,7 @@ export type CardVisibilityRow = {
 };
 
 export type BuildingCategoryRow = {
+  company_id: string;
   code: string;
   created_at: string;
   id: string;
@@ -196,6 +248,7 @@ export type BuildingCategoryRow = {
 };
 
 export type OptionListRow = {
+  company_id: string;
   id: string;
   code: string;
   name_ar: string;
@@ -208,6 +261,7 @@ export type OptionListRow = {
 };
 
 export type OptionListItemRow = {
+  company_id: string;
   id: string;
   list_id: string;
   value: string;
@@ -245,6 +299,7 @@ export type PropertyRow = {
 };
 
 export type BuildingRow = {
+  company_id: string;
   address_ar: string | null;
   address_en: string | null;
   area: number | null;
@@ -264,6 +319,7 @@ export type BuildingRow = {
 };
 
 export type UnitRow = {
+  company_id: string;
   area: number | null;
   building_id: string | null;
   code: string;
@@ -379,6 +435,7 @@ export type EmployeeRow = {
 
 /** Mirrors TenantDocumentRow PLUS `expiry_date`, which tenant_documents lacks. */
 export type EmployeeDocumentRow = {
+  company_id: string;
   created_at: string;
   display_name: string | null;
   document_type: string;
@@ -393,6 +450,7 @@ export type EmployeeDocumentRow = {
 
 /** One row per employee per month. `amount` is copied at generation time. */
 export type SalaryRow = {
+  company_id: string;
   amount: number;
   created_at: string;
   delivered: boolean;
@@ -411,6 +469,7 @@ export type WorkflowRecipientTarget = "admin" | "company" | "tenant";
 
 /** T14b — the cron registry. Modelled on report_schedules, plus a pause switch. */
 export type CronJobRow = {
+  company_id: string;
   created_at: string;
   description_ar: string | null;
   description_en: string | null;
@@ -496,6 +555,7 @@ export type TenantRow = {
 };
 
 export type TenantDocumentRow = {
+  company_id: string;
   /** Migration 77 — null means the document applies to the tenant as a whole. */
   contract_id: string | null;
   created_at: string;
@@ -510,6 +570,7 @@ export type TenantDocumentRow = {
 };
 
 export type ContractRow = {
+  company_id: string;
   archived_at: string | null;
   code: string;
   /** App-local commercial activity (migration 99). Free text whose vocabulary
@@ -554,6 +615,7 @@ export type ContractRow = {
 
 /** Migration 110 — a contract holds one row per rented unit. */
 export type ContractUnitRow = {
+  company_id: string;
   contract_id: string;
   created_at: string;
   id: string;
@@ -566,6 +628,7 @@ export type ContractUnitRow = {
 };
 
 export type ContractExtraChargeRow = {
+  company_id: string;
   amount: number;
   category_id: string;
   contract_id: string;
@@ -577,12 +640,14 @@ export type ContractExtraChargeRow = {
 
 /** صف ربط علامة تجارية بعقد — الجدول الوسيط لعلاقة كثير-إلى-كثير (ترحيل 162). */
 export type CommercialBrandContractRow = {
+  company_id: string;
   brand_id: string;
   contract_id: string;
   created_at: string;
 };
 
 export type ConcessionRow = {
+  company_id: string;
   contract_id: string;
   created_at: string;
   discount_amount: number | null;
@@ -599,6 +664,7 @@ export type ConcessionRow = {
 
 /** Migration 127 — one discount per invoice; unique (invoice_id). */
 export type ConcessionInvoiceRow = {
+  company_id: string;
   concession_id: string;
   created_at: string;
   invoice_id: string;
@@ -675,6 +741,7 @@ export type ContractCloseoutRow = {
 
 /** Migration 84 — deduction lines on a close-out. */
 export type ContractCloseoutDeductionRow = {
+  company_id: string;
   amount: number;
   closeout_id: string;
   created_at: string;
@@ -687,6 +754,7 @@ export type ContractCloseoutDeductionRow = {
 
 /** Migration 84 — per-invoice action recorded on a close-out. */
 export type ContractCloseoutInvoiceActionRow = {
+  company_id: string;
   action: CloseoutInvoiceActionKind;
   amount: number;
   closeout_id: string;
@@ -699,6 +767,7 @@ export type ContractCloseoutInvoiceActionRow = {
 
 /** Migration 84 — contract operational timeline (not audit_logs). */
 export type ContractOperationalEventRow = {
+  company_id: string;
   actor_id: string | null;
   closeout_id: string | null;
   contract_id: string;
@@ -711,6 +780,7 @@ export type ContractOperationalEventRow = {
 };
 
 export type InvoiceItemRow = {
+  company_id: string;
   amount: number;
   created_at: string;
   description_ar: string | null;
@@ -772,6 +842,7 @@ export type PaymentRow = {
 };
 
 export type PaymentAllocationRow = {
+  company_id: string;
   amount: number;
   created_at: string;
   id: string;
@@ -780,6 +851,7 @@ export type PaymentAllocationRow = {
 };
 
 export type ReceiptRow = {
+  company_id: string;
   amount: number;
   code: string;
   created_at: string;
@@ -794,6 +866,7 @@ export type ReceiptRow = {
 };
 
 export type PaymentRequestRow = {
+  company_id: string;
   amount: number;
   code: string;
   created_at: string;
@@ -813,9 +886,156 @@ export type PaymentRequestRow = {
   status: "pending" | "completed" | "failed" | "expired" | "cancelled" | "superseded";
   tenant_id: string;
   updated_at: string;
+  /** Migration 319: the company gateway connection that issued this request. */
+  gateway_connection_id: string | null;
+  credentials_version: number | null;
 };
 
+/** مشرف منصة (ترحيل 317)؛ الصلاحية تحتاج صفاً نشطاً وادعاء `aal2`. */
+export type PlatformAdminRow = {
+  user_id: string;
+  full_name: string;
+  is_active: boolean;
+  created_at: string;
+};
+
+/** سطر في سجل تدقيق المنصة (ترحيل 317)؛ إضافة فقط، لا تعديل ولا حذف. */
+export type PlatformAuditLogRow = {
+  id: string;
+  actor_id: string | null;
+  company_id: string | null;
+  action: string;
+  entity: string;
+  entity_id: string | null;
+  before: Json | null;
+  after: Json | null;
+  ip: string | null;
+  request_id: string | null;
+  created_at: string;
+};
+
+/** جلسة دعم فني يفتحها مشرف المنصة على مستخدم شركة (ترحيل 330)؛ تنتهي بعد 60 دقيقة افتراضياً. */
+export type ImpersonationSessionRow = {
+  id: string;
+  platform_admin_id: string;
+  company_id: string;
+  target_user_id: string;
+  reason: string;
+  started_at: string;
+  expires_at: string;
+  ended_at: string | null;
+};
+
+/** حالة قسم واحد لشركة (ترحيل 320)؛ غياب الصف يعني القيمة الافتراضية للقسم. */
+export type CompanyModuleRow = {
+  company_id: string;
+  module_key: string;
+  enabled: boolean;
+  updated_at: string;
+  updated_by: string | null;
+};
+
+/** مزوّدو بوابات الدفع لكل شركة (ترحيل 319). */
+export type GatewayConnectionProvider = "myfatoorah" | "tap" | "upayments";
+
+/** سطر اشتراك شركة (migration 322)؛ إضافي فقط، لا يُعدَّل ولا يُحذف. */
+export type CompanySubscriptionRow = {
+  id: string;
+  company_id: string;
+  plan_name: string;
+  price: number;
+  period_start: string;
+  renewal_date: string;
+  status: "trial" | "active" | "overdue" | "cancelled";
+  note: string | null;
+  recorded_by: string | null;
+  created_at: string;
+};
+
+/** حدود شركة واحدة (ترحيل 323)؛ القيمة null تعني بلا حد. */
+export type CompanyLimitsRow = {
+  company_id: string;
+  max_units: number | null;
+  max_staff_users: number | null;
+  max_whatsapp_per_month: number | null;
+  max_storage_bytes: number | null;
+  updated_by: string | null;
+  updated_at: string;
+};
+
+/** عدّاد استهلاك شهري لشركة (ترحيل 323)؛ `month` أول يوم في الشهر بتوقيت الشركة. */
+export type CompanyUsageMonthlyRow = {
+  company_id: string;
+  month: string;
+  whatsapp_sent: number;
+};
+
+/** حجم ملفات شركة بالبايت (ترحيل 323)، يحدّثه مشغّل التخزين ويُعاد بناؤه ليلاً. */
+export type CompanyStorageUsageRow = {
+  company_id: string;
+  bytes: number;
+  updated_at: string;
+};
+
+/** إذن التشغيل الفعلي لمزوّد بوابة على مستوى المنصة (ترحيل 324). */
+export type PlatformGatewayLaunchRow = {
+  provider: GatewayConnectionProvider;
+  live_allowed: boolean;
+  checklist_note: string | null;
+  updated_by: string | null;
+  updated_at: string;
+};
+
+/** اتصال بوابة دفع لشركة (ترحيل 319): الإعداد العام ونتيجة آخر اختبار، بلا أسرار. */
+export type GatewayConnectionRow = {
+  id: string;
+  company_id: string;
+  provider: GatewayConnectionProvider;
+  mode: "test" | "live";
+  public_config: Json;
+  is_active: boolean;
+  last_test_at: string | null;
+  last_test_ok: boolean;
+  last_test_message: string | null;
+  credentials_version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** نوع مالك السر المشفّر في `company_secrets` (ترحيل 318). */
+export type CompanySecretOwnerKind = "gateway" | "whatsapp" | "email" | "gmail";
+
+/**
+ * سر شركة مشفّر (ترحيل 318). PostgREST returns `bytea` columns as hex strings;
+ * only `company_service` / `service_role` can read this table.
+ */
+export type CompanySecretRow = {
+  id: string;
+  company_id: string;
+  owner_kind: CompanySecretOwnerKind;
+  owner_id: string;
+  name: string;
+  ciphertext: string;
+  iv: string;
+  auth_tag: string;
+  key_version: number;
+  last4: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** معاينة السر (العرض `company_secret_previews`): آخر 4 أحرف فقط، بلا أي عمود مشفّر. */
+export type CompanySecretPreviewRow = Pick<
+  CompanySecretRow,
+  "id" | "company_id" | "owner_kind" | "owner_id" | "name" | "last4" | "version" | "updated_at"
+>;
+
 export type WebhookEventRow = {
+  company_id: string;
+  /** Migration 319: the gateway connection whose webhook route received the event. */
+  connection_id: string | null;
+  provider: GatewayConnectionProvider | null;
   error: string | null;
   event_type: string | null;
   gateway: GatewayProvider;
@@ -837,6 +1057,7 @@ export type WebhookEventRow = {
  * across retries and is therefore the replay key.
  */
 export type EmailWebhookEventRow = {
+  company_id: string;
   error: string | null;
   event_type: string | null;
   id: string;
@@ -861,6 +1082,7 @@ export type EmailWebhookEventRow = {
  * which would collide for two runs starting in the same minute.
  */
 export type BackupRow = {
+  company_id: string;
   id: string;
   file_name: string;
   storage_path: string;
@@ -876,6 +1098,7 @@ export type BackupRow = {
 };
 
 export type NotificationTemplateRow = {
+  company_id: string;
   allow_freeform: boolean;
   body_ar: string | null;
   body_en: string | null;
@@ -896,6 +1119,7 @@ export type NotificationTemplateRow = {
 };
 
 export type ProviderConfigRow = {
+  company_id: string;
   config: Json;
   created_at: string;
   from_email: string | null;
@@ -905,16 +1129,21 @@ export type ProviderConfigRow = {
   /** The default email provider (migration 225); the other enabled email row is the fallback. */
   is_primary: boolean;
   provider: NotificationProvider;
+  /** Which credential the row sends with: 0 = the platform's env reference, N = the company's own encrypted secret version (migration 332). */
+  secrets_version: number;
   updated_at: string;
 };
 
 export type NotificationRow = {
+  company_id: string;
   audience: NotificationAudience;
   body: string | null;
   channel: NotificationChannel;
   contract_id: string | null;
   created_at: string;
   delivery_key: string | null;
+  /** حجز الإرسال (миграция 315): زمن بدء محاولة الإرسال الجارية، أو null. */
+  dispatch_claimed_at: string | null;
   error_code: string | null;
   failure_reason: string | null;
   id: string;
@@ -929,6 +1158,8 @@ export type NotificationRow = {
   scheduled_at: string | null;
   sender_address: string | null;
   sent_at: string | null;
+  /** Migration 328 — سبب تخطّي الإرسال عند `state = 'skipped'`، أو null. */
+  skip_reason: NotificationSkipReason | null;
   state: NotificationState;
   subject: string | null;
   template_code: string | null;
@@ -937,7 +1168,11 @@ export type NotificationRow = {
   updated_at: string;
 };
 
+/** Migration 328 — أسباب تخطّي الإشعار (data-model.md: `notifications.skip_reason`). */
+export type NotificationSkipReason = "limit_reached" | "module_disabled" | "company_suspended";
+
 export type ReportScheduleRow = {
+  company_id: string;
   code: string;
   created_at: string;
   frequency: ReportFrequency;
@@ -954,6 +1189,7 @@ export type ReportScheduleRow = {
 };
 
 export type ExpenseCategoryRow = {
+  company_id: string;
   code: string;
   created_at: string;
   id: string;
@@ -1015,6 +1251,7 @@ export type DepositRow = {
 };
 
 export type ElectricityTariffRow = {
+  company_id: string;
   code: string;
   created_at: string;
   currency: string;
@@ -1029,6 +1266,7 @@ export type ElectricityTariffRow = {
 };
 
 export type ElectricityMeterRow = {
+  company_id: string;
   created_at: string;
   id: string;
   installed_at: string | null;
@@ -1042,6 +1280,7 @@ export type ElectricityMeterRow = {
 };
 
 export type MeterReadingRow = {
+  company_id: string;
   consumption_kwh: number;
   created_at: string;
   id: string;
@@ -1056,6 +1295,7 @@ export type MeterReadingRow = {
 };
 
 export type ElectricityChargeRow = {
+  company_id: string;
   amount: number;
   code: string;
   consumption_kwh: number;
@@ -1074,6 +1314,7 @@ export type ElectricityChargeRow = {
 };
 
 export type GeneratedReportRow = {
+  company_id: string;
   created_at: string;
   html_content: string | null;
   id: string;
@@ -1087,6 +1328,7 @@ export type GeneratedReportRow = {
 };
 
 export type LandingMediaRow = {
+  company_id: string;
   id: string;
   storage_path: string;
   mime_type: string;
@@ -1155,6 +1397,7 @@ export type LandingPageSectionsRow = {
 };
 
 export type CommercialBrandRow = {
+  company_id: string;
   id: string;
   property_id: string;
   unit_id: string | null;
@@ -1200,6 +1443,7 @@ export type LandingCarouselSlideRow = {
 };
 
 export type ContactInquiryRow = {
+  company_id: string;
   id: string;
   name: string;
   phone: string | null;
@@ -1279,6 +1523,7 @@ export type GmailMessageRow = {
  * into fields returns wrong data as soon as the markup stops matching.
  */
 export type EmailSignatureRow = {
+  company_id: string;
   id: string;
   admin_id: string;
   name: string;
@@ -1312,6 +1557,7 @@ export type GmailConnectionRow = {
 
 /** Migration 179 — the paired Evolution API (WhatsApp QR) session, singleton row. */
 export type EvolutionConnectionRow = {
+  company_id: string;
   id: number;
   instance_name: string;
   /**
@@ -1332,8 +1578,43 @@ export type EvolutionConnectionRow = {
   updated_at: string;
 };
 
+/** طريقة ربط واتساب لشركة (ترحيل 333). */
+export type WhatsappConnectionMethod = "evolution_qr" | "cloud_api" | "cloud_coexistence";
+
+/** حالة اتصال واتساب لشركة (ترحيل 333). */
+export type WhatsappConnectionStatus = "disconnected" | "pairing" | "connected" | "error";
+
+/**
+ * اتصال واتساب واحد لشركة (ترحيل 333)؛ صف نشط واحد على الأكثر لكل شركة.
+ *
+ * `last_qr` is outside the `authenticated` column grant; read it only through
+ * a server client.
+ */
+export type WhatsappConnectionRow = {
+  id: string;
+  company_id: string;
+  method: WhatsappConnectionMethod;
+  is_active: boolean;
+  status: WhatsappConnectionStatus;
+  connected_number: string | null;
+  instance_name: string | null;
+  phone_number_id: string | null;
+  waba_id: string | null;
+  last_qr: string | null;
+  last_seen_at: string | null;
+  last_error: string | null;
+  disconnect_alert_armed: boolean;
+  disconnected_at: string | null;
+  connected_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 /** Migration 180 — one WhatsApp message (inbound or outbound) in the inbox. */
 export type WhatsappMessageRow = {
+  company_id: string;
+  /** Migration 333 — the company WhatsApp connection; filled by trigger on insert. */
+  connection_id: string | null;
   id: string;
   message_id: string;
   chat_number: string;
@@ -1352,6 +1633,9 @@ export type WhatsappMessageRow = {
 
 /** Migration 180 — chat-list summary row, keyed by bare international digits. */
 export type WhatsappChatRow = {
+  company_id: string;
+  /** Migration 333 — the company WhatsApp connection; filled by trigger on insert. */
+  connection_id: string | null;
   chat_number: string;
   display_name: string | null;
   /** Migration 184 — WhatsApp CDN profile picture; expires, refreshed by Sync history. */
@@ -1365,6 +1649,9 @@ export type WhatsappChatRow = {
 
 /** Migration 186 — links a WhatsApp contact to one of a tenant's contracts. */
 export type WhatsappContactContractRow = {
+  company_id: string;
+  /** Migration 333 — the company WhatsApp connection; filled by trigger on insert. */
+  connection_id: string | null;
   contact_id: string;
   contract_id: string;
   created_at: string;
@@ -1372,6 +1659,9 @@ export type WhatsappContactContractRow = {
 
 /** Migration 180 — saved WhatsApp contact, auto-captured or admin-entered. */
 export type WhatsappContactRow = {
+  company_id: string;
+  /** Migration 333 — the company WhatsApp connection; filled by trigger on insert. */
+  connection_id: string | null;
   id: string;
   phone: string;
   name: string | null;
@@ -1388,6 +1678,7 @@ export type WhatsappContactRow = {
 };
 
 export type TenantMessageRow = {
+  company_id: string;
   id: string;
   tenant_id: string;
   sender_profile_id: string | null;
@@ -1399,6 +1690,7 @@ export type TenantMessageRow = {
 };
 
 export type InvoiceYearRow = {
+  company_id: string;
   year: number;
   created_at: string;
   created_by: string | null;
@@ -1459,9 +1751,15 @@ export interface Database {
           name_ar: string;
           name_en: string;
           phone: string | null;
+          phone_country_code: string;
           portal_apple_pay_enabled: boolean;
           portal_bg_url: string | null;
           portal_google_pay_enabled: boolean;
+          slug: string;
+          status: CompanyStatus;
+          suspended_at: string | null;
+          suspended_by: string | null;
+          suspended_reason: string | null;
           timezone: string;
           updated_at: string;
           whatsapp: string | null;
@@ -1498,9 +1796,15 @@ export interface Database {
           name_ar: string;
           name_en: string;
           phone?: string | null;
+          phone_country_code?: string;
           portal_apple_pay_enabled?: boolean;
           portal_bg_url?: string | null;
           portal_google_pay_enabled?: boolean;
+          slug?: string;
+          status?: CompanyStatus;
+          suspended_at?: string | null;
+          suspended_by?: string | null;
+          suspended_reason?: string | null;
           timezone?: string;
           updated_at?: string;
           whatsapp?: string | null;
@@ -1537,15 +1841,51 @@ export interface Database {
           name_ar?: string;
           name_en?: string;
           phone?: string | null;
+          phone_country_code?: string;
           portal_apple_pay_enabled?: boolean;
           portal_bg_url?: string | null;
           portal_google_pay_enabled?: boolean;
+          slug?: string;
+          status?: CompanyStatus;
+          suspended_at?: string | null;
+          suspended_by?: string | null;
+          suspended_reason?: string | null;
           timezone?: string;
           updated_at?: string;
           whatsapp?: string | null;
         };
         Relationships: [];
       };
+      company_domains: TableDefinition<CompanyDomainRow, "company_id" | "host" | "kind">;
+      reserved_slugs: TableDefinition<ReservedSlugRow, "slug">;
+      company_counters: TableDefinition<CompanyCounterRow, "company_id" | "kind">;
+      company_secrets: TableDefinition<
+        CompanySecretRow,
+        | "company_id"
+        | "owner_kind"
+        | "owner_id"
+        | "name"
+        | "ciphertext"
+        | "iv"
+        | "auth_tag"
+        | "key_version"
+      >;
+      gateway_connections: TableDefinition<GatewayConnectionRow, "company_id" | "provider">;
+      company_modules: TableDefinition<CompanyModuleRow, "company_id" | "module_key" | "enabled">;
+      platform_admins: TableDefinition<PlatformAdminRow, "user_id" | "full_name">;
+      platform_audit_log: TableDefinition<PlatformAuditLogRow, "action" | "entity">;
+      impersonation_sessions: TableDefinition<
+        ImpersonationSessionRow,
+        "platform_admin_id" | "company_id" | "target_user_id" | "reason"
+      >;
+      company_subscriptions: TableDefinition<
+        CompanySubscriptionRow,
+        "plan_name" | "price" | "period_start" | "renewal_date"
+      >;
+      company_limits: TableDefinition<CompanyLimitsRow, "company_id">;
+      company_usage_monthly: TableDefinition<CompanyUsageMonthlyRow, "company_id" | "month">;
+      company_storage_usage: TableDefinition<CompanyStorageUsageRow, "company_id">;
+      platform_gateway_launch: TableDefinition<PlatformGatewayLaunchRow, "provider">;
       profiles: {
         Row: {
           company_id: string | null;
@@ -1554,6 +1894,7 @@ export interface Database {
           email: string | null;
           id: string;
           is_active: boolean;
+          must_change_password: boolean;
           phone: string | null;
           preferred_locale: LocaleCode;
           tenant_id: string | null;
@@ -1567,6 +1908,7 @@ export interface Database {
           email?: string | null;
           id: string;
           is_active?: boolean;
+          must_change_password?: boolean;
           phone?: string | null;
           preferred_locale?: LocaleCode;
           tenant_id?: string | null;
@@ -1580,6 +1922,7 @@ export interface Database {
           email?: string | null;
           id?: string;
           is_active?: boolean;
+          must_change_password?: boolean;
           phone?: string | null;
           preferred_locale?: LocaleCode;
           tenant_id?: string | null;
@@ -1598,6 +1941,7 @@ export interface Database {
       };
       user_roles: {
         Row: {
+          company_id: string;
           created_at: string;
           granted_by: string | null;
           id: string;
@@ -1605,6 +1949,7 @@ export interface Database {
           user_id: string;
         };
         Insert: {
+          company_id?: string;
           created_at?: string;
           granted_by?: string | null;
           id?: string;
@@ -1612,6 +1957,7 @@ export interface Database {
           user_id: string;
         };
         Update: {
+          company_id?: string;
           created_at?: string;
           granted_by?: string | null;
           id?: string;
@@ -1619,6 +1965,172 @@ export interface Database {
           user_id?: string;
         };
         Relationships: [];
+      };
+      /** Migration 306 — صندوق المهام الخلفية؛ يضيفه `company_service` ودوال SQL، ويحدّث العامل (`service_role`) حالته. */
+      job_requests: {
+        Row: {
+          attempts: number;
+          company_id: string;
+          created_at: string;
+          dedupe_key: string | null;
+          finished_at: string | null;
+          id: string;
+          kind: string;
+          last_error: string | null;
+          payload: Json;
+          published_at: string | null;
+          requested_by: string | null;
+          result: Json | null;
+          status: "pending" | "published" | "running" | "succeeded" | "failed" | "skipped";
+        };
+        Insert: {
+          attempts?: number;
+          company_id: string;
+          created_at?: string;
+          dedupe_key?: string | null;
+          finished_at?: string | null;
+          id?: string;
+          kind: string;
+          last_error?: string | null;
+          payload?: Json;
+          published_at?: string | null;
+          requested_by?: string | null;
+          result?: Json | null;
+          status?: "pending" | "published" | "running" | "succeeded" | "failed" | "skipped";
+        };
+        Update: {
+          attempts?: number;
+          company_id?: string;
+          created_at?: string;
+          dedupe_key?: string | null;
+          finished_at?: string | null;
+          id?: string;
+          kind?: string;
+          last_error?: string | null;
+          payload?: Json;
+          published_at?: string | null;
+          requested_by?: string | null;
+          result?: Json | null;
+          status?: "pending" | "published" | "running" | "succeeded" | "failed" | "skipped";
+        };
+        Relationships: [];
+      };
+      /** Migration 337 (T069a) — validated import rows staged for `import.run`. */
+      import_batches: {
+        Row: {
+          company_id: string;
+          created_at: string;
+          entity: string;
+          id: string;
+          requested_by: string;
+          row_numbers: Json | null;
+          rows: Json;
+        };
+        Insert: {
+          company_id?: string;
+          created_at?: string;
+          entity: string;
+          id?: string;
+          requested_by: string;
+          row_numbers?: Json | null;
+          rows: Json;
+        };
+        Update: {
+          company_id?: string;
+          created_at?: string;
+          entity?: string;
+          id?: string;
+          requested_by?: string;
+          row_numbers?: Json | null;
+          rows?: Json;
+        };
+        Relationships: [];
+      };
+      /** Migration 306 — إشعارات داخل التطبيق لنتيجة مهمة خلفية؛ المستخدم يقرأ إشعاراته ويعلّمها مقروءة فقط. */
+      user_notices: {
+        Row: {
+          body: Json;
+          company_id: string;
+          created_at: string;
+          id: string;
+          job_request_id: string | null;
+          kind: string;
+          level: "success" | "error";
+          read_at: string | null;
+          title_key: string;
+          user_id: string;
+        };
+        Insert: {
+          body?: Json;
+          company_id: string;
+          created_at?: string;
+          id?: string;
+          job_request_id?: string | null;
+          kind: string;
+          level: "success" | "error";
+          read_at?: string | null;
+          title_key: string;
+          user_id: string;
+        };
+        Update: {
+          body?: Json;
+          company_id?: string;
+          created_at?: string;
+          id?: string;
+          job_request_id?: string | null;
+          kind?: string;
+          level?: "success" | "error";
+          read_at?: string | null;
+          title_key?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
+      /** Migration 314 — رموز إعادة تعيين كلمة المرور أحادية الاستخدام (مجزوءة فقط، لا الرمز)؛ يصل إليها `company_service` وحده. */
+      password_reset_tokens: {
+        Row: {
+          company_id: string;
+          created_at: string;
+          expires_at: string;
+          id: string;
+          token_hash: string;
+          used_at: string | null;
+          user_id: string;
+        };
+        Insert: {
+          company_id: string;
+          created_at?: string;
+          expires_at: string;
+          id?: string;
+          token_hash: string;
+          used_at?: string | null;
+          user_id: string;
+        };
+        Update: {
+          company_id?: string;
+          created_at?: string;
+          expires_at?: string;
+          id?: string;
+          token_hash?: string;
+          used_at?: string | null;
+          user_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "password_reset_tokens_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "password_reset_tokens_company_id_user_id_fkey";
+            columns: ["company_id", "user_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["company_id", "id"];
+          },
+        ];
       };
       permissions: {
         Row: {
@@ -1655,18 +2167,21 @@ export interface Database {
       };
       role_permissions: {
         Row: {
+          company_id: string;
           created_at: string;
           id: string;
           permission_code: string;
           role: AppRole;
         };
         Insert: {
+          company_id?: string;
           created_at?: string;
           id?: string;
           permission_code: string;
           role: AppRole;
         };
         Update: {
+          company_id?: string;
           created_at?: string;
           id?: string;
           permission_code?: string;
@@ -1684,6 +2199,7 @@ export interface Database {
       };
       custom_roles: {
         Row: {
+          company_id: string;
           code: string;
           created_at: string;
           created_by: string | null;
@@ -1695,6 +2211,7 @@ export interface Database {
           updated_at: string;
         };
         Insert: {
+          company_id?: string;
           code: string;
           created_at?: string;
           created_by?: string | null;
@@ -1706,6 +2223,7 @@ export interface Database {
           updated_at?: string;
         };
         Update: {
+          company_id?: string;
           code?: string;
           created_at?: string;
           created_by?: string | null;
@@ -1720,18 +2238,21 @@ export interface Database {
       };
       custom_role_permissions: {
         Row: {
+          company_id: string;
           created_at: string;
           custom_role_id: string;
           id: string;
           permission_code: string;
         };
         Insert: {
+          company_id?: string;
           created_at?: string;
           custom_role_id: string;
           id?: string;
           permission_code: string;
         };
         Update: {
+          company_id?: string;
           created_at?: string;
           custom_role_id?: string;
           id?: string;
@@ -1749,6 +2270,7 @@ export interface Database {
       };
       audit_logs: {
         Row: {
+          company_id: string;
           action: string;
           actor_id: string | null;
           actor_label: string | null;
@@ -1768,6 +2290,7 @@ export interface Database {
           user_agent: string | null;
         };
         Insert: {
+          company_id?: string;
           action: string;
           actor_id?: string | null;
           actor_label?: string | null;
@@ -1787,6 +2310,7 @@ export interface Database {
           user_agent?: string | null;
         };
         Update: {
+          company_id?: string;
           action?: string;
           actor_id?: string | null;
           actor_label?: string | null;
@@ -1965,6 +2489,7 @@ export interface Database {
       >;
       email_signatures: TableDefinition<EmailSignatureRow, "admin_id" | "name">;
       evolution_connections: TableDefinition<EvolutionConnectionRow, "webhook_secret">;
+      whatsapp_connections: TableDefinition<WhatsappConnectionRow, "method">;
       whatsapp_messages: TableDefinition<
         WhatsappMessageRow,
         "message_id" | "chat_number" | "direction"
@@ -1976,8 +2501,112 @@ export interface Database {
         "contact_id" | "contract_id"
       >;
     };
-    Views: { [_ in never]: never };
+    Views: {
+      company_secret_previews: { Row: CompanySecretPreviewRow; Relationships: [] };
+    };
     Functions: {
+      /** Migration 254 — معرّف الشركة النشطة للمستدعي الحالي أو null عند عدم التحقق أو الإيقاف. */
+      current_company_id: {
+        Args: Record<PropertyKey, never>;
+        Returns: string | null;
+      };
+      current_company_id_strict: {
+        Args: Record<PropertyKey, never>;
+        Returns: string | null;
+      };
+      /** Migration 254 — دالة مبدئية للتحقق من مشرف المنصة (تُستبدل لاحقاً في ترحيل 289). */
+      is_platform_admin: {
+        Args: Record<PropertyKey, never>;
+        Returns: boolean;
+      };
+      /** Migration 323 — يحجز رسالة واتساب من حصة الشهر للشركة الحالية؛ false عند بلوغ الحد. */
+      consume_whatsapp_quota: {
+        Args: Record<PropertyKey, never>;
+        Returns: boolean;
+      };
+      /** Migration 323 — هل يتسع حد التخزين للشركة الحالية لملف بهذا الحجم. */
+      storage_within_limit: {
+        Args: { _added_bytes?: number };
+        Returns: boolean;
+      };
+      /** Migration 323 — يعيد حساب حجم ملفات الشركة الحالية من `storage.objects`. */
+      rebuild_company_storage_usage: {
+        Args: Record<PropertyKey, never>;
+        Returns: number;
+      };
+      /** Migration 325 — إجماليات لوحة المنصة؛ لمشرف المنصة فقط. */
+      platform_overview_totals: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          companies_total: number;
+          companies_active: number;
+          companies_suspended: number;
+          units_total: number;
+          staff_users_total: number;
+          renters_total: number;
+          collected_this_month: number;
+        }[];
+      };
+      /** Migration 325 — حالة كل شركة (واتساب، البوابة، المهام، الإشعارات)؛ لمشرف المنصة فقط. */
+      platform_company_health: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          company_id: string;
+          slug: string;
+          name_ar: string;
+          name_en: string;
+          status: "active" | "suspended";
+          whatsapp_ok: boolean | null;
+          gateway_ok: boolean | null;
+          jobs_failed_24h: number;
+          notifications_failed_24h: number;
+          /** Migration 329 (FR-074) — المحصّل هذا الشهر بتوقيت الكويت. */
+          collected_this_month: number;
+          units_used: number;
+          units_max: number | null;
+          staff_used: number;
+          staff_max: number | null;
+          whatsapp_used: number;
+          whatsapp_max: number | null;
+          storage_bytes: number;
+          storage_max: number | null;
+          subscription_status: "trial" | "active" | "overdue" | "cancelled" | null;
+          subscription_renewal_date: string | null;
+        }[];
+      };
+      /** Migration 284 — يرفع عدّاد نوع مستند معيّن للشركة الحالية ذرياً ويعيد القيمة التالية. */
+      next_company_counter: {
+        Args: { p_kind: string };
+        Returns: number;
+      };
+      /** Migration 306 — يسجّل طلب مهمة خلفية للشركة الحالية ويعيد معرّفه (أو الموجود عند تكرار مفتاح منع التكرار).
+       *  Execute granted to `company_service` only; `_requested_by` is honoured only for that role. */
+      enqueue_job: {
+        Args: {
+          _kind: string;
+          _payload?: Json;
+          _dedupe_key?: string | null;
+          _requested_by?: string | null;
+        };
+        Returns: string;
+      };
+      /** Migration 307 — يحجز حتى `_limit` صفاً من `job_requests` للنشر في BullMQ ويعيد (المعرّف، الشركة، النوع).
+       *  Execute granted to `service_role` only; the worker's relay is the only caller. */
+      relay_claim_jobs: {
+        Args: { _limit?: number };
+        Returns: { id: string; company_id: string; kind: string }[];
+      };
+      /** Migration 308 — يسجّل طلب مهمة خلفية لشركة معيّنة (شركة الصف الذي غيّرته دالة المال).
+       *  Execute granted to `service_role` only; the money functions own it. */
+      enqueue_job_for_company: {
+        Args: {
+          _company_id: string;
+          _kind: string;
+          _payload?: Json;
+          _dedupe_key?: string | null;
+        };
+        Returns: string;
+      };
       /** Migration 180 — transactional, idempotent WhatsApp inbox ingestion.
        *  Service-role only; `authenticated` and `anon` have EXECUTE revoked. */
       ingest_whatsapp_messages: {
@@ -2252,6 +2881,26 @@ export interface Database {
         Args: { _code: string; _user_id: string };
         Returns: boolean;
       };
+      seed_company_defaults: {
+        Args: { _company_id: string };
+        Returns: undefined;
+      };
+      revoke_user_sessions: {
+        Args: { _user_id: string };
+        Returns: undefined;
+      };
+      permission_section: {
+        Args: { _code: string };
+        Returns: string | null;
+      };
+      module_enabled: {
+        Args: { _key: string };
+        Returns: boolean;
+      };
+      get_my_modules: {
+        Args: Record<PropertyKey, never>;
+        Returns: { module_key: string; enabled: boolean }[];
+      };
       apply_payment_allocation: {
         Args: { p_allocations: Json; p_payment_id: string };
         Returns: { applied: number; invoice_id: string; new_state: string }[];
@@ -2492,11 +3141,6 @@ export interface Database {
         Args: { p_item_id: string; p_new_value: string };
         Returns: Json;
       };
-      /** Migration 45 — admin-only destructive reset; keeps `audit_logs`. */
-      erase_all_data: {
-        Args: Record<PropertyKey, never>;
-        Returns: undefined;
-      };
       has_role: {
         Args: { _role: AppRole; _user_id: string };
         Returns: boolean;
@@ -2525,6 +3169,10 @@ export interface Database {
           p_identifier: string;
         };
         Returns: number;
+      };
+      platform_email_notification_owner: {
+        Args: { p_message_id: string };
+        Returns: { company_id: string; notification_id: string }[];
       };
       write_audit: {
         Args: {

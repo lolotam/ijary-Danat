@@ -1,13 +1,43 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { CSSProperties } from "react";
 
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { readPublicBranding } from "@/fns/publicBranding.server";
 
+/**
+ * بيانات العرض العامة لعلامة الشركة المضيفة: الاسم والشعار والألوان وخلفية البوابة.
+ *
+ * Nothing else travels through this type: no ids, no settings, no contacts.
+ * The sign-in pages and the document renderer are the only consumers, and both
+ * only display. Colours are the company's own `brand_primary` / `brand_accent`
+ * and may be absent.
+ */
 export interface PublicBranding {
+  nameAr: string;
+  nameEn: string;
+  brandPrimary: string | null;
+  brandAccent: string | null;
   logoUrl: string | null;
   faviconUrl: string | null;
   portalBgUrl: string | null;
   emailLogoUrl: string | null;
 }
+
+/**
+ * هوية المنصة (IJARY) لما يفتح الموقع من مضيف بلا شركة: الجذر أو لوحة المشرف العام.
+ *
+ * Platform branding rather than an empty object so every unauthenticated screen
+ * still names its operator; it carries no company data by construction.
+ */
+export const PLATFORM_BRANDING: PublicBranding = {
+  nameAr: "إيجاري",
+  nameEn: "IJARY",
+  brandPrimary: null,
+  brandAccent: null,
+  logoUrl: null,
+  faviconUrl: null,
+  portalBgUrl: null,
+  emailLogoUrl: null,
+};
 
 /**
  * شعار البريد: الشعار المخصّص للبريد، وإلا شعار التطبيق، وإلا لا شيء.
@@ -19,46 +49,72 @@ export function emailLogoFor(branding: PublicBranding | null): string | null {
   return branding?.emailLogoUrl ?? branding?.logoUrl ?? null;
 }
 
-let cache: { value: PublicBranding; expiresAt: number } | null = null;
-const CACHE_TTL_MS = 60 * 1000;
-
 /**
- * يقرأ هوية الشركة: الشعار والأيقونة وخلفية البوابة وشعار البريد.
+ * يحوّل لوناً مكتوباً إلى عدده السداسي، أو null إذا لم يكن صالحاً.
  *
- * Company branding for the document head, the public pages (landing, auth,
- * portal) and outgoing email. Read with the service role because anonymous
- * visitors have no RLS access to `companies`; only these four display columns
- * are exposed. Cached for a minute so every SSR request doesn't hit the
- * database.
- *
- * Server-side callers use this rather than `getPublicBranding()`: a server fn
- * calling another server fn is needless indirection, and it breaks under the
- * shared `createServerFn` mock the src/fns tests use, where every server fn
- * collapses to the same object and the inner call re-enters the outer handler.
+ * `brand_primary` and `brand_accent` are free-text settings fields, so a value
+ * can be anything. Only `#rgb` / `#rrggbb` are accepted — anything else falls
+ * back to the house colours instead of being fed raw into a CSS variable.
  */
-export async function readPublicBranding(): Promise<PublicBranding> {
-  if (cache && cache.expiresAt > Date.now()) return cache.value;
-  try {
-    const { data } = await supabaseAdmin
-      .from("companies")
-      .select("logo_url, favicon_url, portal_bg_url, email_logo_url")
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    const value: PublicBranding = {
-      logoUrl: data?.logo_url ?? null,
-      faviconUrl: (data as { favicon_url?: string | null } | null)?.favicon_url ?? null,
-      portalBgUrl: (data as { portal_bg_url?: string | null } | null)?.portal_bg_url ?? null,
-      emailLogoUrl: (data as { email_logo_url?: string | null } | null)?.email_logo_url ?? null,
-    };
-    cache = { value, expiresAt: Date.now() + CACHE_TTL_MS };
-    return value;
-  } catch {
-    return { logoUrl: null, faviconUrl: null, portalBgUrl: null, emailLogoUrl: null };
-  }
+function parseHexColor(value: string | null): number | null {
+  if (!value) return null;
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
+  if (!match) return null;
+  const hex = match[1].length === 3 ? match[1].replace(/./g, "$&$&") : match[1];
+  return Number.parseInt(hex, 16);
 }
 
-/** Route-loader entry point for the same read. */
+/**
+ * يختار لون نص مقروءاً فوق خلفية سداسية: داكن فوق الفاتح، وأبيض فوق الغامق.
+ *
+ * The house foregrounds are what this picks between: `#04201d` (the dark ink)
+ * and `#ffffff`. Without this a light brand colour would keep the light
+ * foreground and the sign-in button would render unreadable.
+ */
+function readableForegroundOn(rgb: number): string {
+  const red = (rgb >> 16) & 0xff;
+  const green = (rgb >> 8) & 0xff;
+  const blue = rgb & 0xff;
+  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+  return luminance > 0.6 ? "#04201d" : "#ffffff";
+}
+
+/**
+ * يبني متغيرات CSS تلوّن أزرار وروابط الصفحة بألوان علامة الشركة إن وُجدت.
+ *
+ * Overrides the `--primary` / `--accent` pairs that Tailwind 4 resolves through
+ * `@theme inline`, so every `bg-primary` / `text-accent` inside the wrapper
+ * takes the company's hue, and each colour is paired with a readable
+ * foreground. A missing or malformed colour leaves the house theme untouched.
+ */
+export function brandStyleFor(branding: PublicBranding | null): CSSProperties {
+  const style: Record<string, string> = {};
+  const pairs: Array<[string, string, string | null]> = [
+    ["--primary", "--primary-foreground", branding?.brandPrimary ?? null],
+    ["--accent", "--accent-foreground", branding?.brandAccent ?? null],
+  ];
+  for (const [colorVar, foregroundVar, raw] of pairs) {
+    const rgb = parseHexColor(raw);
+    if (rgb === null) continue;
+    const hex = `#${rgb.toString(16).padStart(6, "0")}`;
+    style[colorVar] = hex;
+    style[foregroundVar] = readableForegroundOn(rgb);
+  }
+  return style as CSSProperties;
+}
+
+/**
+ * يعيد اسم الشركة المضيفة بلغة العرض، أو اسم المنصة على المضيف بلا شركة.
+ *
+ * The name on the sign-in pages comes from the host's company only — never
+ * from a query parameter — so the page cannot be made to impersonate another
+ * company by editing the URL.
+ */
+export function brandNameFor(branding: PublicBranding, locale: string): string {
+  return locale === "ar" ? branding.nameAr : branding.nameEn;
+}
+
+/** نقطة دخول محمّل المسار لقراءة هوية الشركة العامة من مضيف الطلب. */
 export const getPublicBranding = createServerFn({ method: "GET" }).handler(
   async (): Promise<PublicBranding> => readPublicBranding(),
 );

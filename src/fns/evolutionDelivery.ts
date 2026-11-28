@@ -1,7 +1,12 @@
-import { backfillChatAvatarsInBackground } from "@/fns/evolutionAvatars";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { serverCompanyClient } from "@/company/companyClient.server";
+import { requireRequestCompany } from "@/company/requestCompany.server";
+import { companyStoragePath } from "@/company/storagePath";
+import { backfillChatAvatarsInBackground } from "@/fns/evolutionAvatars.server";
+import { loadQrConnection, NO_QR_SESSION_MESSAGE } from "@/fns/evolutionSession.server";
 import { reportSendSessionDisconnected } from "@/fns/evolutionSessionWatch";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import type { Json } from "@/integrations/supabase/database.types";
+import type { Database, Json } from "@/integrations/supabase/database.types";
 import { extractState } from "@/lib/evolution/client";
 import {
   evolutionClientFromConfig,
@@ -22,14 +27,26 @@ import { toInternationalDigits } from "@/lib/providers/types";
  *
  * Both callers — the notification dispatcher and the inbox composer — go
  * through here so delivery policy cannot diverge: one instance-name source
- * (the evolution_connections singleton), one session check, one send path,
- * one inbox record shape, one media cache. Keeping it in src/fns (not
- * src/lib/providers) because it needs the service-role client, which the
- * provider adapters deliberately do not import.
+ * (the company's active `whatsapp_connections` row), one session check, one
+ * send path, one inbox record shape, one media cache. Keeping it in src/fns
+ * (not src/lib/providers) because it needs the company-scoped client, which
+ * the provider adapters deliberately do not import.
  */
 
 /** Private bucket holding every chat file, sent or received (migration 182). */
 export const WHATSAPP_MEDIA_BUCKET = "whatsapp-media";
+
+/**
+ * منظّم إيقاع الإرسال على اتصال واتساب واحد: ينتظر حتى تتحرّر خانة الإرسال.
+ *
+ * The connection key is the Evolution instance name — one instance per company
+ * connection (FR-067, research.md R7) — and the lock itself lives in the
+ * notify worker, so the delivery layer only has to satisfy this shape. A
+ * caller that dispatches outside the notify worker — the notification drain,
+ * the manual re-send from the log, the chat composers — passes no pacer, and
+ * the provider falls back to its in-process per-connection pacer.
+ */
+export type WhatsAppPacer = (connectionKey: string) => Promise<void>;
 
 /**
  * ينظّف اسم الملف من فواصل المسارات؛ اسم المرسل مُدخل غير موثوق.
@@ -40,80 +57,92 @@ export function safeMediaFileName(value: string | null, fallback: string): strin
 }
 
 /**
- * مسار الملف في مخزن whatsapp-media: chat/<الرقم>/<معرّف الرسالة>/<الاسم>.
+ * مسار الملف في مخزن whatsapp-media: companies/<الشركة>/chat/<الرقم>/<معرّف الرسالة>/<الاسم>.
  */
-export function whatsappMediaPath(chatNumber: string, messageId: string, fileName: string): string {
-  return `chat/${chatNumber}/${messageId}/${fileName}`;
+export function whatsappMediaPath(
+  chatNumber: string,
+  messageId: string,
+  fileName: string,
+  explicitCompanyId?: string,
+): string {
+  const companyId = explicitCompanyId ?? requireRequestCompany().id;
+  return companyStoragePath(companyId, `chat/${chatNumber}/${messageId}/${fileName}`);
 }
 
-type ConnectionRow = { instance_name: string; last_connection_state: string | null };
-
 /**
- * يقرأ صف الاقتران المفرد؛ غيابه يعني أن أحداً لم يمسح رمز QR قط.
+ * خطأ "لا جلسة مقترنة": الإجراء بشري، فلا تنفع إعادة المحاولة.
  *
- * A missing row is the same terminal condition as a logged-out session, so it
- * carries the same `session_disconnected` code and the drain job parks the
- * notification for the same human fix.
+ * A missing connection row is the same terminal condition as a logged-out
+ * session, so it carries the same `session_disconnected` code and the drain job
+ * parks the notification for the same human fix.
  */
-async function loadConnectionRow(): Promise<ConnectionRow> {
-  const result = await supabaseAdmin
-    .from("evolution_connections")
-    .select("instance_name, last_connection_state")
-    .eq("id", 1)
-    .maybeSingle();
-  if (result.error) throw new Error(result.error.message);
-  if (!result.data) {
-    throw new EvolutionProviderError(
-      "No WhatsApp QR session has been paired. Scan the QR code in Settings → Integrations.",
-      "session_disconnected",
-      false,
-    );
-  }
-  return result.data;
+function notPairedError(): EvolutionProviderError {
+  return new EvolutionProviderError(NO_QR_SESSION_MESSAGE, "session_disconnected", false);
 }
 
 /**
- * يقرأ اسم النسخة المقترنة من صف evolution_connections المفرد.
+ * يقرأ اسم النسخة المقترنة من اتصال واتساب النشط للشركة.
  *
  * Existence only — used by the media fetch path, which reads from Evolution's
  * store and does not need a live session. Sends go through
  * {@link requireOpenSession} instead.
  */
-export async function loadEvolutionInstanceName(): Promise<string> {
-  return (await loadConnectionRow()).instance_name;
+export async function loadEvolutionInstanceName(explicitCompanyId?: string): Promise<string> {
+  const { companyId, client } = serverCompanyClient(explicitCompanyId);
+  const row = await loadQrConnection(client, companyId);
+  if (!row?.instance_name) throw notPairedError();
+  return row.instance_name;
+}
+
+/**
+ * يشفي صف الاتصال بعد أن يؤكّد فحص حيّ واحد أن الجلسة مفتوحة.
+ *
+ * The row is the company's own, so the update is keyed by its id: a status
+ * that says "connected" while the row belongs to somebody else would be a
+ * lie about another company's session.
+ */
+async function healConnectionRow(
+  client: SupabaseClient<Database>,
+  connectionId: string,
+): Promise<void> {
+  const heal = await client
+    .from("whatsapp_connections")
+    .update({ status: "connected", last_seen_at: new Date().toISOString() })
+    .eq("id", connectionId);
+  if (heal.error) {
+    console.error("[evolutionDelivery] failed to record the healed session state", heal.error);
+  }
 }
 
 /**
  * يتأكد أن الجلسة مفتوحة قبل الإرسال؛ يشفي سجلاً بالياً بفحص حيّ واحد.
  *
- * The webhook writes `last_connection_state` the moment WhatsApp unlinks the
- * device, so a send that trusts a `close` row saves a round-trip to a gateway
- * that will answer 500 — and, more importantly, fails with the code that parks
- * the row for a human instead of one that retries it three times.
- *
- * A recorded state other than `open` is verified live before it is believed:
- * a webhook that never arrived (Evolution restarted while the app was
- * deploying) must not silence every WhatsApp until someone opens the settings
- * page. When the probe says `open` the row is healed here, best effort.
+ * The company's ACTIVE `evolution_qr` row in `whatsapp_connections` is the
+ * source of truth, and the cases are:
+ *   - no row: the company never paired a number → not paired;
+ *   - row `connected`: the session is open → send;
+ *   - row not connected: probe Evolution once — a live `open` heals the row
+ *     (a webhook that never arrived must not silence every WhatsApp until
+ *     someone opens the settings page), anything else parks the send.
  */
-async function requireOpenSession(config: Json): Promise<string> {
-  const row = await loadConnectionRow();
-  if (row.last_connection_state === "open") return row.instance_name;
+async function requireOpenSession(
+  client: SupabaseClient<Database>,
+  companyId: string,
+  config: Json,
+): Promise<string> {
+  const row = await loadQrConnection(client, companyId);
+  if (!row) throw notPairedError();
+  if (row.status === "connected" && row.instance_name) return row.instance_name;
+  if (!row.instance_name) throw sessionDisconnectedError(row.status);
 
-  const client = evolutionClientFromConfig(config);
-  const live = await client
+  const evolutionClient = evolutionClientFromConfig(config);
+  const live = await evolutionClient
     .connectionState(row.instance_name)
     .then(extractState)
     .catch(() => null);
-  if (live !== "open") throw sessionDisconnectedError(live ?? row.last_connection_state);
+  if (live !== "open") throw sessionDisconnectedError(live ?? row.status);
 
-  const heal = await supabaseAdmin
-    .from("evolution_connections")
-    .update({ last_connection_state: "open" })
-    .eq("id", 1);
-  if (heal.error) {
-    console.error("[evolutionDelivery] failed to record the healed session state", heal.error);
-  }
+  await healConnectionRow(client, row.id);
   return row.instance_name;
 }
 
@@ -136,7 +165,11 @@ type OutboundPart = {
  * same value the webhook would later stamp — so without it here a cache miss
  * can never fall back to Evolution's media store.
  */
-async function recordOutboundMessages(chatNumber: string, parts: OutboundPart[]): Promise<void> {
+async function recordOutboundMessages(
+  client: SupabaseClient<Database>,
+  chatNumber: string,
+  parts: OutboundPart[],
+): Promise<void> {
   if (!parts.length) return;
   const sentAt = new Date().toISOString();
   const rows = parts.map((part) => ({
@@ -153,7 +186,7 @@ async function recordOutboundMessages(chatNumber: string, parts: OutboundPart[])
     push_name: null,
     raw: null,
   }));
-  const result = await supabaseAdmin.rpc("ingest_whatsapp_messages", { p_rows: rows });
+  const result = await client.rpc("ingest_whatsapp_messages", { p_rows: rows });
   if (result.error) {
     console.error("[evolutionDelivery] failed to record outbound inbox rows", result.error.message);
     return;
@@ -175,15 +208,21 @@ async function recordOutboundMessages(chatNumber: string, parts: OutboundPart[])
  * trips to the gateway. A failed cache write is logged, not thrown: the tenant
  * already has the file.
  */
-async function cacheOutboundMedia(chatNumber: string, parts: OutboundPart[]): Promise<void> {
+async function cacheOutboundMedia(
+  client: SupabaseClient<Database>,
+  companyId: string,
+  chatNumber: string,
+  parts: OutboundPart[],
+): Promise<void> {
   for (const part of parts) {
     if (!part.media) continue;
     const path = whatsappMediaPath(
       chatNumber,
       part.messageId,
       safeMediaFileName(part.media.fileName, "file"),
+      companyId,
     );
-    const upload = await supabaseAdmin.storage
+    const upload = await client.storage
       .from(WHATSAPP_MEDIA_BUCKET)
       .upload(path, Buffer.from(part.media.base64, "base64"), {
         contentType: part.media.mimeType ?? "application/octet-stream",
@@ -205,14 +244,26 @@ async function cacheOutboundMedia(chatNumber: string, parts: OutboundPart[]): Pr
  * On `partial_send` the parts that DID go out are not recorded here (the send
  * threw before returning ids); the webhook `fromMe` echo backfills them, and
  * the notification row's failure_reason tells the admin how many landed.
+ *
+ * `pace` is the caller's per-connection lock, waited for before every message
+ * part. The instance name is the connection key, so the lock is per company
+ * connection (FR-067) rather than per process.
  */
 export async function deliverEvolutionNotification(
   message: WhatsAppProviderMessage,
+  explicitCompanyId?: string,
+  pace?: WhatsAppPacer,
 ): Promise<ProviderResult> {
+  const { companyId, client } = serverCompanyClient(explicitCompanyId);
   let result: Awaited<ReturnType<typeof sendWithEvolution>>;
   try {
-    const instanceName = await requireOpenSession(message.config);
-    result = await sendWithEvolution(message, instanceName);
+    const instanceName = await requireOpenSession(client, companyId, message.config);
+    result = await sendWithEvolution(
+      message,
+      instanceName,
+      undefined,
+      pace ? () => pace(instanceName) : undefined,
+    );
   } catch (error) {
     if (
       error instanceof EvolutionProviderError &&
@@ -231,8 +282,8 @@ export async function deliverEvolutionNotification(
     const mediaIndex = body ? index - 1 : index;
     return { messageId, body, media: mediaIndex >= 0 ? (media[mediaIndex] ?? null) : null };
   });
-  await recordOutboundMessages(chatNumber, parts);
-  await cacheOutboundMedia(chatNumber, parts);
+  await recordOutboundMessages(client, chatNumber, parts);
+  await cacheOutboundMedia(client, companyId, chatNumber, parts);
 
   return { messageId: result.messageId };
 }

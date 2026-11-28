@@ -29,6 +29,16 @@ It returns `null` when the company is suspended, unless the JWT carries `allow_s
 | Application adds `.eq("company_id", …)` everywhere | Fails FR-003: a forgotten filter exposes data. This is the current state. |
 | One schema or database per company | 248 migrations and 186 functions per company; cross-company platform views become hard; no gain at tens of companies. |
 
+**Measured cost (T200, 2026-11-27)**: This uses the count benchmark from migration 243 (4,628 rows counted, where migration 243 counted invoices on production). The run was on the local test database (`bun run test:db`, Postgres 17) with two companies of 4,628 `notifications` rows each. Each figure is `explain analyze select count(*)`, the median of 9 runs:
+
+| Caller | Rows seen | Median | Min |
+|---|---|---|---|
+| superuser, no RLS (both companies) | 9,256 | 1.12 ms | 1.04 ms |
+| `authenticated` company admin | 4,628 | 1.46 ms | 1.05 ms |
+| `company_service` | 4,628 | 0.87 ms | 0.74 ms |
+
+The hoisted `(select public.current_company_id())` runs once per statement as an InitPlan, so the policy adds well under 1 ms. This is the same order as migration 243's 0.8 ms, far from the 47.9 ms of the per-row form. The test database's data volume is synthetic, so the production figure stays to be confirmed in T202.
+
 ## R2. Server and worker code must not bypass RLS
 
 **Decision**: Add a Postgres role `company_service` (no `BYPASSRLS`, granted to `authenticator`). Server functions and worker jobs obtain a client from `companyClient(companyId)`, which signs a short-lived JWT (`role: company_service`, `company_id`, optional `allow_suspended`) with the project JWT secret. PostgREST switches to that role, so RLS applies with the company fixed by the token. `companyClient` throws when `companyId` is missing.
@@ -99,6 +109,21 @@ Custom domains (User Story 13): Cloudflare for SaaS custom hostnames, added by t
 
 **VERIFY**: BullMQ under Bun. The worker entry point is built for and run on Node LTS until a spike shows BullMQ workers are stable on Bun.
 
+**VERIFY outcome (T058, 2026-11-26)**: BullMQ 6.7.10 with ioredis 6.1.0 against Redis 7 (alpine), the same script run twice on Bun 1.4.2 and twice on Node 22.14.0 (Windows 11 host, Redis in Docker). Every check passed on both runtimes in both runs:
+
+| Check | What it proves for this design | Bun | Node |
+|---|---|---|---|
+| 2,000 jobs, concurrency 20 | Throughput is not the bottleneck | 0.46–0.51 s | 0.56–0.60 s |
+| `attempts: 3`, exponential backoff | Retries reach attempt 3 and complete | pass | pass |
+| Same `jobId` added twice | The relay's republish adds one job (R6) | 1 job | 1 job |
+| `upsertJobScheduler` every 500 ms | Schedulers can replace the crontab (R8) | fired 3× | fired 3× |
+| `limiter` 5 per 1,000 ms, 10 jobs | Rate limiting works for WhatsApp pacing (R7) | 1.02–1.04 s | 1.05 s |
+| `close()` during an active job | Deploys wait for the running job | waited | waited |
+| Worker force-closed mid-job, second worker starts | Stalled jobs are taken over | recovered | recovered |
+| Redis restarted between two jobs | Worker and queue reconnect, the later job runs | pass | pass |
+
+**Decision after the spike**: the worker runs on Bun, the same runtime and image as the web application. The worker code has no Bun-only API, so moving it to Node needs only a different start command. Not covered by the spike: a multi-hour soak and memory growth; watch both on staging during the T077 gate before production.
+
 ## R7. Fairness between companies and WhatsApp pacing
 
 **Decision**: Separate queues by class so heavy work cannot block light work: `notify`, `docs`, `bulk`, `sync`, `inbound`, `cron`. `bulk` handlers process in chunks (default 200 rows) and re-enqueue a continuation, so two companies' bulk jobs interleave. WhatsApp pacing moves out of the request into the `notify` worker: before a send, the handler takes a Redis lock keyed by the WhatsApp connection with a TTL equal to the pace gap (1.5–3 s); if the lock is held, the job is moved to delayed. Pace is therefore per company connection (FR-067).
@@ -128,6 +153,8 @@ Custom domains (User Story 13): Cloudflare for SaaS custom hostnames, added by t
 - Storage: `company_storage_usage`, maintained by a trigger on `storage.objects`; the storage insert policy calls `public.storage_within_limit()`.
 
 **VERIFY**: that a trigger on `storage.objects` is permitted for the owning role in the self-hosted Storage version in use; fallback is server-issued signed upload URLs with the check in the issuing function.
+
+**VERIFY result (T125, 2026-11-27)**: permitted. The migration role creates triggers on `storage.objects` in the Supabase Postgres image the SQL tests run on (the same image family the stack uses, with Storage API `v1.98.8` pinned in `dev-local/docker-compose.yml`). Migration 323 installs `company_storage_limit_insert` and `company_storage_usage_sync`; migration 327 adds `company_storage_limit_update`, because Storage's upsert path rewrites an existing row instead of inserting one. `src/db/limits/limits.sqltest.ts` covers insert, growth by update, shrink, delete and rebuild. The fallback (signed upload URLs) is not needed. One check is left for the staging run (T202): an upload through the Storage API itself past the limit must come back refused with `LIMIT_STORAGE`, and not as an opaque 500, so the screen can show the limit message.
 
 ## R12. File isolation
 

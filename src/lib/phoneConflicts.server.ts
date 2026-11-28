@@ -1,12 +1,14 @@
 import { nationalPhoneDigits } from "@/auth/loginIdentity";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { serverCompanyClient } from "@/company/companyClient.server";
 import { userConflictMessage } from "@/lib/userConflicts";
 
 /**
  * Validates a mobile number before it is stored on a profile.
  *
- * Server-only: it calls `find_phone_conflicts`, whose EXECUTE is granted to
- * service_role alone because it maps phone numbers onto account names.
+ * Server-only: it calls `find_phone_conflicts` through the company's own
+ * client, and the function's SQL only ever reports rows of
+ * `public.current_company_id()` (migration 280) — the check can neither see nor
+ * name another company's numbers.
  *
  * Two failures are refused here rather than discovered at the login screen:
  *
@@ -30,10 +32,14 @@ import { userConflictMessage } from "@/lib/userConflicts";
  * deliberately not reformatted: `profiles.phone` is free text that people read,
  * and the matching happens over a digits-only projection anyway.
  */
+/**
+ * يتحقق من صحة رقم الجوال وتعارضه داخل الشركة الحالية قبل الحفظ.
+ */
 export async function normalisePhoneForSave(
   phone: string | null | undefined,
   excludeProfileId: string | null,
   excludeTenantId: string | null,
+  explicitCompanyId?: string,
 ): Promise<string | null> {
   const trimmed = (phone ?? "").trim();
   if (!trimmed) return null;
@@ -48,7 +54,8 @@ export async function normalisePhoneForSave(
     );
   }
 
-  const { data, error } = await supabaseAdmin.rpc("find_phone_conflicts", {
+  const { client } = serverCompanyClient(explicitCompanyId);
+  const { data, error } = await client.rpc("find_phone_conflicts", {
     _digits: digits,
     _exclude_profile: excludeProfileId,
     _exclude_tenant: excludeTenantId,

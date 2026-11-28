@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
+import { resolveUploadCompanyId } from "@/company/browserCompany";
+import { companyStoragePath } from "@/company/storagePath";
 import { usePermissions } from "@/hooks/usePermissions";
 import { normalizePostgrestSearch } from "@/hooks/querySearch";
 import { supabase } from "@/integrations/supabase/client";
@@ -8,7 +10,6 @@ import { logAuditForCurrentSession } from "@/lib/audit";
 import { fetchExportRows } from "@/lib/pagedQuery";
 import { PERMISSIONS } from "@/lib/permissions";
 import { assertPdfOrImageWithinStorageLimit } from "@/lib/uploadLimits";
-import { notifyDepositConfirmed } from "@/fns/notifyDepositConfirmed";
 import { invalidatePortalViews } from "@/lib/portalQueryKeys";
 
 /**
@@ -107,13 +108,17 @@ async function uploadAttachment(
   file: File,
 ): Promise<string> {
   assertPdfOrImageWithinStorageLimit(file);
+  const resolvedCompanyId = await resolveUploadCompanyId(companyId);
   const extension =
     file.name
       .split(".")
       .pop()
       ?.toLowerCase()
       .replace(/[^a-z0-9]/g, "") || "bin";
-  const path = `companies/${companyId ?? "unassigned"}/deposits/${id}/${crypto.randomUUID()}.${extension}`;
+  const path = companyStoragePath(
+    resolvedCompanyId,
+    `deposits/${id}/${crypto.randomUUID()}.${extension}`,
+  );
   const upload = await supabase.storage
     .from("deposit-attachments")
     .upload(path, file, { upsert: false });
@@ -228,13 +233,6 @@ export function useCreateDeposit() {
         entityId: result.data.id,
         after: result.data,
       });
-      if (result.data.status === "confirmed") {
-        try {
-          await notifyDepositConfirmed({ data: { depositId: result.data.id } });
-        } catch (error) {
-          console.error("Deposit confirmation notification failed", error);
-        }
-      }
       return result.data;
     },
     onSuccess: () => invalidateAfterDepositWrite(queryClient),
@@ -286,13 +284,6 @@ export function useUpdateDeposit() {
         before: before.data,
         after: after.data,
       });
-      if (after.data.status === "confirmed" && before.data.status !== "confirmed") {
-        try {
-          await notifyDepositConfirmed({ data: { depositId: after.data.id } });
-        } catch (error) {
-          console.error("Deposit confirmation notification failed", error);
-        }
-      }
       return after.data;
     },
     onSuccess: () => invalidateAfterDepositWrite(queryClient),

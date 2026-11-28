@@ -6,14 +6,17 @@ vi.mock("@tanstack/react-start", async () =>
   (await import("./dispatchNotification.testkit")).tanstackStartModule(),
 );
 vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: vi.fn() }));
-vi.mock("@/integrations/supabase/client.server", async () =>
-  (await import("./dispatchNotification.testkit")).supabaseAdminModule(),
+vi.mock("@/company/requestCompany.server", async () =>
+  (await import("./dispatchNotification.testkit")).requestCompanyModule(),
+);
+vi.mock("@/company/companyClient.server", async () =>
+  (await import("./dispatchNotification.testkit")).companyClientModule(),
 );
 vi.mock("nodemailer", () => ({ default: { createTransport: () => ({ sendMail }) } }));
 
 import { DELIVERY_INDETERMINATE } from "@/lib/providers/types";
 
-import { dispatchNotificationRecord } from "./dispatchNotification";
+import { dispatchNotificationRecord } from "./dispatchNotification.server";
 import {
   db,
   RESEND,
@@ -40,8 +43,8 @@ function smtpMidSendTimeout(): Error {
 describe("email default and fallback provider", () => {
   beforeEach(() => {
     resetDispatchFixtures();
-    vi.stubEnv("TEST_SMTP_HOST", "smtp.test");
-    vi.stubEnv("TEST_SMTP_PASS", "smtp-pass");
+    vi.stubEnv("SMTP_HOST", "smtp.test");
+    vi.stubEnv("SMTP_PASS", "smtp-pass");
     sendMail.mockReset();
     sendMail.mockResolvedValue({ messageId: "smtp-1" });
   });

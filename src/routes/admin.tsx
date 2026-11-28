@@ -4,10 +4,15 @@ import { useEffect } from "react";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { useI18n } from "@/i18n/provider";
+import { useHostBrandName } from "@/hooks/useHostBrandName";
 import { usePermissions } from "@/hooks/usePermissions";
+import { requirePasswordChange } from "@/components/auth/passwordChangeGuard";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AdminSidebar } from "@/components/admin/AdminSidebar";
 import { InboxBell } from "@/components/admin/InboxBell";
+import { NoticesBell } from "@/components/admin/NoticesBell";
+import { CompanySubscriptionBanner } from "@/components/admin/SubscriptionBanner";
+import { SupportSessionBanner } from "@/components/admin/SupportSessionBanner";
 import { WhatsappSessionBanner } from "@/components/admin/WhatsappSessionBanner";
 import { BrandLogo } from "@/components/BrandLogo";
 import { Button } from "@/components/ui/button";
@@ -16,6 +21,12 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 
 export const Route = createFileRoute("/admin")({
   ssr: false,
+  // The first sign-in of a staff account carries a temporary password that
+  // must be changed (FR-032): the guard sends that account to the
+  // change-password screen, and nothing of the panel loads until it is done.
+  beforeLoad: async () => {
+    await requirePasswordChange("/admin");
+  },
   component: AdminLayout,
 });
 
@@ -36,6 +47,7 @@ function AdminLayout() {
   const { user, loading, signOut } = useAuth();
   const permissions = usePermissions();
   const { t, dir, toggle } = useI18n();
+  const brandName = useHostBrandName();
   const navigate = useNavigate();
 
   // Staff-only shell: any authenticated non-staff (e.g. tenant portal sessions)
@@ -106,10 +118,11 @@ function AdminLayout() {
           <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-2 border-b border-border/70 bg-background/90 px-3 shadow-[0_1px_0_rgb(116_88_23_/_0.06)] backdrop-blur-xl pt-[env(safe-area-inset-top)] sm:px-5">
             <div className="flex min-w-0 items-center gap-2">
               <SidebarTrigger className="shrink-0 pointer-coarse:size-11" />
-              <BrandLogo name={t("brand.name")} className="hidden sm:flex" />
+              <BrandLogo name={brandName} className="hidden sm:flex" />
             </div>
             <div className="flex items-center gap-2">
               <InboxBell />
+              <NoticesBell />
               <ThemeToggle />
               <button
                 type="button"
@@ -137,6 +150,8 @@ function AdminLayout() {
               </Button>
             </div>
           </header>
+          <SupportSessionBanner />
+          <CompanySubscriptionBanner />
           <WhatsappSessionBanner />
           <main id="main-content" className="flex-1 bg-muted/20 p-4 sm:p-6 lg:p-8">
             <Outlet />

@@ -17,13 +17,13 @@ export const db = {
   template: null as Record<string, unknown> | null,
   tenant: null as Record<string, unknown> | null,
   update: null as Record<string, unknown> | null,
-  /** evolution_connections singleton row (null = never paired). */
+  /** the company's active `evolution_qr` connection row (null = never paired). */
   connection: null as Record<string, unknown> | null,
   /** Attachment bytes served by the storage fake, keyed by object path. */
   attachments: {} as Record<string, { bytes: Uint8Array; type: string }>,
   /** Object paths written by the storage fake, in order. */
   uploads: [] as string[],
-  /** evolution_connections updates, in order. */
+  /** whatsapp_connections updates, in order. */
   connectionUpdates: [] as Record<string, unknown>[],
 };
 
@@ -45,14 +45,37 @@ export function tanstackStartModule() {
   };
 }
 
-/** Factory for `vi.mock("@/integrations/supabase/client.server", …)`. */
-export function supabaseAdminModule() {
+export const TEST_COMPANY = {
+  id: "00000000-0000-4000-8000-000000000001",
+  slug: "danat",
+  status: "active" as const,
+};
+
+/** مصنع `vi.mock("@/company/requestCompany.server", …)` لاختبارات المُرسل. */
+export function requestCompanyModule() {
+  return {
+    getRequestCompany: () => TEST_COMPANY,
+    requireRequestCompany: () => TEST_COMPANY,
+    runWithRequestCompany: async (_company: unknown, fn: () => unknown) => fn(),
+  };
+}
+
+/** مصنع `vi.mock("@/company/companyClient.server", …)` لاختبارات المُرسل. */
+export function companyClientModule() {
   function builder(table: string) {
     const chain: any = {
       _update: null,
+      _filters: [] as Array<[string, unknown]>,
       select: () => chain,
-      eq: () => chain,
+      eq: (column: string, value: unknown) => {
+        chain._filters.push([column, value]);
+        return chain;
+      },
       in: () => chain,
+      // Pass-through like `eq`: the claim's lease condition
+      // (`dispatch_claimed_at is null or … expired`) is exercised for real in
+      // `notificationDispatchLease.test.ts`; here the claim always wins.
+      or: () => chain,
       update(values: Record<string, unknown>) {
         chain._update = values;
         return chain;
@@ -72,39 +95,70 @@ export function supabaseAdminModule() {
         if (table === "tenants") return { data: db.tenant, error: null };
         if (table === "provider_configs") return { data: db.providers, error: null };
         if (table === "notification_templates") return { data: db.template, error: null };
-        if (table === "evolution_connections") {
+        // الهوية العامة للشركة (readPublicBranding): صفاً محايداً بالحقائق التي
+        // تقرأها، لأن قراءتها ترمي على الخطأ منذ أن صارت تفشل بصوت عالٍ بدل
+        // أن تعود بهوية فارغة.
+        if (table === "companies") {
+          return {
+            data: {
+              name_ar: "دانة",
+              name_en: "Danat",
+              brand_primary: null,
+              brand_accent: null,
+              logo_url: null,
+              favicon_url: null,
+              portal_bg_url: null,
+              email_logo_url: null,
+            },
+            error: null,
+          };
+        }
+        if (table === "whatsapp_connections") {
           if (chain._update) db.connectionUpdates.push(chain._update);
-          return { data: db.connection, error: null };
+          // The row is only reachable through the filters the query wrote, so
+          // another company's connection stays invisible here too.
+          const row = db.connection;
+          const matched =
+            row &&
+            chain._filters.every(([column, value]: [string, unknown]) => row[column] === value)
+              ? row
+              : null;
+          return { data: matched, error: null };
         }
         throw new Error(`Unexpected table in test: ${table}`);
       },
     };
     return chain;
   }
-  return {
-    supabaseAdmin: {
-      from: (table: string) => builder(table),
-      rpc: vi.fn().mockResolvedValue({ data: null, error: null }),
-      storage: {
-        from: () => ({
-          download: (path: string) => {
-            const file = db.attachments[path];
-            if (!file) return Promise.resolve({ data: null, error: { message: "not found" } });
-            return Promise.resolve({
-              data: {
-                type: file.type,
-                arrayBuffer: () => Promise.resolve(file.bytes.buffer),
-              },
-              error: null,
-            });
-          },
-          upload: (path: string) => {
-            db.uploads.push(path);
-            return Promise.resolve({ data: { path }, error: null });
-          },
-        }),
-      },
+  const client = {
+    from: (table: string) => builder(table),
+    rpc: vi.fn().mockResolvedValue({ data: null, error: null }),
+    storage: {
+      from: () => ({
+        download: (path: string) => {
+          const file = db.attachments[path];
+          if (!file) return Promise.resolve({ data: null, error: { message: "not found" } });
+          return Promise.resolve({
+            data: {
+              type: file.type,
+              arrayBuffer: () => Promise.resolve(file.bytes.buffer),
+            },
+            error: null,
+          });
+        },
+        upload: (path: string) => {
+          db.uploads.push(path);
+          return Promise.resolve({ data: { path }, error: null });
+        },
+      }),
     },
+  };
+  return {
+    companyClient: () => client,
+    serverCompanyClient: (explicitCompanyId?: string) => ({
+      companyId: explicitCompanyId ?? TEST_COMPANY.id,
+      client,
+    }),
   };
 }
 
@@ -112,7 +166,7 @@ export const RESEND = {
   provider: "resend",
   is_enabled: true,
   is_primary: false,
-  config: { secret_env: "TEST_RESEND_KEY" },
+  config: { secret_env: "RESEND_API_KEY" },
   from_email: "billing@danat-future.com",
   from_whatsapp: null,
 };
@@ -120,14 +174,14 @@ export const SMTP = {
   provider: "smtp",
   is_enabled: true,
   is_primary: false,
-  config: { host_env: "TEST_SMTP_HOST", secret_env: "TEST_SMTP_PASS" },
+  config: { host_env: "SMTP_HOST", secret_env: "SMTP_PASS" },
   from_email: "smtp@danat-future.com",
   from_whatsapp: null,
 };
 export const CLOUD = {
   provider: "whatsapp_cloud_api",
   is_enabled: true,
-  config: { secret_env: "TEST_WA_TOKEN", phone_number_id_env: "TEST_WA_PHONE_ID" },
+  config: { secret_env: "WHATSAPP_ACCESS_TOKEN", phone_number_id_env: "WHATSAPP_PHONE_NUMBER_ID" },
   from_email: null,
   from_whatsapp: "+96522220000",
 };
@@ -135,9 +189,9 @@ export const TWILIO = {
   provider: "twilio",
   is_enabled: true,
   config: {
-    account_sid_env: "TEST_TWILIO_SID",
-    secret_env: "TEST_TWILIO_TOKEN",
-    from_whatsapp_env: "TEST_TWILIO_FROM",
+    account_sid_env: "TWILIO_ACCOUNT_SID",
+    secret_env: "TWILIO_AUTH_TOKEN",
+    from_whatsapp_env: "TWILIO_WHATSAPP_FROM",
   },
   from_email: null,
   from_whatsapp: "whatsapp:+14155238886",
@@ -147,7 +201,7 @@ export const POSTORA = {
   is_enabled: true,
   config: {
     api_base: "https://api.postora.cloud/functions/v1/partner-api",
-    api_key_env: "TEST_POSTORA_KEY",
+    api_key_env: "POSTORA_API_KEY",
   },
   from_email: null,
   from_whatsapp: null,
@@ -155,7 +209,7 @@ export const POSTORA = {
 export const EVOLUTION = {
   provider: "evolution_api",
   is_enabled: true,
-  config: { api_base: "http://evolution:8080", api_key_env: "TEST_EVOLUTION_KEY" },
+  config: { api_base: "http://evolution:8080", api_key_env: "EVOLUTION_API_KEY" },
   from_email: null,
   from_whatsapp: null,
 };
@@ -198,17 +252,24 @@ export function requestedUrls() {
 /** Fresh fetch stub, provider secrets, and a paired tenant with no providers. */
 export function resetDispatchFixtures() {
   vi.stubGlobal("fetch", vi.fn());
-  vi.stubEnv("TEST_RESEND_KEY", "re_key");
-  vi.stubEnv("TEST_WA_TOKEN", "meta-token");
-  vi.stubEnv("TEST_WA_PHONE_ID", "999");
-  vi.stubEnv("TEST_TWILIO_SID", "AC123");
-  vi.stubEnv("TEST_TWILIO_TOKEN", "auth-token");
-  vi.stubEnv("TEST_TWILIO_FROM", "whatsapp:+14155238886");
-  vi.stubEnv("TEST_POSTORA_KEY", "pk_live_test");
-  vi.stubEnv("TEST_EVOLUTION_KEY", "evo-global-key");
+  vi.stubEnv("RESEND_API_KEY", "re_key");
+  vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "meta-token");
+  vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "999");
+  vi.stubEnv("TWILIO_ACCOUNT_SID", "AC123");
+  vi.stubEnv("TWILIO_AUTH_TOKEN", "auth-token");
+  vi.stubEnv("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886");
+  vi.stubEnv("POSTORA_API_KEY", "pk_live_test");
+  vi.stubEnv("EVOLUTION_API_KEY", "evo-global-key");
 
   db.notification = notification();
-  db.connection = { instance_name: "danat", last_connection_state: "open" };
+  db.connection = {
+    id: "33333333-3333-4333-8333-333333333333",
+    company_id: TEST_COMPANY.id,
+    method: "evolution_qr",
+    is_active: true,
+    status: "connected",
+    instance_name: "danat",
+  };
   db.attachments = {};
   db.uploads = [];
   db.connectionUpdates = [];

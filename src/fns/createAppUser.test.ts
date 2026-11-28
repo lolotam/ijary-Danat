@@ -41,12 +41,26 @@ vi.mock("@tanstack/react-start", () => ({
   createMiddleware: () => ({ server: (handler: unknown) => handler }),
 }));
 
-vi.mock("@/integrations/supabase/client.server", () => ({
-  supabaseAdmin: {
-    auth: { admin: { createUser: mocks.createUser, deleteUser: mocks.deleteUser } },
-    from: mocks.from,
-    rpc: mocks.rpc,
-  },
+vi.mock("@/platform/authAdmin.server", () => ({
+  createAuthUser: mocks.createUser,
+  deleteAuthUser: mocks.deleteUser,
+}));
+
+vi.mock("@/company/companyClient.server", () => ({
+  companyClient: () => ({ from: mocks.from, rpc: mocks.rpc }),
+  serverCompanyClient: (companyId?: string | null) => ({
+    companyId: companyId ?? "11111111-1111-4111-8111-111111111111",
+    client: { from: mocks.from, rpc: mocks.rpc },
+  }),
+}));
+
+vi.mock("@/company/requestCompany.server", () => ({
+  requireRequestCompany: () => ({
+    id: "11111111-1111-4111-8111-111111111111",
+    slug: "danat",
+    status: "active",
+    host: "danat.localhost",
+  }),
 }));
 
 vi.mock("./notifyUserCredentials", () => ({
@@ -68,16 +82,20 @@ describe("createAppUser", () => {
           // The tenant-link guard filters on tenant_id, the username guard on
           // username, the email-owner lookup on email; routing by column lets
           // each be driven on its own.
-          select: () => ({
-            eq: (column: string) => ({
+          select: () => {
+            const byColumn = (column: string): Record<string, unknown> => ({
+              eq: (innerColumn: string) => (column === "company_id" ? byColumn(innerColumn) : {}),
               limit:
                 column === "username"
                   ? mocks.usernameOwners
                   : column === "email"
                     ? mocks.emailOwners
                     : mocks.linkedProfiles,
-            }),
-          }),
+            });
+            return {
+              eq: (column: string) => byColumn(column),
+            };
+          },
           upsert: () => ({ select: () => ({ single: mocks.profileUpsert }) }),
         };
       }
@@ -148,11 +166,17 @@ describe("createAppUser", () => {
     expect(mocks.createUser).not.toHaveBeenCalled();
   });
 
+  /**
+   * Regression (migration 255): the unique index is named
+   * `profiles_company_tenant_id_unique` now, and only that name reaches the
+   * friendly message — a fixture with the pre-rename name hid the mismatch.
+   */
   it("rolls back and explains when a concurrent save linked the tenant first", async () => {
     mocks.profileUpsert.mockResolvedValueOnce({
       error: {
         code: "23505",
-        message: 'duplicate key value violates unique constraint "profiles_tenant_id_unique"',
+        message:
+          'duplicate key value violates unique constraint "profiles_company_tenant_id_unique"',
       },
     });
 
@@ -190,6 +214,31 @@ describe("createAppUser", () => {
     const error = (await createTenant().catch((e: unknown) => e)) as Error;
 
     expect(parseUserConflict(error.message)).toEqual({ kind: "username", value: "tenant.user" });
+    expect(mocks.deleteUser).toHaveBeenCalledWith("user-1");
+  });
+
+  /**
+   * Real addresses are unique per company only (migration 255) and live in
+   * `profiles`, so the profile write — not GoTrue — is what refuses a
+   * duplicate now that the login carries a synthetic auth email.
+   */
+  it("explains an email taken inside the company by a concurrent save instead of the raw constraint", async () => {
+    mocks.profileUpsert.mockResolvedValueOnce({
+      error: {
+        code: "23505",
+        message:
+          'duplicate key value violates unique constraint "profiles_company_email_lower_idx"',
+      },
+    });
+    mocks.emailOwners.mockResolvedValueOnce({ data: [{ display_name: "Faisal" }], error: null });
+
+    const error = (await createTenant().catch((e: unknown) => e)) as Error;
+
+    expect(parseUserConflict(error.message)).toEqual({
+      kind: "email",
+      value: "tenant@example.com",
+      owner: "Faisal",
+    });
     expect(mocks.deleteUser).toHaveBeenCalledWith("user-1");
   });
 
@@ -243,6 +292,55 @@ describe("createAppUser", () => {
       const result = await createTenant();
 
       expect(result.credentialDelivery).toEqual({ status: "sent", reason: null });
+      expect(auditCalls().some((args) => args.p_action === "user.credentials_send")).toBe(false);
+    });
+
+    /**
+     * The row leaves the request and the notify worker still owns the send, so
+     * the credentials are on their way. Reading that as a failure would send
+     * the admin after a send that is still in flight.
+     */
+    it.each([
+      [["queued"], "queued"],
+      [["failed", "queued"], "queued"],
+    ] as const)(
+      "reports the owner rows %s as %s rather than a failure",
+      async (states, expected) => {
+        mocks.notificationStates.mockResolvedValue({
+          data: states.map((state) => ({ state, failure_reason: null })),
+          error: null,
+        });
+
+        const result = await createTenant();
+
+        expect(result.credentialDelivery).toEqual({ status: expected, reason: null });
+      },
+    );
+
+    it("reports a delivered channel as sent even when a sibling row is still queued", async () => {
+      mocks.notificationStates.mockResolvedValue({
+        data: [
+          { state: "sent", failure_reason: null },
+          { state: "queued", failure_reason: null },
+        ],
+        error: null,
+      });
+
+      const result = await createTenant();
+
+      expect(result.credentialDelivery).toEqual({ status: "sent", reason: null });
+    });
+
+    it("writes no failure audit row for credentials that are still in flight", async () => {
+      mocks.notificationStates.mockResolvedValue({
+        data: [{ state: "queued", failure_reason: null }],
+        error: null,
+      });
+
+      await createTenant();
+
+      // The audit row claims the customer was told nothing; a queued row says
+      // the opposite, so writing one would be a lie about the delivery.
       expect(auditCalls().some((args) => args.p_action === "user.credentials_send")).toBe(false);
     });
 
@@ -455,9 +553,13 @@ describe("createAppUser tenant portal + contact sync flags", () => {
     mocks.from.mockImplementation((table: string) => {
       if (table === "profiles") {
         return {
-          select: () => ({
-            eq: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }),
-          }),
+          select: () => {
+            const chain: Record<string, unknown> = {
+              eq: () => chain,
+              limit: () => Promise.resolve({ data: [], error: null }),
+            };
+            return chain;
+          },
           upsert: () => ({ select: () => ({ single: () => Promise.resolve({ error: null }) }) }),
         };
       }

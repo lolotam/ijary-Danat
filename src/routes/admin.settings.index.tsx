@@ -5,8 +5,9 @@ import { useForm } from "react-hook-form";
 import { Download } from "lucide-react";
 import { toast } from "sonner";
 
+import { FailedJobsCard } from "@/components/admin/settings/FailedJobsCard";
 import { SettingsForm } from "@/components/admin/settings/CompanySettingsForm";
-import { EraseAllDataSection } from "@/components/admin/settings/EraseAllDataSection";
+import { UsageCard } from "@/components/admin/settings/UsageCard";
 import {
   companyFormValues,
   companyUpdate,
@@ -149,7 +150,10 @@ function CompanySettingsPage() {
         </CardContent>
       </Card>
 
-      <EraseAllDataSection isAdmin={permissions.isAdmin} />
+      <UsageCard />
+
+      {/* Failed background jobs: the same `company.update` gate as the form. */}
+      <FailedJobsCard />
     </div>
   );
 }

@@ -27,10 +27,12 @@ const ROW: NotificationWithRelations = {
   audience: "tenant",
   body: "Invoice INV-1 is due.",
   channel: "email",
+  company_id: "comp-1",
   contract: null,
   contract_id: null,
   created_at: "2026-08-01T09:00:00.000Z",
   delivery_key: null,
+  dispatch_claimed_at: null,
   error_code: null,
   failure_reason: "SMTP timeout",
   id: "n1",
@@ -46,6 +48,7 @@ const ROW: NotificationWithRelations = {
   scheduled_at: null,
   sender_address: "noreply@example.com",
   sent_at: null,
+  skip_reason: null,
   state: "failed",
   subject: "Invoice due",
   template_code: "due_reminder",
@@ -150,7 +153,7 @@ describe("the notification log's two presentations", () => {
     "offers a retry action on a %s row",
     (state) => {
       // needs_review is the one that matters: the drain job parks rows there for
-      // conditions a human fixes outside Danat (a quota that resets, an admin who
+      // conditions a human fixes outside IJARY (a quota that resets, an admin who
       // re-authorizes), and their failure_reason tells staff to re-queue. Without
       // this button a parked row was harder to recover than an ordinary failure.
       expect(renderWithState(state)).toContain("notifications.retry");

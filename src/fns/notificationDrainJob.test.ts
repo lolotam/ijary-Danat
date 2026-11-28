@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const dispatchMock = vi.fn();
+const retryMock = vi.fn();
 
-vi.mock("@/fns/dispatchNotification", () => ({
+vi.mock("@/fns/dispatchNotification.server", () => ({
   dispatchNotificationRecord: (id: string) => dispatchMock(id),
+  retryFailedNotificationRecord: (id: string, seenRetryCount: number) =>
+    retryMock(id, seenRetryCount),
 }));
 
 /**
@@ -24,6 +27,8 @@ const db = {
     eqs: Array<[string, string]>;
   }[],
   audit: null as Record<string, unknown> | null,
+  inFlightJobs: [] as Record<string, unknown>[],
+  jobRequestsSelect: null as string | null,
 };
 
 /**
@@ -48,19 +53,52 @@ function projectSelected(
   return projected;
 }
 
-vi.mock("@/integrations/supabase/client.server", () => {
-  function builder() {
+/** شرط مُطبَّق على صف `job_requests` في الاستعلام الوهمي. */
+type JobFilter =
+  | { op: "eq"; column: string; value: string }
+  | { op: "in"; column: string; values: string[] };
+
+/**
+ * يطابق صف `job_requests` مع شروط الاستعلام كما يفعل PostgREST.
+ */
+function matchesJobFilters(row: Record<string, unknown>, filters: JobFilter[]): boolean {
+  return filters.every((filter) =>
+    filter.op === "eq"
+      ? String(row[filter.column]) === filter.value
+      : filter.values.includes(String(row[filter.column])),
+  );
+}
+
+const TEST_COMPANY = {
+  id: "00000000-0000-4000-8000-000000000001",
+  slug: "danat",
+  status: "active" as const,
+};
+
+vi.mock("@/company/requestCompany.server", () => ({
+  getRequestCompany: () => TEST_COMPANY,
+  requireRequestCompany: () => TEST_COMPANY,
+  runWithRequestCompany: async (_company: unknown, fn: () => unknown) => fn(),
+}));
+
+vi.mock("@/company/companyClient.server", () => {
+  function builder(table: string) {
     const chain: any = {
       _id: null as string | null,
       _values: null as Record<string, unknown> | null,
       _eqs: [] as Array<[string, string]>,
       _select: null as string | null,
+      _filters: [] as JobFilter[],
       select(columns: string) {
         chain._select = columns;
-        db.pendingSelect = columns;
+        if (table === "notifications") db.pendingSelect = columns;
+        else db.jobRequestsSelect = columns;
         return chain;
       },
-      in: () => chain,
+      in: (column: string, values: string[]) => {
+        chain._filters.push({ op: "in", column, values });
+        return chain;
+      },
       order: () => chain,
       limit: () =>
         Promise.resolve({
@@ -74,9 +112,16 @@ vi.mock("@/integrations/supabase/client.server", () => {
       eq(column: string, value: string) {
         if (column === "id") chain._id = value;
         chain._eqs.push([column, value]);
+        chain._filters.push({ op: "eq", column, value });
         return chain;
       },
       then: (onFulfilled: (value: unknown) => unknown) => {
+        if (table === "job_requests") {
+          const rows = db.inFlightJobs
+            .filter((row) => matchesJobFilters(row, chain._filters))
+            .map((row) => projectSelected(row, chain._select));
+          return Promise.resolve({ data: rows, error: null }).then(onFulfilled);
+        }
         if (chain._values && chain._id) {
           db.updates.push({
             id: chain._id,
@@ -90,13 +135,13 @@ vi.mock("@/integrations/supabase/client.server", () => {
     return chain;
   }
   return {
-    supabaseAdmin: {
-      from: () => builder(),
+    companyClient: () => ({
+      from: (table: string) => builder(table),
       rpc: (_name: string, args: Record<string, unknown>) => {
         db.audit = args;
         return Promise.resolve({ data: null, error: null });
       },
-    },
+    }),
   };
 });
 
@@ -143,8 +188,12 @@ describe("runNotificationDrainJob", () => {
     db.pendingSelect = null;
     db.updates = [];
     db.audit = null;
+    db.inFlightJobs = [];
+    db.jobRequestsSelect = null;
     dispatchMock.mockReset();
     dispatchMock.mockResolvedValue({ state: "sent" });
+    retryMock.mockReset();
+    retryMock.mockResolvedValue({ state: "sent" });
   });
 
   afterEach(() => {
@@ -199,8 +248,27 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
-    expect(dispatchMock).toHaveBeenCalledWith("fail-1");
+    // إعادة المحاولة تمرّ عبر الحجز أولاً (GR-010): ما قرأته الصفّ هو ما يُحجز به.
+    expect(retryMock).toHaveBeenCalledWith("fail-1", 1);
     expect(result.retried).toEqual(["fail-1"]);
+  });
+
+  it("does not dispatch a failed row another retry path claimed first", async () => {
+    // GR-010: مهمة التقرير قد تكون حجزت الصف الفاشل وصرّفته قبل هذا المسح؛
+    // الحجز المفقود يعني أن محاولة أخرى تملك الصف الآن، والإرسال هنا كان
+    // سيصل المستأجر بالرسالة مرتين.
+    db.pending = [row({ id: "claimed-1", state: "failed", channel: "whatsapp", retry_count: 1 })];
+    retryMock.mockResolvedValue(null);
+
+    const result = await runNotificationDrainJob();
+
+    expect(retryMock).toHaveBeenCalledWith("claimed-1", 1);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(result.retried).toEqual([]);
+    expect(result.skippedInFlight).toBe(1);
+    expect(db.audit).toMatchObject({
+      p_after: { scanned: 1, retried: 0, skipped_in_flight: 1 },
+    });
   });
 
   it.each([{ error_code: null }, { error_code: "rate_limited" }, { error_code: "unknown_error" }])(
@@ -218,7 +286,7 @@ describe("runNotificationDrainJob", () => {
 
       const result = await runNotificationDrainJob();
 
-      expect(dispatchMock).toHaveBeenCalledWith("fail-retry");
+      expect(retryMock).toHaveBeenCalledWith("fail-retry", 1);
       expect(result.retried).toEqual(["fail-retry"]);
       expect(result.heldForReview).toBe(0);
       expect(db.updates).toEqual([]);
@@ -238,7 +306,7 @@ describe("runNotificationDrainJob", () => {
       const result = await runNotificationDrainJob();
 
       expect(result.heldForReview).toBe(0);
-      expect(dispatchMock).toHaveBeenCalledWith("proto-1");
+      expect(retryMock).toHaveBeenCalledWith("proto-1", 1);
     },
   );
 
@@ -255,7 +323,7 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
-    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(retryMock).not.toHaveBeenCalled();
     expect(result.retried).toEqual([]);
     expect(result.heldForReview).toBe(1);
     expect(db.updates).toHaveLength(1);
@@ -306,7 +374,7 @@ describe("runNotificationDrainJob", () => {
 
       const result = await runNotificationDrainJob();
 
-      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(retryMock).not.toHaveBeenCalled();
       expect(result.heldForReview).toBe(1);
       expect(db.updates).toHaveLength(1);
       expect(db.updates[0].values).toEqual({
@@ -336,7 +404,7 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
-    expect(dispatchMock).toHaveBeenCalledWith("in-flight-1");
+    expect(retryMock).toHaveBeenCalledWith("in-flight-1", 1);
     expect(result.retried).toEqual(["in-flight-1"]);
     expect(result.heldForReview).toBe(0);
     expect(db.updates).toEqual([]);
@@ -361,6 +429,7 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
+    expect(retryMock).not.toHaveBeenCalled();
     expect(result.cancelled).toEqual([]);
     expect(result.heldForReview).toBe(1);
     expect(db.updates).toHaveLength(1);
@@ -384,6 +453,7 @@ describe("runNotificationDrainJob", () => {
 
       const result = await runNotificationDrainJob();
 
+      expect(retryMock).not.toHaveBeenCalled();
       expect(result.cancelled).toEqual([]);
       expect(result.heldForReview).toBe(1);
       expect(db.updates[0].values).toMatchObject({
@@ -426,7 +496,7 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
-    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(retryMock).not.toHaveBeenCalled();
     expect(result.heldForReview).toBe(1);
     expect(db.updates).toHaveLength(1);
     expect(db.updates[0].id).toBe("fail-2");
@@ -445,7 +515,7 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
-    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(retryMock).not.toHaveBeenCalled();
     expect(result.heldForReview).toBe(1);
     expect(result.retried).toEqual([]);
   });
@@ -458,6 +528,24 @@ describe("runNotificationDrainJob", () => {
 
     expect(result.dispatched).toEqual([]);
     expect(result.count).toBe(0);
+  });
+
+  it("counts a queued row another dispatcher is sending as skipped in flight", async () => {
+    // GR-001: محاولة التصريف تخسر حجز الصف المحجوز فيعيده طابوراً كما هو —
+    // مُرسِل آخر يملك المهلة ويرسله الآن؛ عدّه هنا مُصرَّفاً كان سيصف المهمة
+    // بأنها أرسلت ما لم ترسله.
+    db.pending = [row({ id: "claimed-queued" })];
+    dispatchMock.mockResolvedValue({ state: "queued" });
+
+    const result = await runNotificationDrainJob();
+
+    expect(dispatchMock).toHaveBeenCalledWith("claimed-queued");
+    expect(result.dispatched).toEqual([]);
+    expect(result.count).toBe(0);
+    expect(result.skippedInFlight).toBe(1);
+    expect(db.audit).toMatchObject({
+      p_after: { scanned: 1, dispatched: 0, skipped_in_flight: 1 },
+    });
   });
 
   it("records the run outcome for unattended visibility", async () => {
@@ -535,7 +623,7 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
-    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(retryMock).not.toHaveBeenCalled();
     expect(result.heldForReview).toBe(1);
     expect(db.updates[0].values).toEqual({
       state: "needs_review",
@@ -556,7 +644,7 @@ describe("runNotificationDrainJob", () => {
 
     const result = await runNotificationDrainJob();
 
-    expect(dispatchMock).toHaveBeenCalledWith("evo-transient");
+    expect(retryMock).toHaveBeenCalledWith("evo-transient", 1);
     expect(result.retried).toEqual(["evo-transient"]);
     expect(result.heldForReview).toBe(0);
   });
@@ -567,5 +655,102 @@ describe("runNotificationDrainJob", () => {
     const result = await runNotificationDrainJob("2020-01-01");
 
     expect(result.dispatched).toEqual(["due-1"]);
+  });
+
+  it.each(["pending", "published", "running"] as const)(
+    "sends only the notification whose %s dispatch job is not in flight",
+    async (status) => {
+      // The request path enqueues `notification.dispatch` and returns, so the
+      // row is still `queued` when the drain runs. Sending it here as well
+      // would deliver the same message to the same recipient twice.
+      db.pending = [row({ id: "in-flight-1" }), row({ id: "free-1" })];
+      db.inFlightJobs = [
+        {
+          kind: "notification.dispatch",
+          status,
+          payload: { notificationId: "in-flight-1" },
+          dedupe_key: "notification.dispatch:in-flight-1",
+        },
+      ];
+
+      const result = await runNotificationDrainJob();
+
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+      expect(dispatchMock).toHaveBeenCalledWith("free-1");
+      expect(result.dispatched).toEqual(["free-1"]);
+      expect(result.skippedInFlight).toBe(1);
+      expect(db.audit).toMatchObject({
+        p_after: { scanned: 2, dispatched: 1, skipped_in_flight: 1 },
+      });
+    },
+  );
+
+  it.each(["succeeded", "failed", "skipped"] as const)(
+    "dispatches a notification whose %s dispatch job is already finished",
+    async (status) => {
+      // A finished job left the row `queued` only when the handler could not
+      // write the row's state, so the drain may take it over.
+      db.pending = [row({ id: "finished-1" })];
+      db.inFlightJobs = [
+        {
+          kind: "notification.dispatch",
+          status,
+          payload: { notificationId: "finished-1" },
+          dedupe_key: "notification.dispatch:finished-1",
+        },
+      ];
+
+      const result = await runNotificationDrainJob();
+
+      expect(dispatchMock).toHaveBeenCalledWith("finished-1");
+      expect(result.dispatched).toEqual(["finished-1"]);
+      expect(result.skippedInFlight).toBe(0);
+    },
+  );
+
+  it("selects the payload so a reverted query cannot hide an in-flight dispatch", async () => {
+    // Without the payload the drain cannot tell which notification a job
+    // belongs to, and it would send the row the worker is about to send.
+    db.pending = [row({ id: "due-1" })];
+
+    await runNotificationDrainJob();
+
+    expect(db.jobRequestsSelect).toMatch(/\bpayload\b/);
+  });
+
+  it("ignores a dispatch job of another kind", async () => {
+    db.pending = [row({ id: "other-kind-1" })];
+    db.inFlightJobs = [
+      {
+        kind: "notification.bulk",
+        status: "running",
+        payload: { notificationId: "other-kind-1" },
+        dedupe_key: "notification.bulk:other-kind-1",
+      },
+    ];
+
+    const result = await runNotificationDrainJob();
+
+    expect(dispatchMock).toHaveBeenCalledWith("other-kind-1");
+    expect(result.skippedInFlight).toBe(0);
+  });
+
+  it("ignores a job whose payload names another notification", async () => {
+    // The payload is what the catalogue defines as the notification id, so a
+    // row whose payload points elsewhere is not this notification's job.
+    db.pending = [row({ id: "mine-1" })];
+    db.inFlightJobs = [
+      {
+        kind: "notification.dispatch",
+        status: "running",
+        payload: { notificationId: "someone-else" },
+        dedupe_key: "notification.dispatch:mine-1",
+      },
+    ];
+
+    const result = await runNotificationDrainJob();
+
+    expect(dispatchMock).toHaveBeenCalledWith("mine-1");
+    expect(result.skippedInFlight).toBe(0);
   });
 });

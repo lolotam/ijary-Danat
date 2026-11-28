@@ -1,11 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import { companyClient } from "@/company/companyClient.server";
+import { requireRequestCompany } from "@/company/requestCompany.server";
 import { plainTextFrom } from "@/fns/gmailSend";
-import { emailLogoFor, readPublicBranding } from "@/fns/publicBranding";
+import { brandNameFor, emailLogoFor } from "@/fns/publicBranding";
+import { readPublicBranding } from "@/fns/publicBranding.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { applyEmailLogo } from "@/lib/emailLogo";
-import { emailBrandName } from "@/lib/emailTemplates";
 import type { Json } from "@/integrations/supabase/database.types";
 import { sendWithResend } from "@/lib/providers/resend";
 import { recordSentResendMessage } from "@/lib/recordSentResendMessage";
@@ -71,8 +73,8 @@ export type ResendMailboxSendInput = z.infer<typeof resendMailboxSendSchema>;
  * approved, on a domain they may not even own.
  */
 async function allowedSenders(): Promise<string[]> {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const list = await supabaseAdmin
+  const db = companyClient(requireRequestCompany().id);
+  const list = await db
     .from("option_lists")
     .select("id")
     .eq("code", RESEND_SENDER_LIST_CODE)
@@ -80,7 +82,7 @@ async function allowedSenders(): Promise<string[]> {
   if (list.error) throw new Error(list.error.message);
   if (!list.data) return [];
 
-  const items = await supabaseAdmin
+  const items = await db
     .from("option_list_items")
     .select("value")
     .eq("list_id", list.data.id)
@@ -98,8 +100,8 @@ async function allowedSenders(): Promise<string[]> {
  * Settings has turned it off here too.
  */
 async function resendProviderConfig(): Promise<Json> {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data, error } = await supabaseAdmin
+  const db = companyClient(requireRequestCompany().id);
+  const { data, error } = await db
     .from("provider_configs")
     .select("config, is_enabled")
     .eq("provider", "resend")
@@ -151,12 +153,13 @@ export const resendMailboxSend = createServerFn({ method: "POST" })
     // shell has a place to put a logo.
     const branding = await readPublicBranding();
     // Arabic because a composed message has no locale of its own and Arabic is
-    // the product's primary language. It reaches the reader only as the logo's
-    // `alt` text, when the image is blocked.
+    // the product's primary language. It reaches the reader as the company name
+    // in the branded header, and as the logo's `alt` text when the image is
+    // blocked.
     const html = applyEmailLogo(
       data.html?.trim() ? data.html : text,
       emailLogoFor(branding),
-      emailBrandName("ar"),
+      brandNameFor(branding, "ar"),
     );
 
     const result = await sendWithResend({

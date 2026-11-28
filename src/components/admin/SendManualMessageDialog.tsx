@@ -251,7 +251,9 @@ export function SendManualMessageDialog({
               locale: manualLocale === "auto" ? undefined : manualLocale,
             },
           });
-          toast.success(t("notifications.sent"));
+          // The document is queued, not sent: the worker renders the PDF and
+          // the notify worker delivers it.
+          toast.success(t("notifications.companyInfoQueued"));
           onOpenChange(false);
           handleClose();
         } finally {
@@ -269,7 +271,10 @@ export function SendManualMessageDialog({
         body: manualBody || null,
         contractId: manualContractId,
       });
-      toast.success(t("notifications.sent"));
+      // The message is queued, not sent: `sendNotification` writes the row and
+      // the notify worker delivers it. Claiming "sent" here would report a
+      // delivery that has not happened — and that no provider has accepted yet.
+      toast.success(t("deferred.messageQueued"));
       onOpenChange(false);
       handleClose();
     } catch (error) {

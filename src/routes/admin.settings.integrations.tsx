@@ -4,7 +4,8 @@ import { Link2, Link2Off, Mail, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 import { ModuleHeader } from "@/components/admin/Phase2Ui";
-import { EvolutionConnectionCard } from "@/components/admin/whatsapp/EvolutionConnectionCard";
+import { PaymentGatewayCard } from "@/components/admin/settings/PaymentGatewayCard";
+import { WhatsAppCard } from "@/components/admin/settings/WhatsAppCard";
 import { Badge } from "@/components/ui/badge";
 import { LtrText } from "@/components/ui/ltr-text";
 import { Button } from "@/components/ui/button";
@@ -180,10 +181,8 @@ function IntegrationsPage() {
         </CardContent>
       </Card>
 
-      <EvolutionConnectionCard
-        enabled={!permissions.isLoading && canManage}
-        dateFormatter={dateFormatter}
-      />
+      <PaymentGatewayCard />
+      <WhatsAppCard enabled={!permissions.isLoading && canManage} dateFormatter={dateFormatter} />
     </div>
   );
 }

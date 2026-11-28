@@ -12,8 +12,13 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as AuthRouteImport } from './routes/auth'
+import { Route as NotFoundRouteImport } from './routes/not-found'
+import { Route as PlatformRouteImport } from './routes/platform'
 import { Route as PortalRouteImport } from './routes/portal'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
+import { Route as SupportSessionRouteImport } from './routes/support-session'
+import { Route as SuspendedRouteImport } from './routes/suspended'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as AdminAuditRouteImport } from './routes/admin.audit'
@@ -27,6 +32,11 @@ import { Route as AdminInvoicesRouteImport } from './routes/admin.invoices'
 import { Route as AdminPaymentsRouteImport } from './routes/admin.payments'
 import { Route as AdminReportsRouteImport } from './routes/admin.reports'
 import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
+import { Route as PlatformIndexRouteImport } from './routes/platform.index'
+import { Route as PlatformAuditRouteImport } from './routes/platform.audit'
+import { Route as PlatformGatewaysRouteImport } from './routes/platform.gateways'
+import { Route as PlatformLoginRouteImport } from './routes/platform.login'
+import { Route as PlatformMfaRouteImport } from './routes/platform.mfa'
 import { Route as PortalIndexRouteImport } from './routes/portal.index'
 import { Route as PortalInvoicesRouteImport } from './routes/portal.invoices'
 import { Route as PortalLeaseRouteImport } from './routes/portal.lease'
@@ -52,16 +62,19 @@ import { Route as AdminTenantsIndexRouteImport } from './routes/admin.tenants.in
 import { Route as AdminTenantsIdRouteImport } from './routes/admin.tenants.$id'
 import { Route as AdminUnitsIndexRouteImport } from './routes/admin.units.index'
 import { Route as AdminUnitsIdRouteImport } from './routes/admin.units.$id'
-import { Route as ApiPublicCronRouteImport } from './routes/api/public/cron'
-import { Route as ApiPublicEvolutionWebhookRouteImport } from './routes/api/public/evolution-webhook'
-import { Route as ApiPublicMyfatoorahWebhookRouteImport } from './routes/api/public/myfatoorah-webhook'
-import { Route as ApiPublicResendWebhookRouteImport } from './routes/api/public/resend-webhook'
+import { Route as PlatformCompaniesIndexRouteImport } from './routes/platform.companies.index'
+import { Route as PlatformCompaniesIdRouteImport } from './routes/platform.companies.$id'
 import { Route as PortalPaymentsCallbackRouteImport } from './routes/portal_.payments.callback'
 import { Route as AdminContractsIdCloseoutRouteImport } from './routes/admin.contracts_.$id.closeout'
 import { Route as AdminTenantsIdIndexRouteImport } from './routes/admin.tenants.$id.index'
 import { Route as AdminTenantsIdDocumentsRouteImport } from './routes/admin.tenants.$id.documents'
 import { Route as ApiOauthGoogleCallbackRouteImport } from './routes/api/oauth/google/callback'
+import { Route as ApiPublicWebhooksMetaRouteImport } from './routes/api/public/webhooks/meta'
+import { Route as ApiPublicWebhooksResendPlatformRouteImport } from './routes/api/public/webhooks/resend-platform'
 import { Route as PortalPaymentsCallbackPreqRouteImport } from './routes/portal_.payments.callback_.$preq'
+import { Route as ApiPublicWebhooksProviderConnectionIdRouteImport } from './routes/api/public/webhooks/$provider.$connectionId'
+import { Route as ApiPublicWebhooksEvolutionConnectionIdRouteImport } from './routes/api/public/webhooks/evolution.$connectionId'
+import { Route as ApiPublicWebhooksResendCompanyIdRouteImport } from './routes/api/public/webhooks/resend.$companyId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -78,6 +91,16 @@ const AuthRoute = AuthRouteImport.update({
   path: '/auth',
   getParentRoute: () => rootRouteImport,
 } as any)
+const NotFoundRoute = NotFoundRouteImport.update({
+  id: '/not-found',
+  path: '/not-found',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PlatformRoute = PlatformRouteImport.update({
+  id: '/platform',
+  path: '/platform',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PortalRoute = PortalRouteImport.update({
   id: '/portal',
   path: '/portal',
@@ -86,6 +109,21 @@ const PortalRoute = PortalRouteImport.update({
 const PrivacyRoute = PrivacyRouteImport.update({
   id: '/privacy',
   path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SupportSessionRoute = SupportSessionRouteImport.update({
+  id: '/support-session',
+  path: '/support-session',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SuspendedRoute = SuspendedRouteImport.update({
+  id: '/suspended',
+  path: '/suspended',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TermsRoute = TermsRouteImport.update({
@@ -152,6 +190,31 @@ const AdminSettingsRoute = AdminSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
   getParentRoute: () => AdminRoute,
+} as any)
+const PlatformIndexRoute = PlatformIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => PlatformRoute,
+} as any)
+const PlatformAuditRoute = PlatformAuditRouteImport.update({
+  id: '/audit',
+  path: '/audit',
+  getParentRoute: () => PlatformRoute,
+} as any)
+const PlatformGatewaysRoute = PlatformGatewaysRouteImport.update({
+  id: '/gateways',
+  path: '/gateways',
+  getParentRoute: () => PlatformRoute,
+} as any)
+const PlatformLoginRoute = PlatformLoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => PlatformRoute,
+} as any)
+const PlatformMfaRoute = PlatformMfaRouteImport.update({
+  id: '/mfa',
+  path: '/mfa',
+  getParentRoute: () => PlatformRoute,
 } as any)
 const PortalIndexRoute = PortalIndexRouteImport.update({
   id: '/',
@@ -281,27 +344,15 @@ const AdminUnitsIdRoute = AdminUnitsIdRouteImport.update({
   path: '/units/$id',
   getParentRoute: () => AdminRoute,
 } as any)
-const ApiPublicCronRoute = ApiPublicCronRouteImport.update({
-  id: '/api/public/cron',
-  path: '/api/public/cron',
-  getParentRoute: () => rootRouteImport,
+const PlatformCompaniesIndexRoute = PlatformCompaniesIndexRouteImport.update({
+  id: '/companies/',
+  path: '/companies/',
+  getParentRoute: () => PlatformRoute,
 } as any)
-const ApiPublicEvolutionWebhookRoute =
-  ApiPublicEvolutionWebhookRouteImport.update({
-    id: '/api/public/evolution-webhook',
-    path: '/api/public/evolution-webhook',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const ApiPublicMyfatoorahWebhookRoute =
-  ApiPublicMyfatoorahWebhookRouteImport.update({
-    id: '/api/public/myfatoorah-webhook',
-    path: '/api/public/myfatoorah-webhook',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const ApiPublicResendWebhookRoute = ApiPublicResendWebhookRouteImport.update({
-  id: '/api/public/resend-webhook',
-  path: '/api/public/resend-webhook',
-  getParentRoute: () => rootRouteImport,
+const PlatformCompaniesIdRoute = PlatformCompaniesIdRouteImport.update({
+  id: '/companies/$id',
+  path: '/companies/$id',
+  getParentRoute: () => PlatformRoute,
 } as any)
 const PortalPaymentsCallbackRoute = PortalPaymentsCallbackRouteImport.update({
   id: '/portal_/payments/callback',
@@ -329,10 +380,39 @@ const ApiOauthGoogleCallbackRoute = ApiOauthGoogleCallbackRouteImport.update({
   path: '/api/oauth/google/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicWebhooksMetaRoute = ApiPublicWebhooksMetaRouteImport.update({
+  id: '/api/public/webhooks/meta',
+  path: '/api/public/webhooks/meta',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicWebhooksResendPlatformRoute =
+  ApiPublicWebhooksResendPlatformRouteImport.update({
+    id: '/api/public/webhooks/resend-platform',
+    path: '/api/public/webhooks/resend-platform',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const PortalPaymentsCallbackPreqRoute =
   PortalPaymentsCallbackPreqRouteImport.update({
     id: '/portal_/payments/callback_/$preq',
     path: '/portal/payments/callback/$preq',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPublicWebhooksProviderConnectionIdRoute =
+  ApiPublicWebhooksProviderConnectionIdRouteImport.update({
+    id: '/api/public/webhooks/$provider/$connectionId',
+    path: '/api/public/webhooks/$provider/$connectionId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPublicWebhooksEvolutionConnectionIdRoute =
+  ApiPublicWebhooksEvolutionConnectionIdRouteImport.update({
+    id: '/api/public/webhooks/evolution/$connectionId',
+    path: '/api/public/webhooks/evolution/$connectionId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPublicWebhooksResendCompanyIdRoute =
+  ApiPublicWebhooksResendCompanyIdRouteImport.update({
+    id: '/api/public/webhooks/resend/$companyId',
+    path: '/api/public/webhooks/resend/$companyId',
     getParentRoute: () => rootRouteImport,
   } as any)
 
@@ -340,8 +420,13 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
   '/auth': typeof AuthRoute
+  '/not-found': typeof NotFoundRoute
+  '/platform': typeof PlatformRouteWithChildren
   '/portal': typeof PortalRouteWithChildren
   '/privacy': typeof PrivacyRoute
+  '/reset-password': typeof ResetPasswordRoute
+  '/support-session': typeof SupportSessionRoute
+  '/suspended': typeof SuspendedRoute
   '/terms': typeof TermsRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/contracts': typeof AdminContractsRoute
@@ -354,6 +439,10 @@ export interface FileRoutesByFullPath {
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRouteWithChildren
+  '/platform/audit': typeof PlatformAuditRoute
+  '/platform/gateways': typeof PlatformGatewaysRoute
+  '/platform/login': typeof PlatformLoginRoute
+  '/platform/mfa': typeof PlatformMfaRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
   '/portal/payments': typeof PortalPaymentsRoute
@@ -361,6 +450,7 @@ export interface FileRoutesByFullPath {
   '/portal/shop': typeof PortalShopRoute
   '/portal/auth': typeof PortalAuthRoute
   '/admin/': typeof AdminIndexRoute
+  '/platform/': typeof PlatformIndexRoute
   '/portal/': typeof PortalIndexRoute
   '/admin/contracts/builder': typeof AdminContractsBuilderRoute
   '/admin/properties/$id': typeof AdminPropertiesIdRoute
@@ -375,26 +465,33 @@ export interface FileRoutesByFullPath {
   '/admin/settings/users': typeof AdminSettingsUsersRoute
   '/admin/tenants/$id': typeof AdminTenantsIdRouteWithChildren
   '/admin/units/$id': typeof AdminUnitsIdRoute
-  '/api/public/cron': typeof ApiPublicCronRoute
-  '/api/public/evolution-webhook': typeof ApiPublicEvolutionWebhookRoute
-  '/api/public/myfatoorah-webhook': typeof ApiPublicMyfatoorahWebhookRoute
-  '/api/public/resend-webhook': typeof ApiPublicResendWebhookRoute
+  '/platform/companies/$id': typeof PlatformCompaniesIdRoute
   '/portal/payments/callback': typeof PortalPaymentsCallbackRoute
   '/admin/maintenance/': typeof AdminMaintenanceIndexRoute
   '/admin/properties/': typeof AdminPropertiesIndexRoute
   '/admin/settings/': typeof AdminSettingsIndexRoute
   '/admin/tenants/': typeof AdminTenantsIndexRoute
   '/admin/units/': typeof AdminUnitsIndexRoute
+  '/platform/companies/': typeof PlatformCompaniesIndexRoute
   '/admin/contracts/$id/closeout': typeof AdminContractsIdCloseoutRoute
   '/admin/tenants/$id/documents': typeof AdminTenantsIdDocumentsRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
+  '/api/public/webhooks/meta': typeof ApiPublicWebhooksMetaRoute
+  '/api/public/webhooks/resend-platform': typeof ApiPublicWebhooksResendPlatformRoute
   '/portal/payments/callback/$preq': typeof PortalPaymentsCallbackPreqRoute
   '/admin/tenants/$id/': typeof AdminTenantsIdIndexRoute
+  '/api/public/webhooks/$provider/$connectionId': typeof ApiPublicWebhooksProviderConnectionIdRoute
+  '/api/public/webhooks/evolution/$connectionId': typeof ApiPublicWebhooksEvolutionConnectionIdRoute
+  '/api/public/webhooks/resend/$companyId': typeof ApiPublicWebhooksResendCompanyIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/not-found': typeof NotFoundRoute
   '/privacy': typeof PrivacyRoute
+  '/reset-password': typeof ResetPasswordRoute
+  '/support-session': typeof SupportSessionRoute
+  '/suspended': typeof SuspendedRoute
   '/terms': typeof TermsRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/contracts': typeof AdminContractsRoute
@@ -406,6 +503,10 @@ export interface FileRoutesByTo {
   '/admin/invoices': typeof AdminInvoicesRoute
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
+  '/platform/audit': typeof PlatformAuditRoute
+  '/platform/gateways': typeof PlatformGatewaysRoute
+  '/platform/login': typeof PlatformLoginRoute
+  '/platform/mfa': typeof PlatformMfaRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
   '/portal/payments': typeof PortalPaymentsRoute
@@ -413,6 +514,7 @@ export interface FileRoutesByTo {
   '/portal/shop': typeof PortalShopRoute
   '/portal/auth': typeof PortalAuthRoute
   '/admin': typeof AdminIndexRoute
+  '/platform': typeof PlatformIndexRoute
   '/portal': typeof PortalIndexRoute
   '/admin/contracts/builder': typeof AdminContractsBuilderRoute
   '/admin/properties/$id': typeof AdminPropertiesIdRoute
@@ -426,29 +528,37 @@ export interface FileRoutesByTo {
   '/admin/settings/roles': typeof AdminSettingsRolesRoute
   '/admin/settings/users': typeof AdminSettingsUsersRoute
   '/admin/units/$id': typeof AdminUnitsIdRoute
-  '/api/public/cron': typeof ApiPublicCronRoute
-  '/api/public/evolution-webhook': typeof ApiPublicEvolutionWebhookRoute
-  '/api/public/myfatoorah-webhook': typeof ApiPublicMyfatoorahWebhookRoute
-  '/api/public/resend-webhook': typeof ApiPublicResendWebhookRoute
+  '/platform/companies/$id': typeof PlatformCompaniesIdRoute
   '/portal/payments/callback': typeof PortalPaymentsCallbackRoute
   '/admin/maintenance': typeof AdminMaintenanceIndexRoute
   '/admin/properties': typeof AdminPropertiesIndexRoute
   '/admin/settings': typeof AdminSettingsIndexRoute
   '/admin/tenants': typeof AdminTenantsIndexRoute
   '/admin/units': typeof AdminUnitsIndexRoute
+  '/platform/companies': typeof PlatformCompaniesIndexRoute
   '/admin/contracts/$id/closeout': typeof AdminContractsIdCloseoutRoute
   '/admin/tenants/$id/documents': typeof AdminTenantsIdDocumentsRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
+  '/api/public/webhooks/meta': typeof ApiPublicWebhooksMetaRoute
+  '/api/public/webhooks/resend-platform': typeof ApiPublicWebhooksResendPlatformRoute
   '/portal/payments/callback/$preq': typeof PortalPaymentsCallbackPreqRoute
   '/admin/tenants/$id': typeof AdminTenantsIdIndexRoute
+  '/api/public/webhooks/$provider/$connectionId': typeof ApiPublicWebhooksProviderConnectionIdRoute
+  '/api/public/webhooks/evolution/$connectionId': typeof ApiPublicWebhooksEvolutionConnectionIdRoute
+  '/api/public/webhooks/resend/$companyId': typeof ApiPublicWebhooksResendCompanyIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
   '/auth': typeof AuthRoute
+  '/not-found': typeof NotFoundRoute
+  '/platform': typeof PlatformRouteWithChildren
   '/portal': typeof PortalRouteWithChildren
   '/privacy': typeof PrivacyRoute
+  '/reset-password': typeof ResetPasswordRoute
+  '/support-session': typeof SupportSessionRoute
+  '/suspended': typeof SuspendedRoute
   '/terms': typeof TermsRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/contracts': typeof AdminContractsRoute
@@ -461,6 +571,10 @@ export interface FileRoutesById {
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRouteWithChildren
+  '/platform/audit': typeof PlatformAuditRoute
+  '/platform/gateways': typeof PlatformGatewaysRoute
+  '/platform/login': typeof PlatformLoginRoute
+  '/platform/mfa': typeof PlatformMfaRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
   '/portal/payments': typeof PortalPaymentsRoute
@@ -468,6 +582,7 @@ export interface FileRoutesById {
   '/portal/shop': typeof PortalShopRoute
   '/portal_/auth': typeof PortalAuthRoute
   '/admin/': typeof AdminIndexRoute
+  '/platform/': typeof PlatformIndexRoute
   '/portal/': typeof PortalIndexRoute
   '/admin/contracts_/builder': typeof AdminContractsBuilderRoute
   '/admin/properties/$id': typeof AdminPropertiesIdRoute
@@ -482,21 +597,24 @@ export interface FileRoutesById {
   '/admin/settings/users': typeof AdminSettingsUsersRoute
   '/admin/tenants/$id': typeof AdminTenantsIdRouteWithChildren
   '/admin/units/$id': typeof AdminUnitsIdRoute
-  '/api/public/cron': typeof ApiPublicCronRoute
-  '/api/public/evolution-webhook': typeof ApiPublicEvolutionWebhookRoute
-  '/api/public/myfatoorah-webhook': typeof ApiPublicMyfatoorahWebhookRoute
-  '/api/public/resend-webhook': typeof ApiPublicResendWebhookRoute
+  '/platform/companies/$id': typeof PlatformCompaniesIdRoute
   '/portal_/payments/callback': typeof PortalPaymentsCallbackRoute
   '/admin/maintenance/': typeof AdminMaintenanceIndexRoute
   '/admin/properties/': typeof AdminPropertiesIndexRoute
   '/admin/settings/': typeof AdminSettingsIndexRoute
   '/admin/tenants/': typeof AdminTenantsIndexRoute
   '/admin/units/': typeof AdminUnitsIndexRoute
+  '/platform/companies/': typeof PlatformCompaniesIndexRoute
   '/admin/contracts_/$id/closeout': typeof AdminContractsIdCloseoutRoute
   '/admin/tenants/$id/documents': typeof AdminTenantsIdDocumentsRoute
   '/api/oauth/google/callback': typeof ApiOauthGoogleCallbackRoute
+  '/api/public/webhooks/meta': typeof ApiPublicWebhooksMetaRoute
+  '/api/public/webhooks/resend-platform': typeof ApiPublicWebhooksResendPlatformRoute
   '/portal_/payments/callback_/$preq': typeof PortalPaymentsCallbackPreqRoute
   '/admin/tenants/$id/': typeof AdminTenantsIdIndexRoute
+  '/api/public/webhooks/$provider/$connectionId': typeof ApiPublicWebhooksProviderConnectionIdRoute
+  '/api/public/webhooks/evolution/$connectionId': typeof ApiPublicWebhooksEvolutionConnectionIdRoute
+  '/api/public/webhooks/resend/$companyId': typeof ApiPublicWebhooksResendCompanyIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -504,8 +622,13 @@ export interface FileRouteTypes {
     | '/'
     | '/admin'
     | '/auth'
+    | '/not-found'
+    | '/platform'
     | '/portal'
     | '/privacy'
+    | '/reset-password'
+    | '/support-session'
+    | '/suspended'
     | '/terms'
     | '/admin/audit'
     | '/admin/contracts'
@@ -518,6 +641,10 @@ export interface FileRouteTypes {
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/settings'
+    | '/platform/audit'
+    | '/platform/gateways'
+    | '/platform/login'
+    | '/platform/mfa'
     | '/portal/invoices'
     | '/portal/lease'
     | '/portal/payments'
@@ -525,6 +652,7 @@ export interface FileRouteTypes {
     | '/portal/shop'
     | '/portal/auth'
     | '/admin/'
+    | '/platform/'
     | '/portal/'
     | '/admin/contracts/builder'
     | '/admin/properties/$id'
@@ -539,26 +667,33 @@ export interface FileRouteTypes {
     | '/admin/settings/users'
     | '/admin/tenants/$id'
     | '/admin/units/$id'
-    | '/api/public/cron'
-    | '/api/public/evolution-webhook'
-    | '/api/public/myfatoorah-webhook'
-    | '/api/public/resend-webhook'
+    | '/platform/companies/$id'
     | '/portal/payments/callback'
     | '/admin/maintenance/'
     | '/admin/properties/'
     | '/admin/settings/'
     | '/admin/tenants/'
     | '/admin/units/'
+    | '/platform/companies/'
     | '/admin/contracts/$id/closeout'
     | '/admin/tenants/$id/documents'
     | '/api/oauth/google/callback'
+    | '/api/public/webhooks/meta'
+    | '/api/public/webhooks/resend-platform'
     | '/portal/payments/callback/$preq'
     | '/admin/tenants/$id/'
+    | '/api/public/webhooks/$provider/$connectionId'
+    | '/api/public/webhooks/evolution/$connectionId'
+    | '/api/public/webhooks/resend/$companyId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/auth'
+    | '/not-found'
     | '/privacy'
+    | '/reset-password'
+    | '/support-session'
+    | '/suspended'
     | '/terms'
     | '/admin/audit'
     | '/admin/contracts'
@@ -570,6 +705,10 @@ export interface FileRouteTypes {
     | '/admin/invoices'
     | '/admin/payments'
     | '/admin/reports'
+    | '/platform/audit'
+    | '/platform/gateways'
+    | '/platform/login'
+    | '/platform/mfa'
     | '/portal/invoices'
     | '/portal/lease'
     | '/portal/payments'
@@ -577,6 +716,7 @@ export interface FileRouteTypes {
     | '/portal/shop'
     | '/portal/auth'
     | '/admin'
+    | '/platform'
     | '/portal'
     | '/admin/contracts/builder'
     | '/admin/properties/$id'
@@ -590,28 +730,36 @@ export interface FileRouteTypes {
     | '/admin/settings/roles'
     | '/admin/settings/users'
     | '/admin/units/$id'
-    | '/api/public/cron'
-    | '/api/public/evolution-webhook'
-    | '/api/public/myfatoorah-webhook'
-    | '/api/public/resend-webhook'
+    | '/platform/companies/$id'
     | '/portal/payments/callback'
     | '/admin/maintenance'
     | '/admin/properties'
     | '/admin/settings'
     | '/admin/tenants'
     | '/admin/units'
+    | '/platform/companies'
     | '/admin/contracts/$id/closeout'
     | '/admin/tenants/$id/documents'
     | '/api/oauth/google/callback'
+    | '/api/public/webhooks/meta'
+    | '/api/public/webhooks/resend-platform'
     | '/portal/payments/callback/$preq'
     | '/admin/tenants/$id'
+    | '/api/public/webhooks/$provider/$connectionId'
+    | '/api/public/webhooks/evolution/$connectionId'
+    | '/api/public/webhooks/resend/$companyId'
   id:
     | '__root__'
     | '/'
     | '/admin'
     | '/auth'
+    | '/not-found'
+    | '/platform'
     | '/portal'
     | '/privacy'
+    | '/reset-password'
+    | '/support-session'
+    | '/suspended'
     | '/terms'
     | '/admin/audit'
     | '/admin/contracts'
@@ -624,6 +772,10 @@ export interface FileRouteTypes {
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/settings'
+    | '/platform/audit'
+    | '/platform/gateways'
+    | '/platform/login'
+    | '/platform/mfa'
     | '/portal/invoices'
     | '/portal/lease'
     | '/portal/payments'
@@ -631,6 +783,7 @@ export interface FileRouteTypes {
     | '/portal/shop'
     | '/portal_/auth'
     | '/admin/'
+    | '/platform/'
     | '/portal/'
     | '/admin/contracts_/builder'
     | '/admin/properties/$id'
@@ -645,38 +798,47 @@ export interface FileRouteTypes {
     | '/admin/settings/users'
     | '/admin/tenants/$id'
     | '/admin/units/$id'
-    | '/api/public/cron'
-    | '/api/public/evolution-webhook'
-    | '/api/public/myfatoorah-webhook'
-    | '/api/public/resend-webhook'
+    | '/platform/companies/$id'
     | '/portal_/payments/callback'
     | '/admin/maintenance/'
     | '/admin/properties/'
     | '/admin/settings/'
     | '/admin/tenants/'
     | '/admin/units/'
+    | '/platform/companies/'
     | '/admin/contracts_/$id/closeout'
     | '/admin/tenants/$id/documents'
     | '/api/oauth/google/callback'
+    | '/api/public/webhooks/meta'
+    | '/api/public/webhooks/resend-platform'
     | '/portal_/payments/callback_/$preq'
     | '/admin/tenants/$id/'
+    | '/api/public/webhooks/$provider/$connectionId'
+    | '/api/public/webhooks/evolution/$connectionId'
+    | '/api/public/webhooks/resend/$companyId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRouteWithChildren
   AuthRoute: typeof AuthRoute
+  NotFoundRoute: typeof NotFoundRoute
+  PlatformRoute: typeof PlatformRouteWithChildren
   PortalRoute: typeof PortalRouteWithChildren
   PrivacyRoute: typeof PrivacyRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
+  SupportSessionRoute: typeof SupportSessionRoute
+  SuspendedRoute: typeof SuspendedRoute
   TermsRoute: typeof TermsRoute
   PortalAuthRoute: typeof PortalAuthRoute
-  ApiPublicCronRoute: typeof ApiPublicCronRoute
-  ApiPublicEvolutionWebhookRoute: typeof ApiPublicEvolutionWebhookRoute
-  ApiPublicMyfatoorahWebhookRoute: typeof ApiPublicMyfatoorahWebhookRoute
-  ApiPublicResendWebhookRoute: typeof ApiPublicResendWebhookRoute
   PortalPaymentsCallbackRoute: typeof PortalPaymentsCallbackRoute
   ApiOauthGoogleCallbackRoute: typeof ApiOauthGoogleCallbackRoute
+  ApiPublicWebhooksMetaRoute: typeof ApiPublicWebhooksMetaRoute
+  ApiPublicWebhooksResendPlatformRoute: typeof ApiPublicWebhooksResendPlatformRoute
   PortalPaymentsCallbackPreqRoute: typeof PortalPaymentsCallbackPreqRoute
+  ApiPublicWebhooksProviderConnectionIdRoute: typeof ApiPublicWebhooksProviderConnectionIdRoute
+  ApiPublicWebhooksEvolutionConnectionIdRoute: typeof ApiPublicWebhooksEvolutionConnectionIdRoute
+  ApiPublicWebhooksResendCompanyIdRoute: typeof ApiPublicWebhooksResendCompanyIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -702,6 +864,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/not-found': {
+      id: '/not-found'
+      path: '/not-found'
+      fullPath: '/not-found'
+      preLoaderRoute: typeof NotFoundRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/platform': {
+      id: '/platform'
+      path: '/platform'
+      fullPath: '/platform'
+      preLoaderRoute: typeof PlatformRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/portal': {
       id: '/portal'
       path: '/portal'
@@ -714,6 +890,27 @@ declare module '@tanstack/react-router' {
       path: '/privacy'
       fullPath: '/privacy'
       preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/support-session': {
+      id: '/support-session'
+      path: '/support-session'
+      fullPath: '/support-session'
+      preLoaderRoute: typeof SupportSessionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/suspended': {
+      id: '/suspended'
+      path: '/suspended'
+      fullPath: '/suspended'
+      preLoaderRoute: typeof SuspendedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/terms': {
@@ -806,6 +1003,41 @@ declare module '@tanstack/react-router' {
       fullPath: '/admin/settings'
       preLoaderRoute: typeof AdminSettingsRouteImport
       parentRoute: typeof AdminRoute
+    }
+    '/platform/': {
+      id: '/platform/'
+      path: '/'
+      fullPath: '/platform/'
+      preLoaderRoute: typeof PlatformIndexRouteImport
+      parentRoute: typeof PlatformRoute
+    }
+    '/platform/audit': {
+      id: '/platform/audit'
+      path: '/audit'
+      fullPath: '/platform/audit'
+      preLoaderRoute: typeof PlatformAuditRouteImport
+      parentRoute: typeof PlatformRoute
+    }
+    '/platform/gateways': {
+      id: '/platform/gateways'
+      path: '/gateways'
+      fullPath: '/platform/gateways'
+      preLoaderRoute: typeof PlatformGatewaysRouteImport
+      parentRoute: typeof PlatformRoute
+    }
+    '/platform/login': {
+      id: '/platform/login'
+      path: '/login'
+      fullPath: '/platform/login'
+      preLoaderRoute: typeof PlatformLoginRouteImport
+      parentRoute: typeof PlatformRoute
+    }
+    '/platform/mfa': {
+      id: '/platform/mfa'
+      path: '/mfa'
+      fullPath: '/platform/mfa'
+      preLoaderRoute: typeof PlatformMfaRouteImport
+      parentRoute: typeof PlatformRoute
     }
     '/portal/': {
       id: '/portal/'
@@ -982,33 +1214,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminUnitsIdRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/api/public/cron': {
-      id: '/api/public/cron'
-      path: '/api/public/cron'
-      fullPath: '/api/public/cron'
-      preLoaderRoute: typeof ApiPublicCronRouteImport
-      parentRoute: typeof rootRouteImport
+    '/platform/companies/': {
+      id: '/platform/companies/'
+      path: '/companies'
+      fullPath: '/platform/companies/'
+      preLoaderRoute: typeof PlatformCompaniesIndexRouteImport
+      parentRoute: typeof PlatformRoute
     }
-    '/api/public/evolution-webhook': {
-      id: '/api/public/evolution-webhook'
-      path: '/api/public/evolution-webhook'
-      fullPath: '/api/public/evolution-webhook'
-      preLoaderRoute: typeof ApiPublicEvolutionWebhookRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/public/myfatoorah-webhook': {
-      id: '/api/public/myfatoorah-webhook'
-      path: '/api/public/myfatoorah-webhook'
-      fullPath: '/api/public/myfatoorah-webhook'
-      preLoaderRoute: typeof ApiPublicMyfatoorahWebhookRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/public/resend-webhook': {
-      id: '/api/public/resend-webhook'
-      path: '/api/public/resend-webhook'
-      fullPath: '/api/public/resend-webhook'
-      preLoaderRoute: typeof ApiPublicResendWebhookRouteImport
-      parentRoute: typeof rootRouteImport
+    '/platform/companies/$id': {
+      id: '/platform/companies/$id'
+      path: '/companies/$id'
+      fullPath: '/platform/companies/$id'
+      preLoaderRoute: typeof PlatformCompaniesIdRouteImport
+      parentRoute: typeof PlatformRoute
     }
     '/portal_/payments/callback': {
       id: '/portal_/payments/callback'
@@ -1045,11 +1263,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiOauthGoogleCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/webhooks/meta': {
+      id: '/api/public/webhooks/meta'
+      path: '/api/public/webhooks/meta'
+      fullPath: '/api/public/webhooks/meta'
+      preLoaderRoute: typeof ApiPublicWebhooksMetaRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/webhooks/resend-platform': {
+      id: '/api/public/webhooks/resend-platform'
+      path: '/api/public/webhooks/resend-platform'
+      fullPath: '/api/public/webhooks/resend-platform'
+      preLoaderRoute: typeof ApiPublicWebhooksResendPlatformRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/portal_/payments/callback_/$preq': {
       id: '/portal_/payments/callback_/$preq'
       path: '/portal/payments/callback/$preq'
       fullPath: '/portal/payments/callback/$preq'
       preLoaderRoute: typeof PortalPaymentsCallbackPreqRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/webhooks/$provider/$connectionId': {
+      id: '/api/public/webhooks/$provider/$connectionId'
+      path: '/api/public/webhooks/$provider/$connectionId'
+      fullPath: '/api/public/webhooks/$provider/$connectionId'
+      preLoaderRoute: typeof ApiPublicWebhooksProviderConnectionIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/webhooks/evolution/$connectionId': {
+      id: '/api/public/webhooks/evolution/$connectionId'
+      path: '/api/public/webhooks/evolution/$connectionId'
+      fullPath: '/api/public/webhooks/evolution/$connectionId'
+      preLoaderRoute: typeof ApiPublicWebhooksEvolutionConnectionIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/webhooks/resend/$companyId': {
+      id: '/api/public/webhooks/resend/$companyId'
+      path: '/api/public/webhooks/resend/$companyId'
+      fullPath: '/api/public/webhooks/resend/$companyId'
+      preLoaderRoute: typeof ApiPublicWebhooksResendCompanyIdRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -1149,6 +1402,30 @@ const AdminRouteChildren: AdminRouteChildren = {
 
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
+interface PlatformRouteChildren {
+  PlatformAuditRoute: typeof PlatformAuditRoute
+  PlatformGatewaysRoute: typeof PlatformGatewaysRoute
+  PlatformLoginRoute: typeof PlatformLoginRoute
+  PlatformMfaRoute: typeof PlatformMfaRoute
+  PlatformIndexRoute: typeof PlatformIndexRoute
+  PlatformCompaniesIdRoute: typeof PlatformCompaniesIdRoute
+  PlatformCompaniesIndexRoute: typeof PlatformCompaniesIndexRoute
+}
+
+const PlatformRouteChildren: PlatformRouteChildren = {
+  PlatformAuditRoute: PlatformAuditRoute,
+  PlatformGatewaysRoute: PlatformGatewaysRoute,
+  PlatformLoginRoute: PlatformLoginRoute,
+  PlatformMfaRoute: PlatformMfaRoute,
+  PlatformIndexRoute: PlatformIndexRoute,
+  PlatformCompaniesIdRoute: PlatformCompaniesIdRoute,
+  PlatformCompaniesIndexRoute: PlatformCompaniesIndexRoute,
+}
+
+const PlatformRouteWithChildren = PlatformRoute._addFileChildren(
+  PlatformRouteChildren,
+)
+
 interface PortalRouteChildren {
   PortalInvoicesRoute: typeof PortalInvoicesRoute
   PortalLeaseRoute: typeof PortalLeaseRoute
@@ -1174,17 +1451,25 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRouteWithChildren,
   AuthRoute: AuthRoute,
+  NotFoundRoute: NotFoundRoute,
+  PlatformRoute: PlatformRouteWithChildren,
   PortalRoute: PortalRouteWithChildren,
   PrivacyRoute: PrivacyRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
+  SupportSessionRoute: SupportSessionRoute,
+  SuspendedRoute: SuspendedRoute,
   TermsRoute: TermsRoute,
   PortalAuthRoute: PortalAuthRoute,
-  ApiPublicCronRoute: ApiPublicCronRoute,
-  ApiPublicEvolutionWebhookRoute: ApiPublicEvolutionWebhookRoute,
-  ApiPublicMyfatoorahWebhookRoute: ApiPublicMyfatoorahWebhookRoute,
-  ApiPublicResendWebhookRoute: ApiPublicResendWebhookRoute,
   PortalPaymentsCallbackRoute: PortalPaymentsCallbackRoute,
   ApiOauthGoogleCallbackRoute: ApiOauthGoogleCallbackRoute,
+  ApiPublicWebhooksMetaRoute: ApiPublicWebhooksMetaRoute,
+  ApiPublicWebhooksResendPlatformRoute: ApiPublicWebhooksResendPlatformRoute,
   PortalPaymentsCallbackPreqRoute: PortalPaymentsCallbackPreqRoute,
+  ApiPublicWebhooksProviderConnectionIdRoute:
+    ApiPublicWebhooksProviderConnectionIdRoute,
+  ApiPublicWebhooksEvolutionConnectionIdRoute:
+    ApiPublicWebhooksEvolutionConnectionIdRoute,
+  ApiPublicWebhooksResendCompanyIdRoute: ApiPublicWebhooksResendCompanyIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

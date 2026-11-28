@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect, useLoaderData } from "@tanstack/react-router";
 
 import { AboutSection } from "@/components/landing/AboutSection";
 import { AnnouncementStrip } from "@/components/landing/AnnouncementStrip";
@@ -32,50 +32,75 @@ import { useI18n } from "@/i18n/provider";
 import { filterExplorerBrands, filterMarqueeBrands } from "@/lib/landingBrandVisibility";
 import { visibleLandingNavigation } from "@/lib/landingNavigation";
 
-export const Route = createFileRoute("/")({
-  component: LandingPage,
-  head: () => ({
+import { getRootPageDecision } from "@/company/rootPageDecision";
+import { MarketingPage } from "@/components/platform/MarketingPage";
+import { getPublicBranding, type PublicBranding } from "@/fns/publicBranding";
+import { NotFoundPage } from "./not-found";
+
+/**
+ * يبني ترويسة صفحة الهبوط من اسم الشركة المالكة للمضيف فقط (US13).
+ *
+ * The head used to hard-code Danat Al Jahra's name, address and opening hours,
+ * so every company's landing page announced another business to search
+ * engines and link previews. The name now comes from the host's own branding,
+ * the same source the sign-in page uses.
+ */
+function landingHead(branding: PublicBranding) {
+  const title = `${branding.nameEn} — ${branding.nameAr}`;
+  return {
     meta: [
-      { title: "Danat Future (Danat-future) — Real Estate & Property Management Platform" },
-      {
-        name: "description",
-        content:
-          "Danat Al Jahra — your everyday destination for shopping, dining, and services in the heart of Jahra, Kuwait. دانة الجهراء — وجهتك اليومية للتسوق والخدمات في قلب الجهراء.",
-      },
+      { title },
       { property: "og:type", content: "website" },
-      { property: "og:title", content: "Danat Al Jahra — دانة الجهراء" },
-      {
-        property: "og:description",
-        content:
-          "Your everyday destination for shopping and services in the heart of Jahra, Kuwait.",
-      },
-      { property: "og:image", content: "/landing/hero.png" },
+      { property: "og:title", content: title },
       { name: "twitter:card", content: "summary_large_image" },
     ],
-    scripts: [
-      {
-        type: "application/ld+json",
-        children: JSON.stringify({
-          "@context": "https://schema.org",
-          "@type": "ShoppingCenter",
-          name: "Danat Al Jahra",
-          alternateName: "دانة الجهراء",
-          address: {
-            "@type": "PostalAddress",
-            streetAddress: "Marzouq Al-Mutaib St, Block 2",
-            addressLocality: "Jahra",
-            addressCountry: "KW",
-          },
-          openingHours: "Mo-Su 08:00-23:30",
-          parentOrganization: {
-            "@type": "Organization",
-            name: "Danat Al Mustaqbal Real Estate",
-          },
-        }),
-      },
-    ],
-  }),
+  };
+}
+
+/**
+ * ترويسة الصفحة المؤقتة للمنصة: اسم المنصة ووصفها فقط، بلا أي محتوى لشركة.
+ */
+const PLATFORM_HEAD = {
+  meta: [
+    { title: "IJARY — Estate Rental Management Platform" },
+    {
+      name: "description",
+      content:
+        "منصة إيجاري لإدارة العقارات والعقود والتحصيل. IJARY — estate rental management platform for property, lease, invoicing and collections.",
+    },
+    { property: "og:type", content: "website" },
+    { property: "og:title", content: "IJARY — Estate Rental Management Platform" },
+    {
+      property: "og:description",
+      content: "Estate rental management platform for property, lease, invoicing and collections.",
+    },
+  ],
+};
+
+export const Route = createFileRoute("/")({
+  loader: async () => {
+    const decision = await getRootPageDecision();
+    // Redirected from the loader so SSR answers with the sign-in page directly
+    // and no company ever sees a flash of the wrong page.
+    if (decision.page === "signIn") throw redirect({ to: "/auth" });
+    const branding = decision.page === "landing" ? await getPublicBranding() : null;
+    return { decision, branding };
+  },
+  head: ({ loaderData }) =>
+    loaderData?.branding ? landingHead(loaderData.branding) : PLATFORM_HEAD,
+  component: RootPage,
 });
+
+/**
+ * يوجّه الصفحة الجذرية بحسب قرار المضيف: صفحة الهبوط، أو صفحة تسويق المنصة، أو 404.
+ */
+function RootPage() {
+  const { decision } = Route.useLoaderData();
+  const { branding } = useLoaderData({ from: "__root__" }) as { branding: PublicBranding };
+  if (decision.page === "landing") return <LandingPage />;
+  if (decision.page === "notFound") return <NotFoundPage />;
+  return <MarketingPage branding={branding} />;
+}
 
 /**
  * صفحة الهبوط العامة: تجمع الأقسام وتملك الحالة التي تتشاركها أكثر من قسم.
@@ -85,8 +110,12 @@ export const Route = createFileRoute("/")({
  * section toggles, the selected brand (set by two sections, read by the
  * dialog), the open photo (set by the gallery, read by the lightbox), the
  * leasing dialog flag, and the mobile menu flag the scroll lock depends on.
+ *
+ * Switched off for every company until US13 (FR-027): the root route renders it
+ * only when the company's landing section is on, and that section defaults to
+ * off. The code stays because T195 serves it per company behind the setting.
  */
-function LandingPage() {
+export function LandingPage() {
   const { t, locale, dir } = useI18n();
 
   const { data: settings } = useLandingSettings(locale);

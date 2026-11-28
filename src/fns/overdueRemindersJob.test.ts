@@ -8,43 +8,60 @@ const existingNotifications = vi.fn();
 const rpc = vi.fn();
 const enqueue = vi.fn();
 
-vi.mock("@/integrations/supabase/client.server", () => ({
-  supabaseAdmin: {
-    from: (table: string) => {
-      if (table === "invoices") {
-        // `.select(…).eq("state", "overdue").gt("balance", 0)`.
-        return { select: () => ({ eq: () => ({ gt: overdueInvoices }) }) };
-      }
-      if (table === "contracts") {
-        // `.select("id").in("id", […]).is("archived_at", null)`.
-        return {
-          select: () => ({
-            in: () => ({
-              is: liveContracts,
-            }),
+const dbClient = {
+  from: (table: string) => {
+    if (table === "invoices") {
+      // `.select(…).eq("state", "overdue").gt("balance", 0)`.
+      return { select: () => ({ eq: () => ({ gt: overdueInvoices }) }) };
+    }
+    if (table === "contracts") {
+      // `.select("id").in("id", […]).is("archived_at", null)`.
+      return {
+        select: () => ({
+          in: () => ({
+            is: liveContracts,
           }),
-        };
-      }
-      if (table === "tenants") {
-        return { select: () => ({ eq: () => ({ single: tenantRow }) }) };
-      }
-      if (table === "notifications") {
-        // `.eq("tenant_id").eq("type").contains("payload").neq("state").limit(1)`.
-        return {
-          select: () => ({
+        }),
+      };
+    }
+    if (table === "tenants") {
+      return { select: () => ({ eq: () => ({ single: tenantRow }) }) };
+    }
+    if (table === "notifications") {
+      // `.eq("tenant_id").eq("type").contains("payload").neq("state").limit(1)`.
+      return {
+        select: () => ({
+          eq: () => ({
             eq: () => ({
-              eq: () => ({
-                contains: () => ({ neq: () => ({ limit: existingNotifications }) }),
-              }),
+              contains: () => ({ neq: () => ({ limit: existingNotifications }) }),
             }),
           }),
-        };
-      }
-      // notification_templates: `.eq("code").eq("is_active").maybeSingle()`.
-      return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: templateRow }) }) }) };
-    },
-    rpc: (...args: unknown[]) => rpc(...args),
+        }),
+      };
+    }
+    // notification_templates: `.eq("code").eq("is_active").maybeSingle()`.
+    return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: templateRow }) }) }) };
   },
+  rpc: (...args: unknown[]) => rpc(...args),
+};
+
+vi.mock("@/company/companyClient.server", () => ({
+  companyClient: () => dbClient,
+}));
+
+// The company address is a database read at a boundary this file does not test
+// (see src/company/companyUrl.test.ts).
+vi.mock("@/company/companyUrl.server", () => ({
+  companyOriginById: async () => "https://danat.ijary.app",
+}));
+
+vi.mock("@/company/requestCompany.server", () => ({
+  requireRequestCompany: () => ({
+    id: "11111111-1111-4111-8111-111111111111",
+    slug: "danat",
+    status: "active",
+    host: "danat.localhost",
+  }),
 }));
 
 vi.mock("@/fns/enqueueNotification", () => ({
@@ -202,7 +219,7 @@ describe("the stored template decides the overdue reminder", () => {
         subject_ar: "س",
         subject_en: "S",
         body_ar: "<p>AR</p>",
-        body_en: "<p>Pay at https://danat-future.com/portal/invoices</p>",
+        body_en: "<p>Pay at https://danat.ijary.app/portal/invoices</p>",
         channel: "both",
       },
       error: null,
@@ -221,7 +238,7 @@ describe("the stored template decides the overdue reminder", () => {
     await runOverdueRemindersJob("2026-07-13");
 
     const wa = enqueue.mock.calls.map(([a]) => a).find((a) => a.channel === "whatsapp");
-    expect(wa.payload.pay_now_url).toContain("/portal/invoices");
+    expect(wa.payload.pay_now_url).toBe("https://danat.ijary.app/portal/invoices");
   });
 
   test("a missing template falls back to the built-in copy and still sends", async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { guardModuleRoute } from "@/company/requireModule";
 import { ArrowLeft, CalendarClock, FileSearch, PlayCircle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
@@ -56,6 +57,7 @@ import { isContractEnded, tenantDisplayName } from "@/lib/tenantDisplayName";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute("/admin/invoices")({
+  beforeLoad: () => guardModuleRoute("invoices"),
   component: InvoicesPage,
   /** يستبعد معرّفات المباني المشوّهة قبل وصولها إلى استعلامات الفواتير. */
   validateSearch: (
@@ -243,8 +245,13 @@ function InvoicesPage() {
    */
   const runGenerate = async () => {
     try {
-      const rows = await generate.mutateAsync({ throughYear: generateThroughYear });
-      toast.success(t("invoices.generated").replace("{count}", String(rows.length)));
+      const result = await generate.mutateAsync({ year: generateThroughYear });
+      // مهمة مماثلة لا تزال تعمل: لا توليد ثانٍ، والواجهة تقول ذلك بوضوح.
+      if (result.alreadyRunning) {
+        toast.info(t("invoices.generateAlreadyRunning"));
+      } else {
+        toast.success(t("invoices.generateQueued"));
+      }
       setGenerateOpen(false);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("common.error"));

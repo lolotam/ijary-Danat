@@ -6,6 +6,29 @@ import { invoices } from "./ar/invoices";
 import { notificationChannel } from "./ar/notificationChannel";
 import { landingSettings } from "./ar/landingSettings";
 import { audit } from "./ar/audit";
+import { jobs } from "./ar/jobs";
+import { publicPages } from "./ar/publicPages";
+import { passwordReset } from "./ar/passwordReset";
+import { modules } from "./ar/modules";
+import { platform } from "./ar/platform";
+import { platformCompanies } from "./ar/platformCompanies";
+import { platformCompaniesUi } from "./ar/platformCompaniesUi";
+import { subscriptions } from "./ar/subscriptions";
+import { platformBilling } from "./ar/platformBilling";
+import { gatewaySettingsUi } from "./ar/gatewaySettingsUi";
+import { suspended } from "./ar/suspended";
+import { limits } from "./ar/limits";
+import { gatewayLaunch } from "./ar/gatewayLaunch";
+import { limitsUi } from "./ar/limitsUi";
+import { platformOverview } from "./ar/platformOverview";
+import { platformOverviewUsage } from "./ar/platformOverviewUsage";
+import { importLimits } from "./ar/importLimits";
+import { platformDomains } from "./ar/platformDomains";
+import { emailSender } from "./ar/emailSender";
+import { whatsappSettings } from "./ar/whatsappSettings";
+import { supportSession } from "./ar/supportSession";
+import { marketing } from "./ar/marketing";
+import { deferred } from "./ar/deferred";
 
 /**
  * كتالوج الترجمة العربية — اللغة الافتراضية للمنتج.
@@ -29,4 +52,27 @@ export const ar: Record<string, string> = {
   ...notificationChannel,
   ...landingSettings,
   ...audit,
+  ...jobs,
+  ...publicPages,
+  ...passwordReset,
+  ...modules,
+  ...platform,
+  ...platformCompanies,
+  ...platformCompaniesUi,
+  ...subscriptions,
+  ...platformBilling,
+  ...gatewaySettingsUi,
+  ...suspended,
+  ...limits,
+  ...gatewayLaunch,
+  ...limitsUi,
+  ...platformOverview,
+  ...platformOverviewUsage,
+  ...importLimits,
+  ...platformDomains,
+  ...emailSender,
+  ...whatsappSettings,
+  ...supportSession,
+  ...marketing,
+  ...deferred,
 };

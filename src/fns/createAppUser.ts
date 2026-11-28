@@ -1,12 +1,17 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { companyClient } from "@/company/companyClient.server";
+import { requireRequestCompany } from "@/company/requestCompany.server";
+import type { Database } from "@/integrations/supabase/database.types";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { authErrorMessage } from "@/lib/authErrorMessage";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { notifyUserCredentials, type CredentialSendResult } from "@/fns/notifyUserCredentials";
 import { normalisePhoneForSave } from "@/lib/phoneConflicts.server";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { createAuthUser, deleteAuthUser } from "@/platform/authAdmin.server";
 import { syncTenantContact } from "@/fns/syncTenantContact";
 import { isTenantAccountConflict, TENANT_ALREADY_HAS_ACCOUNT } from "@/lib/tenantPortalAccount";
 import { TENANT_PAUSED_REASON } from "@/lib/tenantNotificationsPaused";
@@ -14,6 +19,7 @@ import { requireRole } from "@/fns/requirePermission";
 import {
   assertUsernameAvailable,
   emailTakenError,
+  isEmailConflict,
   isEmailTaken,
   isUsernameConflict,
   usernameTakenError,
@@ -24,9 +30,10 @@ import {
  *
  * Create a managerial user or a tenant portal user.
  *
- * - Uses Supabase admin API so the caller (admin) is not signed in as the new user.
- * - Username is converted to an email of the form `<username>@users.local` to
- *   match the loginIdentifierToEmail() helper used by the sign-in flow.
+ * - Uses the platform's GoTrue admin helper so the caller (admin) is not signed
+ *   in as the new user, and so the login is keyed on the account's synthetic
+ *   auth email (research.md R3) — the supplied `email` is the person's real
+ *   address and is stored on the profile only, unique per company.
  * - For tenant portal accounts, the new profile is linked to `tenant_id` and
  *   the `tenant` role is granted.
  * - For managerial accounts a role is required and granted.
@@ -59,9 +66,14 @@ const schema = z.object({
  * `tenant-paused` is the same silence with a different cause: the tenant's own
  * notifications are switched off, so the row was written as `skipped` with the
  * pause reason. It is a tenant-level switch, not a workflow one.
+ *
+ * `queued` is not a delivery outcome at all: the row is written and the notify
+ * worker still owns the send (contracts/jobs.md section 1). The message is on
+ * its way, so it must not be reported as a failure — nor as a delivery the
+ * customer has already received.
  */
 export type CredentialDelivery = {
-  status: "sent" | "paused" | "tenant-paused" | "no-recipients" | "failed";
+  status: "sent" | "queued" | "paused" | "tenant-paused" | "no-recipients" | "failed";
   reason: string | null;
 };
 
@@ -76,22 +88,19 @@ export type CredentialDelivery = {
  * alone would have reported the exact failure this function exists to surface
  * as a success — so the rows are read back and their state is what decides.
  *
- * At least one `sent` row counts as delivered: where a tenant gets both an
- * email and a WhatsApp message and only one lands, the person was still told,
- * and warning the admin would be a false alarm.
- *
- * Every row skipped for the tenant's own pause is a different story again: the
- * switch is on the tenant, so the admin has to know that unpausing it (or
- * resending later) is what would deliver the password.
+ * Which state means what is decided by `deliveryStatusOfRows` below.
  */
-async function describeDelivery(notify: CredentialSendResult): Promise<CredentialDelivery> {
+async function describeDelivery(
+  db: SupabaseClient<Database>,
+  notify: CredentialSendResult,
+): Promise<CredentialDelivery> {
   if (notify.skipped) return { status: "paused", reason: notify.reason ?? null };
   // Only the rows aimed at the account owner. The managerial path also mails a
   // copy to the company and admin addresses; a delivered copy says nothing
   // about whether the person who needs the password received anything.
   if (notify.recipientIds.length === 0) return { status: "no-recipients", reason: null };
 
-  const { data, error } = await supabaseAdmin
+  const { data, error } = await db
     .from("notifications")
     .select("state, failure_reason")
     .in("id", notify.recipientIds);
@@ -102,12 +111,39 @@ async function describeDelivery(notify: CredentialSendResult): Promise<Credentia
     return { status: "failed", reason: error.message };
   }
 
-  const rows = data ?? [];
+  return deliveryStatusOfRows(data ?? []);
+}
+
+/**
+ * يترجم حالات صفوف صاحب الحساب إلى حالة تسليم واحدة.
+ *
+ * Split out of `describeDelivery` so the decision can be read without the
+ * database call around it: `sent` is a delivery, `queued` is a send in flight,
+ * and every other state the row carries is a failure.
+ *
+ * A `queued` row is a third answer, not a failed one: the send left the
+ * request and the notify worker still owns it, so nobody can say yet whether
+ * it lands. Reading it as a failure would send the admin after a send that is
+ * still in flight — the same reading `invoiceSendRowBucket` gives the invoice
+ * senders, where `queued` is its own bucket beside `sent` and `failed`.
+ *
+ * At least one `sent` row counts as delivered: where a tenant gets both an
+ * email and a WhatsApp message and only one lands, the person was still told,
+ * and warning the admin would be a false alarm.
+ *
+ * Every row skipped for the tenant's own pause is a different story again: the
+ * switch is on the tenant, so the admin has to know that unpausing it (or
+ * resending later) is what would deliver the password.
+ */
+function deliveryStatusOfRows(
+  rows: Array<{ failure_reason: string | null; state: string }>,
+): CredentialDelivery {
   const allPaused =
     rows.length > 0 &&
     rows.every((row) => row.state === "skipped" && row.failure_reason === TENANT_PAUSED_REASON);
   if (allPaused) return { status: "tenant-paused", reason: null };
   if (rows.some((row) => row.state === "sent")) return { status: "sent", reason: null };
+  if (rows.some((row) => row.state === "queued")) return { status: "queued", reason: null };
   return {
     status: "failed",
     reason: rows.map((row) => row.failure_reason).find(Boolean) ?? null,
@@ -122,11 +158,12 @@ async function describeDelivery(notify: CredentialSendResult): Promise<Credentia
  * about the half of the operation that failed.
  */
 async function recordCredentialSendFailure(
+  db: SupabaseClient<Database>,
   userId: string,
   username: string,
   delivery: CredentialDelivery,
 ): Promise<void> {
-  const { error } = await supabaseAdmin.rpc("write_audit", {
+  const { error } = await db.rpc("write_audit", {
     p_action: "user.credentials_send",
     p_entity_type: "user",
     p_entity_id: userId,
@@ -155,12 +192,15 @@ export const createAppUser = createServerFn({ method: "POST" })
       throw new Error("role is required for managerial users");
     }
 
+    const company = requireRequestCompany();
+    const db = companyClient(company.id);
+
     // One portal login per tenant. The create dialog already hides linked
     // tenants, but its list can be stale. Checked before the auth user exists
     // so the usual refusal has nothing to undo; two admins saving at once both
     // pass it, and migration 224's unique index refuses the second upsert.
     if (data.kind === "tenant") {
-      const linked = await supabaseAdmin
+      const linked = await db
         .from("profiles")
         .select("id")
         .eq("tenant_id", data.tenantId!)
@@ -183,11 +223,12 @@ export const createAppUser = createServerFn({ method: "POST" })
     const email = data.email.toLowerCase();
 
     // 1. Create auth user (email-confirmed so they can sign in immediately)
-    const createRes = await supabaseAdmin.auth.admin.createUser({
+    const createRes = await createAuthUser({
       email,
       password: data.password,
       email_confirm: true,
       user_metadata: {
+        company_id: company.id,
         username: data.username,
         display_name: data.displayName,
       },
@@ -203,10 +244,11 @@ export const createAppUser = createServerFn({ method: "POST" })
     const userId = createRes.data.user.id;
 
     // 2. Upsert profile
-    const profileRes = await supabaseAdmin
+    const profileRes = await db
       .from("profiles")
       .upsert({
         id: userId,
+        company_id: company.id,
         username: data.username,
         display_name: data.displayName,
         email,
@@ -218,9 +260,15 @@ export const createAppUser = createServerFn({ method: "POST" })
       .single();
     if (profileRes.error) {
       // Roll back auth user on failure
-      await supabaseAdmin.auth.admin.deleteUser(userId);
+      await deleteAuthUser(userId);
       if (isUsernameConflict(profileRes.error)) {
         throw usernameTakenError(data.username);
+      }
+      // Real addresses are unique per company (migration 255): with the
+      // synthetic auth email carrying the login, the profile write is what
+      // refuses a duplicate inside the company — explained, not raw.
+      if (isEmailConflict(profileRes.error)) {
+        throw await emailTakenError(email);
       }
       throw new Error(
         isTenantAccountConflict(profileRes.error)
@@ -231,11 +279,11 @@ export const createAppUser = createServerFn({ method: "POST" })
 
     // 3. Grant role
     const role = data.kind === "tenant" ? "tenant" : data.role!;
-    const roleRes = await supabaseAdmin
+    const roleRes = await db
       .from("user_roles")
-      .insert({ user_id: userId, role, granted_by: context.userId } as any);
+      .insert({ company_id: company.id, user_id: userId, role, granted_by: context.userId } as any);
     if (roleRes.error) {
-      await supabaseAdmin.auth.admin.deleteUser(userId);
+      await deleteAuthUser(userId);
       throw new Error(roleRes.error.message);
     }
 
@@ -248,7 +296,7 @@ export const createAppUser = createServerFn({ method: "POST" })
     let tenantPortalEnabled = true;
     let tenantContactSynced = true;
     if (data.kind === "tenant") {
-      const portalRes = await supabaseAdmin
+      const portalRes = await db
         .from("tenants")
         .update({ tenant_portal_enabled: true })
         .eq("id", data.tenantId!);
@@ -256,10 +304,14 @@ export const createAppUser = createServerFn({ method: "POST" })
         console.error("tenant_portal_enabled update failed", portalRes.error.message);
         tenantPortalEnabled = false;
       }
-      const contactSync = await syncTenantContact(data.tenantId!, {
-        email,
-        phone: phone ?? undefined,
-      });
+      const contactSync = await syncTenantContact(
+        data.tenantId!,
+        {
+          email,
+          phone: phone ?? undefined,
+        },
+        company.id,
+      );
       if (!contactSync.synced) {
         console.error("Tenant contact sync failed", contactSync.error);
         tenantContactSynced = false;
@@ -267,7 +319,7 @@ export const createAppUser = createServerFn({ method: "POST" })
     }
 
     // 5. Audit
-    await supabaseAdmin.rpc("write_audit", {
+    await db.rpc("write_audit", {
       p_action: "user.create",
       p_entity_type: "user",
       p_entity_id: userId,
@@ -298,7 +350,7 @@ export const createAppUser = createServerFn({ method: "POST" })
         mobile: phone,
         tenantId: data.kind === "tenant" ? data.tenantId : null,
       });
-      credentialDelivery = await describeDelivery(notify);
+      credentialDelivery = await describeDelivery(db, notify);
     } catch (error) {
       console.error("Failed to send user credentials notifications", error);
       credentialDelivery = {
@@ -307,8 +359,11 @@ export const createAppUser = createServerFn({ method: "POST" })
       };
     }
 
-    if (credentialDelivery.status !== "sent") {
-      await recordCredentialSendFailure(userId, data.username, credentialDelivery);
+    // A queued row is a send in flight, not a failure: the notify worker still
+    // owns it, and a failure audit row would claim the customer was told
+    // nothing about a message that is on its way.
+    if (credentialDelivery.status !== "sent" && credentialDelivery.status !== "queued") {
+      await recordCredentialSendFailure(db, userId, data.username, credentialDelivery);
     }
 
     return {

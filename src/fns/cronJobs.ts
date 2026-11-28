@@ -1,16 +1,13 @@
-import { runContractExpiryJob } from "@/fns/contractExpiryJob";
-import { runEvaluateOverdueJob } from "@/fns/evaluateOverdue";
+import { runContractExpiryJob } from "@/fns/contractExpiryJob.server";
+import { runEvaluateOverdueJob } from "@/fns/evaluateOverdue.server";
 import { runGmailSyncJob } from "@/fns/gmailSyncJob";
 import { runSalariesJob } from "@/fns/salariesJob";
 import { runNotificationDrainJob } from "@/fns/notificationDrainJob";
 import { runOverdueRemindersJob } from "@/fns/overdueRemindersJob";
 import { runPaymentReconcileJob } from "@/fns/paymentReconcileJob";
-import { runScheduledReportsJob } from "@/fns/scheduledReportsJob";
+import { runScheduledReportsJob } from "@/fns/scheduledReportsJob.server";
 import { runBackupJob } from "@/fns/backupJob";
 import { runLogRetentionJob } from "@/fns/logRetentionJob";
-import { isWorkflowPaused, recordWorkflowRun } from "@/fns/workflowRegistry";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { isValidCronSecret, readCronSecretHeader } from "@/lib/cronAuth";
 
 /**
  * Jobs runnable unattended. Each is idempotent, so a missed tick can be retried
@@ -29,9 +26,10 @@ import { isValidCronSecret, readCronSecretHeader } from "@/lib/cronAuth";
  *   already marked completed, so a repeated tick cannot double-settle.
  *
  * Exported so the admin "run now" path (runWorkflowNow) dispatches from this
- * same map. A second copy of it would let a newly added job be reachable from
- * cron but not from the UI — or worse, the reverse — with nothing failing to
- * say so.
+ * same map, and so the worker's cron handlers wrap the same functions
+ * (`src/jobs/handlers/cron.ts`). A second copy of it would let a newly added
+ * job be reachable from the panel but not from the worker — or worse, the
+ * reverse — with nothing failing to say so.
  */
 export const JOBS = {
   overdue: runEvaluateOverdueJob,
@@ -56,25 +54,17 @@ export const JOBS = {
 
 export type CronJobName = keyof typeof JOBS;
 
-const CRON_JOB_NAMES = Object.keys(JOBS) as CronJobName[];
-
-function isCronJobName(value: unknown): value is CronJobName {
-  return typeof value === "string" && value in JOBS;
-}
-
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-
 /**
  * المهام قيد التنفيذ الآن في هذه العملية — قفل بسيط يمنع تشغيل المهمة نفسها
  * مرتين متزامنتين.
  *
  * On 2026-09-01 and 09-02 the three tenant-facing jobs each ran twice within
- * the same second (one entry in this host's cron; the second caller is still
+ * the same second (one entry in the host crontab; the second caller is still
  * unidentified). Every job is idempotent in the sense that a repeated tick is
  * harmless, but two CONCURRENT runs race their own idempotency reads: both
  * saw "no reminder yet this month" and both enqueued, doubling the WhatsApp
- * burst that preceded the device being unlinked. One container serves this
- * route, so a process-local set is sufficient; a second replica would need a
+ * burst that preceded the device being unlinked. One container serves the
+ * panel, so a process-local set is sufficient; a second replica would need a
  * database advisory lock instead.
  */
 const runningJobs = new Set<CronJobName>();
@@ -92,11 +82,9 @@ export const JOB_ALREADY_RUNNING = Symbol("JOB_ALREADY_RUNNING");
  * القفل في finally مهما حدث — فلا يستطيع استثناءٌ تعليق القفل، ولا
  * يستطيع المستدعي نسيان التحرير أو تحريره مرتين.
  *
- * Both entry points share it — respondToCronRequest (answers 409 when busy)
- * and the admin runWorkflowNow (throws when busy) — so pressing "Run now"
- * can never race an in-flight cron tick of the same job. The why is the
- * 2026-09-01/02 double-fire incident documented in the comment above
- * `runningJobs`.
+ * The admin's "run now" holds it, so pressing the button can never race an
+ * in-flight run of the same job. The why is the 2026-09-01/02 double-fire
+ * incident documented in the comment above `runningJobs`.
  */
 export async function withJobLock<T>(
   job: CronJobName,
@@ -111,99 +99,4 @@ export async function withJobLock<T>(
   } finally {
     runningJobs.delete(job);
   }
-}
-
-/**
- * يحجز تشغيل المهمة في قاعدة البيانات، ويرفض طلبًا مكررًا خلال الدقيقة نفسها.
- *
- * `withJobLock` only sees a duplicate that overlaps the first run. The unknown
- * second caller arrives ~0.5–0.8 s later, after the fast nightly jobs have
- * already finished, so it slipped through and ran them a second time
- * (migration 229 has the audit-log evidence). The claim lives in the
- * database, so it holds across processes and after the first run ends.
- *
- * Fails OPEN: if the claim itself cannot be checked, the job runs. Every job
- * is idempotent, so a rare extra run is cheap; a nightly job that silently
- * stops because one RPC failed is not.
- */
-async function claimCronRun(job: CronJobName): Promise<boolean> {
-  try {
-    const { data, error } = await supabaseAdmin.rpc("claim_cron_run", { p_key: job });
-    if (error) throw new Error(error.message);
-    return data === true;
-  } catch (error) {
-    // Both an error result and a thrown fetch failure mean "not checked".
-    console.error(`claim_cron_run failed for ${job}; running unclaimed`, error);
-    return true;
-  }
-}
-
-export async function respondToCronRequest(request: Request): Promise<Response> {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) {
-    return Response.json({ error: "CRON_SECRET is not configured." }, { status: 503 });
-  }
-
-  const supplied = readCronSecretHeader(request);
-  if (!supplied || !(await isValidCronSecret(supplied, secret))) {
-    return Response.json({ error: "Unauthorized." }, { status: 401 });
-  }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: "Body must be JSON." }, { status: 400 });
-  }
-
-  const { job, asOf = null } = (body ?? {}) as { job?: unknown; asOf?: unknown };
-  if (!isCronJobName(job)) {
-    return Response.json(
-      { error: `Unknown job. Expected one of: ${CRON_JOB_NAMES.join(", ")}.` },
-      { status: 400 },
-    );
-  }
-  if (asOf !== null && !(typeof asOf === "string" && ISO_DATE.test(asOf))) {
-    return Response.json({ error: "asOf must be a YYYY-MM-DD date or null." }, { status: 400 });
-  }
-
-  // A paused job is a deliberate state, not a failure — answer 200 with a
-  // `skipped` result so a cron tick does not start alerting on something an
-  // admin switched off on purpose.
-  if (await isWorkflowPaused(job)) {
-    await recordWorkflowRun(job, "skipped", 0, null);
-    return Response.json({ job, durationMs: 0, skipped: true });
-  }
-
-  if (!(await claimCronRun(job))) {
-    // Same 409 as the in-flight lock: the caller is double-firing.
-    return Response.json(
-      { job, error: "Job already ran within the last minute." },
-      { status: 409 },
-    );
-  }
-
-  const outcome = await withJobLock(job, async () => {
-    const startedAt = Date.now();
-    try {
-      const result = await JOBS[job](asOf);
-      const durationMs = Date.now() - startedAt;
-      await recordWorkflowRun(job, "success", durationMs, null);
-      return Response.json({ job, durationMs, result });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Job failed.";
-      // durationMs was previously only reported on success, which made a slow
-      // failure indistinguishable from a fast one in the logs.
-      const durationMs = Date.now() - startedAt;
-      await recordWorkflowRun(job, "error", durationMs, message);
-      return Response.json({ job, durationMs, error: message }, { status: 500 });
-    }
-  });
-
-  if (outcome === JOB_ALREADY_RUNNING) {
-    // 409, not 200-skipped: the caller should notice it is double-firing.
-    // Nothing is recorded — the run that is in flight will record itself.
-    return Response.json({ job, error: "Job is already running." }, { status: 409 });
-  }
-  return outcome;
 }

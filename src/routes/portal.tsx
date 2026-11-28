@@ -17,6 +17,7 @@ import { supabase } from "@/integrations/supabase/client";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { BrandLogo } from "@/components/BrandLogo";
+import { requirePasswordChange } from "@/components/auth/passwordChangeGuard";
 import { AnnouncementBanner } from "@/components/portal/AnnouncementBanner";
 import { ReminderPopupDialog } from "@/components/portal/ReminderPopupDialog";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ import {
 import { usePortalIdentity } from "@/hooks/usePortalData";
 import { usePortalTabAccess } from "@/hooks/usePortalTabs";
 import { useI18n } from "@/i18n/provider";
+import { useHostBrandName } from "@/hooks/useHostBrandName";
 import { portalTabForPath, type PortalTabKey } from "@/lib/portalTabs";
 import { tenantDisplayName } from "@/lib/tenantDisplayName";
 import { cn } from "@/lib/utils";
@@ -38,6 +40,12 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 
 export const Route = createFileRoute("/portal")({
   ssr: false,
+  // The first sign-in of a portal account carries a temporary password that
+  // must be changed (FR-032): the guard sends that account to the
+  // change-password screen, and nothing of the portal loads until it is done.
+  beforeLoad: async () => {
+    await requirePasswordChange("/portal");
+  },
   // `?tenant=<id>` lets an admin open any tenant's portal (ignored for
   // non-staff users — see usePortalIdentity).
   // `?tenant=` admin preview; `?contract=` multi-contract filter (Lane A).
@@ -70,6 +78,7 @@ function PortalLayout() {
   const { tenant: viewTenantId, contract: contractId } = Route.useSearch();
   const identity = usePortalIdentity(viewTenantId);
   const { dir, locale, setLocale, t, toggle } = useI18n();
+  const brandName = useHostBrandName();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const tenantRecord = identity.data?.tenant ?? null;
@@ -323,10 +332,7 @@ function PortalLayout() {
       <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
           <Link to="/portal" search={linkSearch} className="min-w-0 shrink-0">
-            <BrandLogo
-              name={t("brand.name")}
-              subName={tenantDisplayName(identity.data.tenant, locale)}
-            />
+            <BrandLogo name={brandName} subName={tenantDisplayName(identity.data.tenant, locale)} />
           </Link>
           <AnnouncementBanner />
           <ReminderPopupDialog tenantId={identity.data.tenant.id} />

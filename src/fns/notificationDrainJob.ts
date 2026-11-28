@@ -1,14 +1,28 @@
-import { dispatchNotificationRecord } from "@/fns/dispatchNotification";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { DELIVERY_INDETERMINATE } from "@/lib/providers/types";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { companyClient } from "@/company/companyClient.server";
+import {
+  getRequestCompany,
+  requireRequestCompany,
+  runWithRequestCompany,
+} from "@/company/requestCompany.server";
+import {
+  dispatchNotificationRecord,
+  retryFailedNotificationRecord,
+} from "@/fns/dispatchNotification.server";
+import type { Database, Json } from "@/integrations/supabase/database.types";
+import { notificationDispatchDedupeKey } from "@/jobs/catalog";
+import { DELIVERY_INDETERMINATE, EMAIL_SENDER_NOT_CONFIGURED } from "@/lib/providers/types";
 
 /**
- * Sweeps notifications that inline dispatch left behind.
+ * Sweeps the notifications that no dispatch job holds.
  *
- * Almost every notification is dispatched inline at enqueue time. Two kinds are
- * not, and nothing else picked them up:
+ * The notification request path enqueues a `notification.dispatch` job and
+ * returns, so the row waits for the notify worker. Two kinds of row reach
+ * this sweep with nobody else holding them:
  * - a manual send scheduled for a future time (`sendNotification`), which is
- *   inserted `queued` and returns;
+ *   inserted `queued` with no dispatch job — this sweep is what sends it once
+ *   its time comes;
  * - a row left `failed` by a transient provider or network error.
  *
  * Deliberately conservative, because every row here represents a real outbound
@@ -31,6 +45,22 @@ import { DELIVERY_INDETERMINATE } from "@/lib/providers/types";
  *   deliberately absent: a concurrent attempt is still in flight, so retry later.
  * - **A timeout on a provider without an idempotency key is not auto-retried.**
  *   See `PROVIDER_NEEDS_REVIEW` below: the provider may have delivered it.
+ * - **A row the notify worker is already sending is left alone.** The
+ *   notification request path enqueues `notification.dispatch` and returns, so
+ *   the row stays `queued` until the worker picks it up. Dispatching it here
+ *   as well would deliver the same message to the same recipient twice.
+ * - **A row another dispatcher holds is left alone (GR-001).** Every dispatch
+ *   first claims its row with a lease (`dispatch_claimed_at`), so of the
+ *   drain, the `notification.dispatch` worker and the retry paths exactly one
+ *   sends a row. A queued row whose claim this run loses comes back still
+ *   `queued` — its sender is mid-send — and is counted `skippedInFlight`; a
+ *   queued row whose lease expired is reclaimed by the claim and sent here.
+ * - **A retried `failed` row is claimed before it is dispatched (GR-010).**
+ *   The report delivery re-queue retries failed rows too, and without a claim
+ *   both paths could dispatch the one row — the tenant would get the message
+ *   twice. `retryFailedNotificationRecord` hands the row to exactly one of
+ *   them; a claim lost here counts as `skippedInFlight`, because another
+ *   retry path now holds the row.
  */
 
 /** Past-due age beyond which a row is cancelled instead of delivered. */
@@ -56,7 +86,7 @@ export const POSTORA_NEEDS_REVIEW: Readonly<Record<string, string>> = {
   account_needs_reauth:
     "Postora's WhatsApp connection needs an administrator to re-authorize. No retry can fix that. Re-authorize the WhatsApp account in Postora, then re-queue if still needed.",
   idempotency_conflict:
-    "The same idempotency key was sent with a different request body. Because Danat uses the notification row id as the key, this row's content changed between attempts. Retrying would resend the same conflicting body. Inspect the row history and either cancel it or enqueue a fresh notification.",
+    "The same idempotency key was sent with a different request body. Because IJARY uses the notification row id as the key, this row's content changed between attempts. Retrying would resend the same conflicting body. Inspect the row history and either cancel it or enqueue a fresh notification.",
 };
 
 /**
@@ -87,6 +117,8 @@ export const EVOLUTION_NEEDS_REVIEW: Readonly<Record<string, string>> = {
 export const PROVIDER_NEEDS_REVIEW: Readonly<Record<string, string>> = {
   [DELIVERY_INDETERMINATE]:
     "The provider (WhatsApp or SMTP) did not answer in time, and it cannot tell a retry apart from a new message, so the tenant may already have received this. Retrying risks a duplicate. Check the provider's message log, then either treat this as sent or send a replacement.",
+  [EMAIL_SENDER_NOT_CONFIGURED]:
+    "Neither the company nor the platform has an email sender that can send this message. Retrying cannot configure one. Store the company's sender credential in Settings → Notifications, or set the platform default sender, then send the message again.",
 };
 
 /** Merged provider code → reason lookup used by the drain sweep. */
@@ -95,6 +127,52 @@ const NEEDS_REVIEW_CODES: Readonly<Record<string, string>> = {
   ...EVOLUTION_NEEDS_REVIEW,
   ...PROVIDER_NEEDS_REVIEW,
 };
+
+/**
+ * يقرأ معرّف الإشعار من حمولة مهمة `notification.dispatch`.
+ *
+ * The payload is a jsonb column, so it can hold any JSON value; a row whose
+ * payload is not an object names no notification.
+ */
+function notificationIdFromJobPayload(payload: Json): string | null {
+  if (!payload || Array.isArray(payload) || typeof payload !== "object") return null;
+  const notificationId = (payload as Record<string, unknown>).notificationId;
+  return typeof notificationId === "string" ? notificationId : null;
+}
+
+/**
+ * يقرأ معرّفات الإشعارات التي لها مهمة إرسال جارية، فيتخطّاها مهمة التصريف.
+ *
+ * The notification request path enqueues `notification.dispatch` and returns,
+ * so the row stays `queued` until the notify worker picks it up. A drain
+ * that dispatches the same row sends the tenant the message twice — once
+ * from the drain and once from the worker.
+ *
+ * The lookup is narrowed by the catalogue's dedupe key, a plain text column
+ * the database can filter on, and confirmed by the payload's
+ * `notificationId` — the field the catalogue defines for this kind
+ * (contracts/jobs.md section 5).
+ */
+async function inFlightDispatchNotificationIds(
+  db: SupabaseClient<Database>,
+  notificationIds: string[],
+): Promise<Set<string>> {
+  if (!notificationIds.length) return new Set();
+  const result = await db
+    .from("job_requests")
+    .select("payload, dedupe_key")
+    .eq("kind", "notification.dispatch")
+    .in("status", ["pending", "published", "running"])
+    .in("dedupe_key", notificationIds.map(notificationDispatchDedupeKey));
+  if (result.error) throw new Error(result.error.message);
+  const candidates = new Set(notificationIds);
+  const inFlight = new Set<string>();
+  for (const row of result.data ?? []) {
+    const notificationId = notificationIdFromJobPayload(row.payload);
+    if (notificationId && candidates.has(notificationId)) inFlight.add(notificationId);
+  }
+  return inFlight;
+}
 
 /**
  * يقدّر أقصى عدد صفوف يمكن تصريفها قبل إلغاء النافذة (72 ساعة).
@@ -116,129 +194,169 @@ export function estimatedDrainCapacityWithinStaleWindow(
  *
  * `asOf` is accepted to match the cron registry signature; draining is always "now".
  */
-export async function runNotificationDrainJob(_asOf: string | null = null) {
-  const now = Date.now();
-  const staleBefore = new Date(now - STALE_AFTER_HOURS * 60 * 60 * 1000);
+export async function runNotificationDrainJob(_asOf: string | null = null, companyId?: string) {
+  const activeCompany = getRequestCompany();
+  const resolvedCompanyId = companyId ?? requireRequestCompany().id;
+  const db = companyClient(resolvedCompanyId);
 
-  const pending = await supabaseAdmin
-    .from("notifications")
-    .select("id, state, channel, retry_count, scheduled_at, created_at, error_code, failure_reason")
-    .in("state", ["queued", "failed"])
-    .order("created_at", { ascending: true })
-    .limit(DRAIN_BATCH_LIMIT);
-  if (pending.error) throw new Error(pending.error.message);
+  const execute = async () => {
+    const now = Date.now();
+    const staleBefore = new Date(now - STALE_AFTER_HOURS * 60 * 60 * 1000);
 
-  const dispatched: string[] = [];
-  const retried: string[] = [];
-  const cancelled: string[] = [];
-  let notYetDue = 0;
-  let heldForReview = 0;
+    const pending = await db
+      .from("notifications")
+      .select(
+        "id, state, channel, retry_count, scheduled_at, created_at, error_code, failure_reason",
+      )
+      .in("state", ["queued", "failed"])
+      .order("created_at", { ascending: true })
+      .limit(DRAIN_BATCH_LIMIT);
+    if (pending.error) throw new Error(pending.error.message);
 
-  for (const row of pending.data ?? []) {
-    // Rows predating the scheduled_at column carry null; fall back to creation.
-    const dueAt = new Date(row.scheduled_at ?? row.created_at);
+    const dispatched: string[] = [];
+    const retried: string[] = [];
+    const cancelled: string[] = [];
+    let notYetDue = 0;
+    let heldForReview = 0;
 
-    if (dueAt.getTime() > now) {
-      notYetDue += 1;
-      continue;
-    }
+    // A row the notify worker is already sending is not the drain's to touch:
+    // both would deliver the same message to the same recipient.
+    const inFlight = await inFlightDispatchNotificationIds(
+      db,
+      (pending.data ?? []).map((row) => row.id),
+    );
+    let skippedInFlight = 0;
 
-    // Checked BEFORE the stale-cancel branch, deliberately. Age is a reason to
-    // stop trying; it is not a reason to conclude the message never arrived.
-    // Cancelling a possibly-delivered (or permanently blocked) row would file
-    // it as "we gave up" and discard the one fact that matters — that a human
-    // must act. Needs-review codes outrank staleness, so they are resolved first.
-    // `Object.hasOwn`, not a bare index: error_code arrives from provider JSON,
-    // so a code of "constructor" or "toString" would otherwise resolve to an
-    // inherited function, read as truthy, and park the row with a failure_reason
-    // that JSON.stringify silently drops.
-    const reviewReason =
-      row.state === "failed" && row.error_code && Object.hasOwn(NEEDS_REVIEW_CODES, row.error_code)
-        ? NEEDS_REVIEW_CODES[row.error_code]
-        : undefined;
-    if (reviewReason) {
-      const reviewResult = await supabaseAdmin
-        .from("notifications")
-        .update({
-          state: "needs_review",
-          failure_reason: reviewReason,
-        })
-        .eq("id", row.id)
-        .eq("state", row.state);
-      if (!reviewResult.error) heldForReview += 1;
-      continue;
-    }
-
-    if (dueAt < staleBefore) {
-      const cancelResult = await supabaseAdmin
-        .from("notifications")
-        .update({
-          state: "cancelled",
-          failure_reason: `Cancelled by notification-drain: more than ${STALE_AFTER_HOURS}h past due.`,
-        })
-        .eq("id", row.id)
-        .eq("state", row.state);
-      if (!cancelResult.error) cancelled.push(row.id);
-      continue;
-    }
-
-    if (row.state === "failed") {
-      if (row.channel === "both") {
-        heldForReview += 1;
+    for (const row of pending.data ?? []) {
+      if (inFlight.has(row.id)) {
+        skippedInFlight += 1;
         continue;
       }
-      if (row.retry_count >= MAX_RETRIES) {
-        // Exhaustion is itself the signal. Left as `failed`, the row is
-        // indistinguishable from one the next tick will retry — nine overdue
-        // reminders sat that way for a day on 2026-09-02 with "transiently
-        // (500)" as their reason and nothing telling an admin the gateway had
-        // lost its session. Conditional on the state read, like every other
-        // transition here.
-        const exhausted = await supabaseAdmin
+
+      const dueAt = new Date(row.scheduled_at ?? row.created_at);
+
+      if (dueAt.getTime() > now) {
+        notYetDue += 1;
+        continue;
+      }
+
+      const reviewReason =
+        row.state === "failed" &&
+        row.error_code &&
+        Object.hasOwn(NEEDS_REVIEW_CODES, row.error_code)
+          ? NEEDS_REVIEW_CODES[row.error_code]
+          : undefined;
+      if (reviewReason) {
+        const reviewResult = await db
           .from("notifications")
           .update({
             state: "needs_review",
-            failure_reason:
-              `Gave up after ${MAX_RETRIES} attempts. Last error: ${row.failure_reason ?? "unknown."} ` +
-              "Check the provider's status in Settings → Integrations, fix the cause, then re-queue if still needed.",
+            failure_reason: reviewReason,
           })
           .eq("id", row.id)
-          .eq("state", "failed");
-        if (!exhausted.error) heldForReview += 1;
+          .eq("state", row.state);
+        if (!reviewResult.error) heldForReview += 1;
         continue;
       }
-      const result = await dispatchNotificationRecord(row.id);
-      if (result.state === "sent") retried.push(row.id);
-      continue;
+
+      if (dueAt < staleBefore) {
+        const cancelResult = await db
+          .from("notifications")
+          .update({
+            state: "cancelled",
+            failure_reason: `Cancelled by notification-drain: more than ${STALE_AFTER_HOURS}h past due.`,
+          })
+          .eq("id", row.id)
+          .eq("state", row.state);
+        if (!cancelResult.error) cancelled.push(row.id);
+        continue;
+      }
+
+      if (row.state === "failed") {
+        if (row.channel === "both") {
+          heldForReview += 1;
+          continue;
+        }
+        if (row.retry_count >= MAX_RETRIES) {
+          const exhausted = await db
+            .from("notifications")
+            .update({
+              state: "needs_review",
+              failure_reason:
+                `Gave up after ${MAX_RETRIES} attempts. Last error: ${row.failure_reason ?? "unknown."} ` +
+                "Check the provider's status in Settings → Integrations, fix the cause, then re-queue if still needed.",
+            })
+            .eq("id", row.id)
+            .eq("state", "failed");
+          if (!exhausted.error) heldForReview += 1;
+          continue;
+        }
+        const claimed = await retryFailedNotificationRecord(
+          row.id,
+          row.retry_count,
+          resolvedCompanyId,
+        );
+        if (!claimed) {
+          // Another retry path (the report re-queue, a second drain run) holds
+          // this row now — dispatching it here as well would send it twice.
+          skippedInFlight += 1;
+          continue;
+        }
+        if (claimed.state === "sent") retried.push(row.id);
+        continue;
+      }
+
+      const result = await dispatchNotificationRecord(row.id, { companyId: resolvedCompanyId });
+      if (result.state === "sent") {
+        dispatched.push(row.id);
+      } else if (result.state === "queued") {
+        // GR-001: the dispatch claim rejected this run — the row came back
+        // still `queued` because another sender holds its lease and is
+        // sending it right now. Dispatching it here as well would deliver the
+        // same message to the same recipient twice.
+        skippedInFlight += 1;
+      }
     }
 
-    const result = await dispatchNotificationRecord(row.id);
-    if (result.state === "sent") dispatched.push(row.id);
-  }
+    await db.rpc("write_audit", {
+      p_action: "job.notification_drain",
+      p_entity_type: "notification",
+      p_entity_id: null,
+      p_before: null,
+      p_after: {
+        scanned: pending.data?.length ?? 0,
+        dispatched: dispatched.length,
+        retried: retried.length,
+        cancelled: cancelled.length,
+        not_yet_due: notYetDue,
+        held_for_review: heldForReview,
+        skipped_in_flight: skippedInFlight,
+      },
+      p_result: "success",
+      p_error_code: null,
+    });
 
-  await supabaseAdmin.rpc("write_audit", {
-    p_action: "job.notification_drain",
-    p_entity_type: "notification",
-    p_entity_id: null,
-    p_before: null,
-    p_after: {
-      scanned: pending.data?.length ?? 0,
-      dispatched: dispatched.length,
-      retried: retried.length,
-      cancelled: cancelled.length,
-      not_yet_due: notYetDue,
-      held_for_review: heldForReview,
-    },
-    p_result: "success",
-    p_error_code: null,
-  });
-
-  return {
-    count: dispatched.length + retried.length,
-    dispatched,
-    retried,
-    cancelled,
-    notYetDue,
-    heldForReview,
+    return {
+      count: dispatched.length + retried.length,
+      dispatched,
+      retried,
+      cancelled,
+      notYetDue,
+      heldForReview,
+      skippedInFlight,
+    };
   };
+
+  if (activeCompany?.id === resolvedCompanyId) {
+    return execute();
+  }
+  return runWithRequestCompany(
+    {
+      id: resolvedCompanyId,
+      slug: activeCompany?.slug ?? "",
+      status: "active",
+      host: activeCompany?.host ?? "",
+    },
+    execute,
+  );
 }

@@ -6,6 +6,29 @@ import { invoices } from "./en/invoices";
 import { notificationChannel } from "./en/notificationChannel";
 import { landingSettings } from "./en/landingSettings";
 import { audit } from "./en/audit";
+import { jobs } from "./en/jobs";
+import { publicPages } from "./en/publicPages";
+import { passwordReset } from "./en/passwordReset";
+import { modules } from "./en/modules";
+import { platform } from "./en/platform";
+import { platformCompanies } from "./en/platformCompanies";
+import { platformCompaniesUi } from "./en/platformCompaniesUi";
+import { subscriptions } from "./en/subscriptions";
+import { platformBilling } from "./en/platformBilling";
+import { gatewaySettingsUi } from "./en/gatewaySettingsUi";
+import { suspended } from "./en/suspended";
+import { limits } from "./en/limits";
+import { gatewayLaunch } from "./en/gatewayLaunch";
+import { limitsUi } from "./en/limitsUi";
+import { platformOverview } from "./en/platformOverview";
+import { platformOverviewUsage } from "./en/platformOverviewUsage";
+import { importLimits } from "./en/importLimits";
+import { platformDomains } from "./en/platformDomains";
+import { emailSender } from "./en/emailSender";
+import { whatsappSettings } from "./en/whatsappSettings";
+import { supportSession } from "./en/supportSession";
+import { marketing } from "./en/marketing";
+import { deferred } from "./en/deferred";
 
 /**
  * كتالوج الترجمة الإنجليزية — يجب أن يطابق مفاتيح `ar.ts` حرفياً.
@@ -26,4 +49,27 @@ export const en: Record<string, string> = {
   ...notificationChannel,
   ...landingSettings,
   ...audit,
+  ...jobs,
+  ...publicPages,
+  ...passwordReset,
+  ...modules,
+  ...platform,
+  ...platformCompanies,
+  ...platformCompaniesUi,
+  ...subscriptions,
+  ...platformBilling,
+  ...gatewaySettingsUi,
+  ...suspended,
+  ...limits,
+  ...gatewayLaunch,
+  ...limitsUi,
+  ...platformOverview,
+  ...platformOverviewUsage,
+  ...importLimits,
+  ...platformDomains,
+  ...emailSender,
+  ...whatsappSettings,
+  ...supportSession,
+  ...marketing,
+  ...deferred,
 };

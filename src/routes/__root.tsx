@@ -13,6 +13,7 @@ import { I18nProvider } from "../i18n/provider";
 import { getPublicSupabaseConfig } from "../fns/publicRuntimeConfig";
 import type { PublicSupabaseConfig } from "../fns/publicRuntimeConfig";
 import { getPublicBranding } from "../fns/publicBranding";
+import { NotFoundPage } from "./not-found";
 import type { ReactNode } from "react";
 import { useEffect, useMemo } from "react";
 import appCss from "../styles.css?url";
@@ -27,30 +28,6 @@ function supabaseConfigScript(config: PublicSupabaseConfig): string {
   // <-escape so env values can never break out of the inline <script>.
   const serialized = JSON.stringify(config).replace(/</g, "\\u003c");
   return `window.__SUPABASE_CONFIG=${serialized};`;
-}
-
-function NotFoundComponent() {
-  return (
-    <main
-      id="main-content"
-      className="flex min-h-screen items-center justify-center bg-background px-4"
-    >
-      <div className="max-w-md text-center">
-        <h1 className="text-7xl font-bold text-foreground">404</h1>
-        <h2 className="mt-4 text-xl font-semibold text-foreground">
-          الصفحة غير موجودة / Page not found
-        </h2>
-        <div className="mt-6">
-          <a
-            href="/"
-            className="inline-flex items-center justify-center rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-          >
-            الرئيسية / Home
-          </a>
-        </div>
-      </div>
-    </main>
-  );
 }
 
 /**
@@ -130,28 +107,20 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       // viewport-fit=cover lets standalone (installed) mode draw under the
       // notch; sticky headers pad with env(safe-area-inset-*) to compensate.
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
-      { name: "theme-color", content: "#0e0d0b" },
+      { name: "theme-color", content: "#0b2523" },
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
-      { name: "apple-mobile-web-app-title", content: "Danat" },
-      { title: "Danat Future (Danat-future) — Real Estate & Property Management Platform" },
+      { name: "apple-mobile-web-app-title", content: "IJARY" },
+      { title: "IJARY — Estate Rental Management Platform" },
       {
         name: "description",
         content:
           "منصة متكاملة لإدارة العقارات، العقود، الفواتير، والتحصيل. Integrated real-estate operations platform for property, lease, invoicing, and collections.",
       },
-      { name: "author", content: "Danat Al Mustaqbal Real Estate" },
-      // Meta Business domain verification. A public claim token, not a secret,
-      // which is why it lives in source. It sits in the shared head config so
-      // it is served on the site root — the URL Meta actually fetches.
-      {
-        name: "facebook-domain-verification",
-        content: "up2j0uygy7kwwnr5xhusrvk4qwslyv",
-      },
       {
         property: "og:title",
-        content: "دانة المستقبل العقارية | Danat Al Mustaqbal Real Estate",
+        content: "إيجاري | IJARY — Estate Rental Management Platform",
       },
       {
         property: "og:description",
@@ -160,21 +129,11 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:title", content: "دانة المستقبل العقارية | Danat Al Mustaqbal Real Estate" },
+      { name: "twitter:title", content: "إيجاري | IJARY — Estate Rental Management Platform" },
       {
         name: "twitter:description",
         content:
           "منصة متكاملة لإدارة العقارات، العقود، الفواتير، والتحصيل. Integrated real-estate operations platform for property, lease, invoicing, and collections.",
-      },
-      {
-        property: "og:image",
-        content:
-          "https://storage.googleapis.com/gpt-engineer-file-uploads/gE8nBnZ3uthTT4sDKwDyIDiigom2/social-images/social-1784153377096-From_Klickpin.com-_988680924538704344-pin-id-988680924538704344-story-1.webp",
-      },
-      {
-        name: "twitter:image",
-        content:
-          "https://storage.googleapis.com/gpt-engineer-file-uploads/gE8nBnZ3uthTT4sDKwDyIDiigom2/social-images/social-1784153377096-From_Klickpin.com-_988680924538704344-pin-id-988680924538704344-story-1.webp",
       },
     ],
     links: [
@@ -193,13 +152,13 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       },
       {
         rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&family=Tajawal:wght@400;500;700&display=swap",
       },
     ],
   }),
   shellComponent: RootShell,
   component: RootComponent,
-  notFoundComponent: NotFoundComponent,
+  notFoundComponent: NotFoundPage,
   errorComponent: ErrorComponent,
 });
 

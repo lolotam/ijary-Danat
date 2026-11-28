@@ -26,23 +26,32 @@ vi.mock("@tanstack/react-start", () => {
 
 const from = vi.fn();
 
-vi.mock("@/integrations/supabase/client.server", () => ({
-  supabaseAdmin: {
+const TEST_COMPANY = {
+  id: "00000000-0000-4000-8000-000000000001",
+  slug: "danat",
+  status: "active" as const,
+  host: "danat.localhost",
+};
+
+vi.mock("@/company/requestCompany.server", () => ({
+  getRequestCompany: () => TEST_COMPANY,
+  requireRequestCompany: () => TEST_COMPANY,
+  runWithRequestCompany: async (_company: unknown, fn: () => unknown) => fn(),
+}));
+
+vi.mock("@/company/companyClient.server", () => ({
+  companyClient: () => ({
     from: (...args: unknown[]) => from(...args),
-  },
+  }),
 }));
 
 vi.mock("@/lib/emailTemplates", () => ({
   portalInvoicesUrl: () => "https://danat-future.com/portal/invoices",
 }));
 
-const {
-  collectPlaceholders,
-  findMissingPlaceholders,
-  resolveVariablesSchema,
-  buildFinalMessage,
-  catalogueKeysFor,
-} = await import("./resolveTemplateVariables");
+const { resolveVariablesSchema, catalogueKeysFor } = await import("./resolveTemplateVariables");
+const { collectPlaceholders, findMissingPlaceholders, buildFinalMessage } =
+  await import("./resolveTemplateVariables.server");
 
 describe("collectPlaceholders", () => {
   it("collects every distinct placeholder", () => {

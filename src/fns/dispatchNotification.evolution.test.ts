@@ -6,14 +6,17 @@ vi.mock("@tanstack/react-start", async () =>
   (await import("./dispatchNotification.testkit")).tanstackStartModule(),
 );
 vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: vi.fn() }));
-vi.mock("@/integrations/supabase/client.server", async () =>
-  (await import("./dispatchNotification.testkit")).supabaseAdminModule(),
+vi.mock("@/company/requestCompany.server", async () =>
+  (await import("./dispatchNotification.testkit")).requestCompanyModule(),
+);
+vi.mock("@/company/companyClient.server", async () =>
+  (await import("./dispatchNotification.testkit")).companyClientModule(),
 );
 vi.mock("@/fns/evolutionSessionWatch", () => ({
   reportSendSessionDisconnected: () => reportSendSessionDisconnected(),
 }));
 
-import { dispatchNotificationRecord } from "./dispatchNotification";
+import { dispatchNotificationRecord } from "./dispatchNotification.server";
 import {
   CLOUD,
   db,
@@ -24,20 +27,8 @@ import {
   requestedUrls,
   resetDispatchFixtures,
   restoreDispatchFixtures,
+  TEST_COMPANY,
 } from "./dispatchNotification.testkit";
-import { resetEvolutionPacing } from "@/lib/providers/evolution";
-
-/** Runs a dispatch with fake timers so the anti-ban pacing costs no wall time. */
-async function paced<T>(work: () => Promise<T>): Promise<T> {
-  vi.useFakeTimers();
-  try {
-    const promise = work();
-    await vi.advanceTimersByTimeAsync(10_000);
-    return await promise;
-  } finally {
-    vi.useRealTimers();
-  }
-}
 
 function evolutionOk(id: string) {
   return new Response(JSON.stringify({ key: { id } }), { status: 201 });
@@ -47,7 +38,6 @@ function evolutionOk(id: string) {
 describe("dispatchNotificationRecord through Evolution", () => {
   beforeEach(() => {
     resetDispatchFixtures();
-    resetEvolutionPacing();
     reportSendSessionDisconnected.mockClear();
     db.notification = notification({ channel: "whatsapp", subject: null });
     db.providers = [EVOLUTION];
@@ -88,7 +78,7 @@ describe("dispatchNotificationRecord through Evolution", () => {
       .mockResolvedValueOnce(evolutionOk("evo-t"))
       .mockResolvedValueOnce(evolutionOk("evo-m"));
 
-    const result = await paced(() => dispatchNotificationRecord("n-1"));
+    const result = await dispatchNotificationRecord("n-1");
 
     expect(requestedUrls()).toEqual([
       "http://evolution:8080/message/sendText/danat",
@@ -118,9 +108,9 @@ describe("dispatchNotificationRecord through Evolution", () => {
       .mockResolvedValueOnce(evolutionOk("evo-t"))
       .mockResolvedValueOnce(evolutionOk("evo-m"));
 
-    await paced(() => dispatchNotificationRecord("n-1"));
+    await dispatchNotificationRecord("n-1");
 
-    expect(db.uploads).toEqual(["chat/96550123456/evo-m/INV-1.pdf"]);
+    expect(db.uploads).toEqual([`companies/${TEST_COMPANY.id}/chat/96550123456/evo-m/INV-1.pdf`]);
   });
 
   it("fails the WhatsApp leg with a reason when the body is empty", async () => {
@@ -149,7 +139,7 @@ describe("dispatchNotificationRecord through Evolution", () => {
     // The webhook recorded `close` when WhatsApp unlinked the device. Sending
     // anyway just burns a retry on a gateway that answers 500 — the row must
     // land on the needs_review code that tells an admin to re-scan.
-    db.connection = { instance_name: "danat", last_connection_state: "close" };
+    db.connection = { ...db.connection, status: "disconnected" } as Record<string, unknown>;
     vi.mocked(globalThis.fetch).mockResolvedValue(
       new Response(JSON.stringify({ instance: { state: "close" } }), { status: 200 }),
     );
@@ -166,7 +156,7 @@ describe("dispatchNotificationRecord through Evolution", () => {
   it("heals a stale closed record when the live probe says open, and sends", async () => {
     // A webhook that never arrived (Evolution restarted, app was deploying)
     // must not silence every WhatsApp until someone opens the settings page.
-    db.connection = { instance_name: "danat", last_connection_state: "close" };
+    db.connection = { ...db.connection, status: "disconnected" } as Record<string, unknown>;
     vi.mocked(globalThis.fetch)
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ instance: { state: "open" } }), { status: 200 }),
@@ -180,7 +170,7 @@ describe("dispatchNotificationRecord through Evolution", () => {
       "http://evolution:8080/message/sendText/danat",
     ]);
     expect(result.state).toBe("sent");
-    expect(db.connectionUpdates).toEqual([{ last_connection_state: "open" }]);
+    expect(db.connectionUpdates).toEqual([expect.objectContaining({ status: "connected" })]);
   });
 
   it("is preferred over the other WhatsApp providers if somehow co-enabled", async () => {

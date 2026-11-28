@@ -65,6 +65,8 @@ Expected, all passing:
 
 Pass condition for SC-001: 100% of these pass. No second company is created in any shared environment before that.
 
+> **SC-001 verification (2026-11-26, branch `001-multi-company-saas`)**: PASS, re-run after the T052f–T052m fixes — `bash scripts/test-db.sh --fresh` applied all 299 migrations with zero errors; `bun run test:sql` passed 110/110 files (874/874 tests, including the isolation/RLS files, the review-fix guards in `platformGuards.sqltest.ts`, and the anon storage listing check in `storagePaths.sqltest.ts`); `bun run test` passed 442/442 files (4033 passed, 6 skipped, including `noOldestCompany.structure.test.ts`); `bun run typecheck` passed with 0 errors; `eslint` against `eslint.platform-allowlist.js` (`src/platform/**`, `src/company/hostCompany.server.ts`, `src/worker/relay.ts`, `src/worker/scheduler.ts`) passed with 0 `client.server` violations and 0 lint errors across `src/` and `server/`.
+
 ## Phase 1b — Background worker
 
 **Start the pieces**
@@ -112,6 +114,8 @@ Expected: a payment that commits has exactly one `payment.succeeded` job; a paym
 10. Suspend `acme`. Expected within 1 minute: staff and renters see the suspended page (SC-008). Reactivate; expected: access returns, data intact.
 11. Confirm each of steps 2, 7, 8, 9 and 10 has an entry in the platform audit log with no secret values (SC-015).
 
+> **Phase 2 local check (2026-11-28, branch `001-multi-company-saas`, local stack only)**: steps 7 to 11 PASS (SC-007, SC-008, SC-009, SC-010, SC-015). Step 7 first failed: the switched-off section left navigation and its route, but its data requests still answered. Fixed by `db/migrations/339_module_gate_policies.sql` and `db/migrations/340_module_gate_core_sections.sql`, then re-run. This is not the staging run of T202.
+
 ## Phase 3 — Payment gateways
 
 Run once per gateway, in the gateway's sandbox.
@@ -146,6 +150,8 @@ Pass condition for SC-011: an admin unfamiliar with the screen completes steps 1
 5. End the session, or wait 60 minutes. Expected: the next request is refused.
 6. Open the overview with `acme` healthy and `beta` having a dropped WhatsApp connection and a failed job. Expected: totals shown; `beta` flagged with both items.
 
+> **Phase 5 local check (2026-11-28, branch `001-multi-company-saas`, local stack only)**: steps 1 to 6 PASS. Step 2 first failed: the support link showed "no token" because the page's effect ran twice and the second run found the fragment already cleared; fixed in `src/routes/support-session.tsx`. Step 3 first failed: the change reached the company's audit log only; fixed by `db/migrations/341_support_session_platform_audit.sql`. Step 4 refused both with `SUPPORT_SESSION_FORBIDDEN`; no screen or server function returns a gateway secret. Step 5 was checked by ending the session: the next read returned no rows, the next write was refused with `COMPANY_REQUIRED`, and the browser returned to sign-in. The 60-minute expiry was not waited out; the code allowed 15 minutes until T206 restored 60. This is not the staging run of T202.
+
 ## Last phase — Custom domain and landing pages
 
 1. Attach a test domain to `acme`. Expected after the ownership check: `acme` opens on it with a valid certificate; `acme.ijary.app` still works.
@@ -154,3 +160,5 @@ Pass condition for SC-011: an admin unfamiliar with the screen completes steps 1
 ## Danat safety check (SC-016)
 
 Before any deployment step, confirm the target is the IJARY stack on the Contabo server and not Danat's. No command in this feature runs against `ssh-danatfuture-mcp` or the `danatfuture-*` containers.
+
+> **SC-016 check (T203, 2026-11-27, branch `001-multi-company-saas`)**: PASS so far. Every line this branch adds outside `specs/` and `CLAUDE.md` (`git diff $(git merge-base main 001-multi-company-saas) 001-multi-company-saas`) contains no `danatfuture` or `ssh-danatfuture` reference. The only references in the repository are the legacy Danat runbooks and handovers under `docs/` and the Danat row in `README.md`, all written before this feature and untouched by it. The deploy files this branch adds or changes (`Dockerfile` worker stage, `deploy/ijary/*`) target the IJARY stack only. No migration, script or deployment from this feature has been run against Danat's server or database. Nothing has been deployed yet, so this check runs again before the first staging deployment (T202).

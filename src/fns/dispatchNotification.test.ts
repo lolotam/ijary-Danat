@@ -4,14 +4,17 @@ vi.mock("@tanstack/react-start", async () =>
   (await import("./dispatchNotification.testkit")).tanstackStartModule(),
 );
 vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: vi.fn() }));
-vi.mock("@/integrations/supabase/client.server", async () =>
-  (await import("./dispatchNotification.testkit")).supabaseAdminModule(),
+vi.mock("@/company/requestCompany.server", async () =>
+  (await import("./dispatchNotification.testkit")).requestCompanyModule(),
+);
+vi.mock("@/company/companyClient.server", async () =>
+  (await import("./dispatchNotification.testkit")).companyClientModule(),
 );
 
 import { stubHungFetch } from "@/lib/providers/hungProvider.fixture";
 import { DELIVERY_INDETERMINATE } from "@/lib/providers/types";
 
-import { dispatchNotificationRecord } from "./dispatchNotification";
+import { dispatchNotificationRecord } from "./dispatchNotification.server";
 import {
   CLOUD,
   db,

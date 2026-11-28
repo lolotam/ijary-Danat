@@ -142,6 +142,9 @@ export const admin: Record<string, string> = {
   "electricity.charges.generateConfirm":
     "Draft charges will be generated for the selected period and existing charges will be skipped. Continue?",
   "electricity.charges.generated": "Charges generated",
+  "electricity.charges.generateQueued": "Charge generation is queued.",
+  "electricity.charges.generateAlreadyRunning":
+    "Charge generation for this period is already running — it will not run twice.",
   "electricity.charges.export": "Export CSV",
   "electricity.charges.statusConfirmTitle": "Confirm charge status change",
   "electricity.charges.statusConfirm": "The charge status will change to",
@@ -358,6 +361,7 @@ export const admin: Record<string, string> = {
   "notifications.cancel": "Cancel notification",
   "notifications.cancelConfirm": "Cancel this notification?",
   "notifications.sent": "The message was processed.",
+  "notifications.companyInfoQueued": "The company information was queued and will be sent shortly.",
   "notifications.manualHelp":
     "Manual messages are allowed, but WhatsApp requires enabled reminders and an approved template.",
   "notifications.freeText": "Free text",
@@ -399,8 +403,6 @@ export const admin: Record<string, string> = {
     "This preview uses the first matching tenant — it is not what all recipients will see.",
   "notifications.previewLocaleUnavailable":
     "No active template in this language — this preview cannot be sent.",
-  "notifications.bulkCapacityWarning":
-    "Warning: {count} recipients exceed drain capacity ({capacity} within {hours} hours). Rows still queued after that window are cancelled, not sent.",
   "admin.whatsappBanner.disconnected":
     "The WhatsApp session is disconnected — messages are not sent until the QR code is rescanned.",
   "admin.whatsappBanner.neverPaired": "The WhatsApp provider is enabled but no number is linked.",
@@ -408,5 +410,31 @@ export const admin: Record<string, string> = {
   "admin.whatsappBanner.reconnect": "Reconnect",
   "admin.whatsappBanner.viewParked": "View held messages",
   "admin.whatsappBanner.askAdmin": "Ask an administrator to reconnect it.",
+  // ── Notices (background work) ─────────────────────────────────────────────
+  // A notice title: `notices.<job kind>.<level>` — the same levels as `user_notices.level`.
+  "notices.title": "Background-work notices",
+  "notices.empty": "No notices",
+  "notices.badge": "Unread notices",
+  "notices.level.success": "Done",
+  "notices.level.error": "Failed",
+
+  // The counts line under a notice title: what the bulk job created, skipped and failed.
+  "notices.counts.created": "Created",
+  "notices.counts.skipped": "Skipped",
+  "notices.counts.failed": "Failed",
+  "notices.notification.bulk.success": "Bulk notifications sent",
+  "notices.notification.bulk.error": "Bulk notifications could not be sent",
+  "notices.report.export.success": "Report exported",
+  "notices.report.export.error": "Report could not be exported",
+  "notices.invoices.generate.success": "The year's invoices were generated",
+  "notices.invoices.generate.error": "The year's invoices could not be generated",
+  "notices.invoices.regenerate.success": "The contract's invoices were regenerated",
+  "notices.invoices.regenerate.error": "The contract's invoices could not be regenerated",
+  "notices.import.run.success": "The file was imported",
+  "notices.import.run.error": "The file could not be imported",
+  "notices.electricity.generate.success": "The electricity charges were issued",
+  "notices.electricity.generate.error": "The electricity charges could not be issued",
+  "notices.company.export.success": "The company backup was exported",
+  "notices.company.export.error": "The company backup could not be exported",
   // ── Backup & Restore ─────────────────────────────────────────────────────
 };

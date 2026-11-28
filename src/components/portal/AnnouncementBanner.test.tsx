@@ -28,6 +28,8 @@ function company(overrides: Partial<Company> = {}): Company {
     announcement_ar: null,
     announcement_en: null,
     announcement_enabled: false,
+    archived_at: null,
+    archived_by: null,
     audit_log_retention_days: null,
     notification_log_retention_days: null,
     bank_logo_url: null,

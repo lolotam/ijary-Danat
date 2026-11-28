@@ -1724,6 +1724,9 @@ export interface Database {
           announcement_ar: string | null;
           announcement_en: string | null;
           announcement_enabled: boolean;
+          /** Migration 346 — set only together with status `suspended`. */
+          archived_at: string | null;
+          archived_by: string | null;
           backup_daily_enabled: boolean;
           backup_weekly_enabled: boolean;
           /** Migration 242 — null keeps everything; change via `set_log_retention`. */
@@ -1770,6 +1773,9 @@ export interface Database {
           announcement_ar?: string | null;
           announcement_en?: string | null;
           announcement_enabled?: boolean;
+          /** Migration 346 — set only together with status `suspended`. */
+          archived_at?: string | null;
+          archived_by?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -1815,6 +1821,9 @@ export interface Database {
           announcement_ar?: string | null;
           announcement_en?: string | null;
           announcement_enabled?: boolean;
+          /** Migration 346 — set only together with status `suspended`. */
+          archived_at?: string | null;
+          archived_by?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -2588,6 +2597,21 @@ export interface Database {
         Returns: number;
       };
       /** Migration 325 — إجماليات لوحة المنصة؛ لمشرف المنصة فقط. */
+      /** Migration 346 — جداول الحذف لكل شركة، يقرؤها اختبار البنية فقط. */
+      company_purge_tables: {
+        Args: Record<PropertyKey, never>;
+        Returns: string[];
+      };
+      /** Migration 346 — عدد العقود والفواتير والمدفوعات التي تمنع حذف الشركة نهائياً. */
+      company_delete_blockers: {
+        Args: { p_company_id: string };
+        Returns: { contracts: number; invoices: number; payments: number };
+      };
+      /** Migration 346 — يحذف شركة موقوفة فارغة بعد تأكيد اسمها؛ لـ service_role فقط. */
+      platform_delete_empty_company: {
+        Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string | null };
+        Returns: undefined;
+      };
       platform_overview_totals: {
         Args: Record<PropertyKey, never>;
         Returns: {

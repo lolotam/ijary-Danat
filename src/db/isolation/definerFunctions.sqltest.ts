@@ -38,6 +38,9 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // event for the company of the row they changed, and they own the row's
   // company — so the function names it instead of reading it from the session.
   "enqueue_job_for_company",
+  // The single deletion path for an empty suspended company: it names the
+  // company it deletes and is executable by service_role only (migration 346).
+  "platform_delete_empty_company",
 ]);
 
 interface DefinerRow {

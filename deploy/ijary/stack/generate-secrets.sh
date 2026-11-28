@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Writes the IJARY stack's secrets to /etc/ijary/*.env on the server, once.
+# Writes the IJARY stack's secrets to /etc/dokploy/ijary-env/*.env on the server, once.
 #
 # Run it as root on the host that runs deploy/ijary/stack.compose.yml, before
 # the first deploy. It generates every secret on the server and prints none of
 # them: only the names of the files it wrote. It refuses to run when
-# /etc/ijary/ already holds env files, because regenerating the JWT secret or
+# /etc/dokploy/ijary-env/ already holds env files, because regenerating the JWT secret or
 # the master key would lock out every session and every encrypted
 # company_secrets row. To rotate one value, edit its file by hand.
 #
@@ -19,7 +19,7 @@
 set -euo pipefail
 umask 077
 
-OUT_DIR="${IJARY_ENV_DIR:-/etc/ijary}"
+OUT_DIR="${IJARY_ENV_DIR:-/etc/dokploy/ijary-env}"
 DB_HOST="ijary-db"
 
 # يولّد سلسلة عشوائية آمنة للاستخدام في كلمات المرور (حروف وأرقام فقط).

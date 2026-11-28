@@ -15,12 +15,12 @@ Only `ijary-web` and `ijary-kong` join Traefik's `dokploy-network`. No service p
 
 ## Server setup (stack.compose.yml)
 
-1. On the server, as root, run [`stack/generate-secrets.sh`](stack/generate-secrets.sh) once. It writes `/etc/ijary/{db,auth,rest,storage,kong,redis,app}.env` (mode 600), prints only the file names, and refuses to run again over existing files. Optional integration names from the tables below go into `/etc/ijary/app.env` by hand.
+1. On the server, as root, run [`stack/generate-secrets.sh`](stack/generate-secrets.sh) once. It writes `/etc/dokploy/ijary-env/{db,auth,rest,storage,kong,redis,app}.env` (mode 600), prints only the file names, and refuses to run again over existing files. Optional integration names from the tables below go into `/etc/dokploy/ijary-env/app.env` by hand.
 2. In Dokploy, create a compose service from this repository, branch `main`, compose path `./deploy/ijary/stack.compose.yml`, with auto-deploy on. Add the domains `ijary.app` and `admin.ijary.app` on `ijary-web` port 3000, and `api.ijary.app` on `ijary-kong` port 8000, all with Let's Encrypt. Company hosts `<slug>.ijary.app` are matched by the `ijary-companies` regexp router declared in the compose labels.
 3. Deploy once so GoTrue and Storage create the `auth` and `storage` schemas, then build the database with `bash deploy/ijary/stack/apply-migrations.sh --fresh` from the Dokploy checkout of the repository.
 4. Create the first super admin with `scripts/create-platform-admin.ts`, then check the hosts as described under "Kong" below.
 
-Kong reads [`stack/kong.yml.template`](stack/kong.yml.template); its entrypoint fills the two API keys from `/etc/ijary/kong.env` at start.
+Kong reads [`stack/kong.yml.template`](stack/kong.yml.template); its entrypoint fills the two API keys from `/etc/dokploy/ijary-env/kong.env` at start.
 
 ## Environment
 

@@ -7,9 +7,11 @@
 # running untouched.
 #
 # No value in this file is a secret. Every service reads its secrets from a
-# host file under /etc/ijary/, written once on the server by
+# host file under /etc/dokploy/ijary-env/, written once on the server by
 # `deploy/ijary/stack/generate-secrets.sh`. Those files never enter git or the
-# Dokploy database.
+# Dokploy database. They sit under /etc/dokploy because Dokploy runs
+# `docker compose` inside its own container, which sees only that host
+# directory; an env file anywhere else is "not found" at deploy time.
 #
 # Service names carry the `ijary-` prefix because the web app and Kong also
 # join `dokploy-network`, which is shared with other projects on the host: a
@@ -24,7 +26,7 @@ services:
     image: supabase/postgres:17.6.1.158
     restart: unless-stopped
     env_file:
-      - /etc/ijary/db.env
+      - /etc/dokploy/ijary-env/db.env
     environment:
       POSTGRES_HOST: /var/run/postgresql
       PGPORT: "5432"
@@ -50,7 +52,7 @@ services:
       ijary-db:
         condition: service_healthy
     env_file:
-      - /etc/ijary/auth.env
+      - /etc/dokploy/ijary-env/auth.env
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: "9999"
@@ -76,7 +78,7 @@ services:
       ijary-db:
         condition: service_healthy
     env_file:
-      - /etc/ijary/rest.env
+      - /etc/dokploy/ijary-env/rest.env
     environment:
       PGRST_DB_SCHEMAS: public,storage,graphql_public
       PGRST_DB_ANON_ROLE: anon
@@ -92,7 +94,7 @@ services:
       ijary-rest:
         condition: service_started
     env_file:
-      - /etc/ijary/storage.env
+      - /etc/dokploy/ijary-env/storage.env
     environment:
       POSTGREST_URL: http://ijary-rest:3000
       FILE_SIZE_LIMIT: "52428800"
@@ -116,7 +118,7 @@ services:
       - ijary-rest
       - ijary-storage
     env_file:
-      - /etc/ijary/kong.env
+      - /etc/dokploy/ijary-env/kong.env
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
@@ -142,7 +144,7 @@ services:
     image: redis:7.4-alpine
     restart: unless-stopped
     env_file:
-      - /etc/ijary/redis.env
+      - /etc/dokploy/ijary-env/redis.env
     command:
       - sh
       - -c
@@ -162,7 +164,7 @@ services:
     depends_on:
       - ijary-kong
     env_file:
-      - /etc/ijary/app.env
+      - /etc/dokploy/ijary-env/app.env
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -198,7 +200,7 @@ services:
       ijary-redis:
         condition: service_healthy
     env_file:
-      - /etc/ijary/app.env
+      - /etc/dokploy/ijary-env/app.env
     environment:
       NODE_ENV: production
       SUPABASE_URL: https://api.ijary.app

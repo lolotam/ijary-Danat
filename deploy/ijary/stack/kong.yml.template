@@ -2,7 +2,7 @@ _format_version: '2.1'
 _transform: true
 
 # The two keys are placeholders. The ijary-kong entrypoint in
-# deploy/ijary/stack.compose.yml replaces them from /etc/ijary/kong.env when
+# deploy/ijary/stack.compose.yml replaces them from /etc/dokploy/ijary-env/kong.env when
 # the container starts; the real keys are never written to git.
 consumers:
   - username: anon

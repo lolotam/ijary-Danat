@@ -8,6 +8,7 @@ import {
   companyDeletionSchema,
   deleteEmptyCompanySchema,
   platformArchiveCompany,
+  platformCancelCompanyDeletion,
   platformDeleteEmptyCompany,
   platformGetCompanyDeletion,
   platformRestoreCompany,
@@ -64,6 +65,11 @@ const deleteCompanyFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseServerInput(deleteEmptyCompanySchema, data))
   .handler(async ({ data }) => platformDeleteEmptyCompany(data));
 
+/** يلغي حذف شركة بدأ ولم يكتمل، على الخادم. */
+const cancelDeletionFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseServerInput(companyDeletionSchema, data))
+  .handler(async ({ data }) => platformCancelCompanyDeletion(data));
+
 /** يقرأ ما يمنع حذف شركة على الخادم. */
 const fetchDeletionFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseServerInput(companyDeletionSchema, data))
@@ -86,6 +92,13 @@ export function deletePlatformCompany(
   input: DeletePlatformCompanyInput,
 ): Promise<{ companyId: string }> {
   return callPlatformOperation(deleteCompanyFn, input);
+}
+
+/** يلغي حذف شركة بدأ ولم يكتمل من المتصفح، مع رمز الجلسة. */
+export function cancelPlatformCompanyDeletion(input: {
+  companyId: string;
+}): Promise<{ companyId: string }> {
+  return callPlatformOperation(cancelDeletionFn, input);
 }
 
 /** يقرأ ما يمنع حذف شركة من المتصفح، مع رمز الجلسة. */

@@ -39,8 +39,13 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // company — so the function names it instead of reading it from the session.
   "enqueue_job_for_company",
   // The single deletion path for an empty suspended company: it names the
-  // company it deletes and is executable by service_role only (migration 346).
+  // company it deletes and is executable by service_role only (migrations 346, 347).
   "platform_delete_empty_company",
+  // The two halves around it: mark a company as being deleted (after the
+  // same checks the delete runs) and clear that mark, each audited in the
+  // same transaction; executable by service_role only (migration 347).
+  "platform_begin_company_deletion",
+  "platform_cancel_company_deletion",
   // Archive and restore of one named company, each with its audit row in the
   // same transaction; executable by service_role only (migration 346).
   "platform_archive_company",

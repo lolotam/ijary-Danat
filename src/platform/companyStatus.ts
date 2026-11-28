@@ -17,7 +17,7 @@ import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
  * Suspension, not deletion, is how a company with records is taken out of
  * reach (migration 254). No role holds a delete grant on the table; an empty
  * suspended company can only be removed through the audited
- * `platform_delete_empty_company` function (migration 346).
+ * `platform_delete_empty_company` function (migration 347).
  */
 
 /** أقل طول مقبول لسبب الإيقاف أو التفعيل. */
@@ -112,8 +112,15 @@ async function readCompanyStatusRow(companyId: string): Promise<CompanyStatusRow
   return data;
 }
 
+/** قيد قاعدة البيانات الذي يُبقي شركة بدأ حذفها موقوفة (migration 346). */
+const DELETION_REQUIRES_SUSPENDED = "companies_deletion_requires_suspended";
+
 /**
  * يكتب الحالة الجديدة على صف الشركة، ويعيد ما استقر عليه.
+ *
+ * Activating a company whose deletion has started is refused by a check
+ * constraint, not by a read here, so a deletion begun between the read and
+ * the write is refused too; the refusal becomes `COMPANY_DELETION_IN_PROGRESS`.
  */
 async function writeCompanyStatus(
   companyId: string,
@@ -126,6 +133,9 @@ async function writeCompanyStatus(
     .select(STATUS_COLUMNS)
     .single();
 
+  if (error?.message.includes(DELETION_REQUIRES_SUSPENDED)) {
+    throw new Error("COMPANY_DELETION_IN_PROGRESS");
+  }
   if (error || !data) {
     throw new Error(
       `company status update failed: ${error?.message ?? "the update returned no row"}`,

@@ -32,6 +32,65 @@ async function companyNames(
 }
 
 /**
+ * يستدعي دالة بدء الحذف بدور `service_role` كما يفعل خادم المنصة، ويعيد ردّها.
+ *
+ * As with `deleteAsPlatform`, the caller restores the identity.
+ */
+async function beginAsPlatform(
+  client: PoolClient,
+  companyId: string,
+  confirmName: string,
+  actorId: string | null,
+): Promise<{ company_id: string; deletion_started_at: string | null }> {
+  await actAs(client, "service_role");
+  const { rows } = await client.query<{
+    begun: { company_id: string; deletion_started_at: string | null };
+  }>(`select public.platform_begin_company_deletion($1, $2, $3) as begun`, [
+    companyId,
+    confirmName,
+    actorId,
+  ]);
+  return rows[0].begun;
+}
+
+/**
+ * يستدعي دالة إلغاء الحذف بدور `service_role` كما يفعل خادم المنصة.
+ */
+async function cancelAsPlatform(
+  client: PoolClient,
+  companyId: string,
+  actorId: string | null,
+): Promise<void> {
+  await actAs(client, "service_role");
+  await client.query(`select public.platform_cancel_company_deletion($1, $2)`, [
+    companyId,
+    actorId,
+  ]);
+}
+
+/**
+ * يقرأ علامة بدء الحذف وأفعال التدقيق الخاصة بالحذف لشركة واحدة.
+ */
+async function deletionTrail(
+  client: PoolClient,
+  companyId: string,
+): Promise<{ startedAt: string | null; actions: string[] }> {
+  const { rows } = await client.query<{ deletion_started_at: string | null }>(
+    `select deletion_started_at from public.companies where id = $1`,
+    [companyId],
+  );
+  const { rows: audit } = await client.query<{ action: string }>(
+    `select action from public.platform_audit_log
+      where company_id = $1 and action like 'company.delete%' order by created_at, action desc`,
+    [companyId],
+  );
+  return {
+    startedAt: rows[0]?.deletion_started_at ?? null,
+    actions: audit.map((row) => row.action),
+  };
+}
+
+/**
  * يستدعي دالة الحذف بدور `service_role` كما يفعل خادم المنصة.
  *
  * The caller restores the identity with `actAsSuperuser`: after a raise the
@@ -70,7 +129,7 @@ async function tablesStillHolding(client: PoolClient, companyId: string): Promis
   return holding;
 }
 
-describe("platform_delete_empty_company (migration 346)", () => {
+describe("two-phase company deletion (migrations 346, 347)", () => {
   test("deletes an empty suspended company, its users and rows; keeps audit history and company B", async () => {
     await withRollback(async (client) => {
       const { A, B } = await seedTwoCompanies(client, { statusA: "suspended" });
@@ -93,6 +152,7 @@ describe("platform_delete_empty_company (migration 346)", () => {
       const userIds = Object.values(A.users).map((user) => user.id);
       const actorId = await seedPlatformAdmin(client);
 
+      await beginAsPlatform(client, A.id, `  ${name_en} `, actorId);
       await deleteAsPlatform(client, A.id, `  ${name_en} `, actorId);
       await actAsSuperuser(client);
 
@@ -116,6 +176,7 @@ describe("platform_delete_empty_company (migration 346)", () => {
       );
       expect(audit).toEqual([
         { action: "company.delete", actor_id: actorId },
+        { action: "company.delete_started", actor_id: actorId },
         { action: "company.suspend", actor_id: null },
       ]);
       const { rows: bAfter } = await client.query<{ n: number }>(
@@ -130,25 +191,116 @@ describe("platform_delete_empty_company (migration 346)", () => {
     ["an active company", "active", "name", "COMPANY_NOT_SUSPENDED"],
     ["a wrong confirm name", "suspended", "wrong", "CONFIRM_NAME_MISMATCH"],
     ["a blank confirm name", "suspended", "blank", "CONFIRM_NAME_MISMATCH"],
+    ["a name padded with a tab", "suspended", "tab", "CONFIRM_NAME_MISMATCH"],
     ["an unknown company id", "suspended", "unknown", "COMPANY_NOT_FOUND"],
-  ] as const)("refuses %s", async (_label, status, nameMode, expected) => {
+  ] as const)("begin refuses %s and marks nothing", async (_label, status, nameMode, expected) => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client, { statusA: status });
       const { name_ar } = await companyNames(client, A.id);
       const target = nameMode === "unknown" ? "00000000-0000-4000-8000-000000000001" : A.id;
-      const confirm = { name: name_ar, wrong: `${name_ar} x`, blank: "  ", unknown: name_ar }[
-        nameMode
-      ];
+      const confirm = {
+        name: name_ar,
+        wrong: `${name_ar} x`,
+        blank: "  ",
+        tab: `${name_ar}\t`,
+        unknown: name_ar,
+      }[nameMode];
 
       const actorId = await seedPlatformAdmin(client);
 
       const message = await captureRaise(client, () =>
-        deleteAsPlatform(client, target, confirm, actorId),
+        beginAsPlatform(client, target, confirm, actorId),
       );
       await actAsSuperuser(client);
       expect(message).toContain(expected);
+      expect(await deletionTrail(client, A.id)).toEqual({ startedAt: null, actions: [] });
+    });
+  });
+
+  test("begin refuses an actor who is not an active platform admin", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
+      const { name_ar } = await companyNames(client, A.id);
+
+      const message = await captureRaise(client, () =>
+        beginAsPlatform(client, A.id, name_ar, A.users.admin.id),
+      );
+      await actAsSuperuser(client);
+      expect(message).toContain("PLATFORM_ACTOR_REQUIRED");
+      expect(await deletionTrail(client, A.id)).toEqual({ startedAt: null, actions: [] });
+    });
+  });
+
+  test("begin is idempotent: a second call keeps the first mark and writes no audit row", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
+      const { name_ar } = await companyNames(client, A.id);
+      const actorId = await seedPlatformAdmin(client);
+
+      const first = await beginAsPlatform(client, A.id, name_ar, actorId);
+      const second = await beginAsPlatform(client, A.id, name_ar, actorId);
+      await actAsSuperuser(client);
+
+      expect(first.deletion_started_at).not.toBeNull();
+      expect(second).toEqual(first);
+      expect(await deletionTrail(client, A.id)).toEqual({
+        startedAt: expect.anything(),
+        actions: ["company.delete_started"],
+      });
+    });
+  });
+
+  test("delete refuses a company whose deletion was not started", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
+      const { name_ar } = await companyNames(client, A.id);
+      const actorId = await seedPlatformAdmin(client);
+
+      const message = await captureRaise(client, () =>
+        deleteAsPlatform(client, A.id, name_ar, actorId),
+      );
+      await actAsSuperuser(client);
+      expect(message).toContain("COMPANY_DELETION_NOT_STARTED");
       const { rows } = await client.query(`select 1 from public.companies where id = $1`, [A.id]);
       expect(rows).toHaveLength(1);
+    });
+  });
+
+  test("delete re-checks the name even after the deletion was started", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
+      const { name_ar } = await companyNames(client, A.id);
+      const actorId = await seedPlatformAdmin(client);
+      await beginAsPlatform(client, A.id, name_ar, actorId);
+
+      const message = await captureRaise(client, () =>
+        deleteAsPlatform(client, A.id, `${name_ar} x`, actorId),
+      );
+      await actAsSuperuser(client);
+      expect(message).toContain("CONFIRM_NAME_MISMATCH");
+    });
+  });
+
+  test("cancel clears the mark with one audit row, and a second cancel changes nothing", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
+      const { name_ar } = await companyNames(client, A.id);
+      const actorId = await seedPlatformAdmin(client);
+      await beginAsPlatform(client, A.id, name_ar, actorId);
+
+      await cancelAsPlatform(client, A.id, actorId);
+      await cancelAsPlatform(client, A.id, actorId);
+      await actAsSuperuser(client);
+
+      expect(await deletionTrail(client, A.id)).toEqual({
+        startedAt: null,
+        actions: ["company.delete_started", "company.delete_cancelled"],
+      });
+      const message = await captureRaise(client, () =>
+        deleteAsPlatform(client, A.id, name_ar, actorId),
+      );
+      await actAsSuperuser(client);
+      expect(message).toContain("COMPANY_DELETION_NOT_STARTED");
     });
   });
 
@@ -164,19 +316,23 @@ describe("platform_delete_empty_company (migration 346)", () => {
       const actorId = await seedPlatformAdmin(client);
 
       const message = await captureRaise(client, () =>
-        deleteAsPlatform(client, A.id, name_ar, actorId),
+        beginAsPlatform(client, A.id, name_ar, actorId),
       );
       await actAsSuperuser(client);
       expect(message).toContain("COMPANY_NOT_EMPTY");
     });
   });
 
-  test("only service_role can execute it", async () => {
+  test.each([
+    "public.platform_begin_company_deletion(uuid, text, uuid)",
+    "public.platform_cancel_company_deletion(uuid, uuid)",
+    "public.platform_delete_empty_company(uuid, text, uuid)",
+  ])("only service_role can execute %s", async (signature) => {
     await withRollback(async (client) => {
       const { rows } = await client.query<{ role: string; allowed: boolean }>(
-        `select r as role,
-                has_function_privilege(r, 'public.platform_delete_empty_company(uuid, text, uuid)', 'execute') as allowed
+        `select r as role, has_function_privilege(r, $1, 'execute') as allowed
            from unnest(array['anon', 'authenticated', 'company_service', 'service_role']) r`,
+        [signature],
       );
       expect(Object.fromEntries(rows.map((row) => [row.role, row.allowed]))).toEqual({
         anon: false,

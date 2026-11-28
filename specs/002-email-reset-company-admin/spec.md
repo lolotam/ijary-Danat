@@ -258,24 +258,52 @@ New columns `companies.archived_at timestamptz`, `archived_by uuid` (FK
 Allowed only when **all** hold:
 
 1. the company is suspended (archive or suspend first);
-2. it has no rows in `contracts`, `invoices`, `payments`;
-3. the super admin types the company name exactly (Arabic or English name,
-   trimmed) in the confirm dialog.
+2. it has no money or renter-history records, as counted by
+   `public.company_delete_blockers`: contracts, invoices (with non-draft
+   electricity charges), concession invoice links, payments (with partial
+   payments, deposits, insurance payments and refunds), payment requests,
+   expenses, salaries, and renter documents and messages;
+3. the super admin types the company name exactly (Arabic or English name)
+   in the confirm dialog. The text is sent as typed; only the database
+   compares it, after trimming spaces from both ends (`btrim`).
 
 Implementation: `public.platform_delete_empty_company(p_company_id uuid,
-p_confirm_name text)` — `security definer`, owned by the migration owner,
+p_confirm_name text, p_actor_id uuid)` — `security definer`, owned by the migration owner,
 `execute` granted to `service_role` only, revoked from everyone else. In one
 transaction it re-checks the three conditions (locking the company row),
 deletes every company-scoped row (all `public` tables with a `company_id`
 column, in an order that satisfies FKs), deletes the company's auth users
 (profiles of that company — staff and renters; never a platform admin), adds the
 slug to `reserved_slugs` so the URL is never reused, and deletes the
-`companies` row. Errors: `COMPANY_NOT_FOUND`, `COMPANY_NOT_SUSPENDED`,
-`COMPANY_NOT_EMPTY`, `CONFIRM_NAME_MISMATCH`.
+`companies` row. Errors: `PLATFORM_ACTOR_REQUIRED`, `COMPANY_NOT_FOUND`,
+`COMPANY_DELETION_NOT_STARTED`, `COMPANY_NOT_SUSPENDED`, `COMPANY_NOT_EMPTY`,
+`CONFIRM_NAME_MISMATCH`.
 
-Then the platform server function removes the company's storage objects under
-`companies/<company_id>/` best-effort and writes `writePlatformAudit` action
-`company.delete` with `before: { id, slug, name_ar, name_en }`.
+Storage is outside that transaction, so deletion has two phases
+(migration 347):
+
+1. `public.platform_begin_company_deletion(p_company_id, p_confirm_name,
+p_actor_id)` runs the same checks under the row lock, then sets
+   `companies.deletion_started_at` / `deletion_started_by` and audits
+   `company.delete_started`. Calling it again on a marked company re-checks and
+   changes nothing. While the mark is set the company cannot be restored or
+   archived (both refuse with `COMPANY_DELETION_IN_PROGRESS`) or activated
+   (check constraint `companies_deletion_requires_suspended`, which the server
+   reports as `COMPANY_DELETION_IN_PROGRESS`).
+2. The server function removes the public-bucket files under
+   `companies/<company_id>/`. If any removal fails it stops with
+   `COMPANY_STORAGE_CLEANUP_FAILED`: the company is not deleted and the mark
+   stays, so the super admin can retry or cancel. Some public files may already
+   be gone.
+3. `platform_delete_empty_company` refuses an unmarked company
+   (`COMPANY_DELETION_NOT_STARTED`), re-checks everything, and deletes as above,
+   writing the `company.delete` audit row in the same transaction.
+4. The private-bucket files are removed best-effort after commit; failures are
+   logged.
+
+`public.platform_cancel_company_deletion(p_company_id, p_actor_id)` clears the
+mark and audits `company.delete_cancelled`; removed public files are not
+restored.
 
 Audit survival: `platform_audit_log.company_id` keeps the id but its FK to
 `companies` is dropped, because `on delete set null` fires the
@@ -346,8 +374,10 @@ tests assert that this function is the only `public` function that deletes from
 - **D10 (C3).** The function captures the company's profile user ids first
   (excluding any `platform_admins` user), and writes the `company.delete`
   platform audit row (actor id passed in as `p_actor_id`) inside the same
-  transaction. Storage cleanup stays best-effort after commit and logs
-  failures.
+  transaction. Storage cleanup follows C3: a begin-deletion mark first;
+  public-bucket files removed before the database delete, aborting on failure
+  with the mark kept (retry or cancel); private-bucket files best-effort after
+  commit, failures logged.
 - **D11 (A3).** Migration 344 backfills existing companies: an enabled resend
   or smtp row with `secrets_version > 0` sets the option (the `is_primary` row
   wins; Resend on a tie); everything else stays `platform`.

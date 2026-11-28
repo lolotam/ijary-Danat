@@ -94,15 +94,23 @@ export const platformCompaniesUi: Record<string, string> = {
 
   "platformCompaniesUi.delete.title": "Delete the company permanently",
   "platformCompaniesUi.delete.body":
-    "Deletes the company with all its accounts, data and files. This cannot be undone. Public files are removed first: if that fails, nothing is deleted and you can try again. The company link stays reserved.",
+    "Deletes the company with all its accounts, data and files. This cannot be undone. Once confirmed, the company cannot be restored or activated, and its public files are removed first. If some cannot be removed, other public files may already be gone; you can retry the deletion or cancel it. The company link stays reserved.",
   "platformCompaniesUi.delete.button": "Delete the company permanently",
   "platformCompaniesUi.delete.blocked":
-    "Cannot delete: only a suspended company with no contracts, invoices, payments, expenses or salaries can be deleted. Suspend or archive the company first.",
+    "Cannot delete: only a suspended company with no contracts, invoices, payments, payment requests, expenses, salaries, or renter documents and messages can be deleted. Suspend or archive the company first.",
   "platformCompaniesUi.delete.contracts": "Contracts",
   "platformCompaniesUi.delete.invoices": "Invoices",
+  "platformCompaniesUi.delete.concessionInvoices": "Concession invoices",
   "platformCompaniesUi.delete.payments": "Payments",
+  "platformCompaniesUi.delete.paymentRequests": "Payment requests",
   "platformCompaniesUi.delete.expenses": "Expenses",
   "platformCompaniesUi.delete.salaries": "Salaries",
+  "platformCompaniesUi.delete.renterHistory": "Renter documents and messages",
+  "platformCompaniesUi.delete.inProgressTitle": "Deletion started and not finished",
+  "platformCompaniesUi.delete.inProgressBody":
+    "Deleting this company started but did not finish, so some of its public files may already be removed. It cannot be restored or activated until you retry the deletion or cancel it. Cancelling does not bring removed files back.",
+  "platformCompaniesUi.delete.retry": "Retry the deletion",
+  "platformCompaniesUi.delete.cancelDeletion": "Cancel the deletion",
   "platformCompaniesUi.delete.confirmLabel":
     "Type the company name in Arabic or English to confirm",
   "platformCompaniesUi.delete.confirm": "Delete permanently",

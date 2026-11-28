@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { useI18n } from "@/i18n/provider";
 import type { CompanyDeletionState } from "@/platform/companyLifecycle";
 import {
+  cancelPlatformCompanyDeletion,
   deletePlatformCompany,
   fetchPlatformCompanyDeletion,
 } from "@/platform/companyLifecycleFns";
@@ -30,20 +31,42 @@ export interface CompanyDangerZoneProps {
   refreshKey: string;
   /** يُستدعى بعد نجاح الحذف، لتغادر الصفحة شركة لم تعد موجودة. */
   onDeleted: () => void;
+  /** يُستدعى بعد حذف فشل أو إلغاء حذف، لتعيد الصفحة قراءة الشركة وعلامة حذفها. */
+  onChanged: () => void;
 }
 
 /** أنواع السجلات التي تمنع الحذف، بترتيب عرضها. */
-const BLOCKER_KINDS = ["contracts", "invoices", "payments", "expenses", "salaries"] as const;
+const BLOCKER_KINDS = [
+  "contracts",
+  "invoices",
+  "concessionInvoices",
+  "payments",
+  "paymentRequests",
+  "expenses",
+  "salaries",
+  "renterHistory",
+] as const;
 
 /**
- * هل يطابق الاسم المكتوب اسم الشركة بالعربية أو الإنجليزية بعد قص الفراغات؟
+ * يقص المسافات وحدها من طرفي النص، كما يفعل `btrim` في قاعدة البيانات.
  *
- * The database applies the same rule (`btrim` on both sides); matching it
- * here means the button enables exactly when the delete would be accepted.
+ * `String.prototype.trim` also removes tabs and non-breaking spaces, which
+ * the database keeps; using it would enable the button for a name the
+ * database then refuses.
+ */
+function trimSpaces(value: string): string {
+  return value.replace(/^ +| +$/g, "");
+}
+
+/**
+ * هل يطابق الاسم المكتوب اسم الشركة بالعربية أو الإنجليزية بعد قص المسافات من الطرفين؟
+ *
+ * Only enables the button; the typed text is sent as typed and the database
+ * alone decides.
  */
 function confirmNameMatches(typed: string, nameAr: string, nameEn: string): boolean {
-  const trimmed = typed.trim();
-  return trimmed !== "" && (trimmed === nameAr.trim() || trimmed === nameEn.trim());
+  const trimmed = trimSpaces(typed);
+  return trimmed !== "" && (trimmed === trimSpaces(nameAr) || trimmed === trimSpaces(nameEn));
 }
 
 /**
@@ -51,9 +74,9 @@ function confirmNameMatches(typed: string, nameAr: string, nameEn: string): bool
  *
  * The button is disabled, with the blocking counts on screen, whenever the
  * server says the company cannot be deleted; the confirm button inside the
- * dialog stays disabled until the exact name is typed. Both are conveniences:
- * the database function re-checks everything, so the screen can never be the
- * reason a company with records disappears.
+ * dialog stays disabled until the name is typed. Both are conveniences: the
+ * database checks everything before any file is removed. When a deletion
+ * started and did not finish, the zone says so and offers retry and cancel.
  */
 export function CompanyDangerZone({
   companyId,
@@ -61,9 +84,11 @@ export function CompanyDangerZone({
   nameEn,
   refreshKey,
   onDeleted,
+  onChanged,
 }: CompanyDangerZoneProps) {
   const { t } = useI18n();
   const [deletion, setDeletion] = useState<CompanyDeletionState | null>(null);
+  const [reloads, setReloads] = useState(0);
   const [open, setOpen] = useState(false);
   const [typedName, setTypedName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +106,7 @@ export function CompanyDangerZone({
     return () => {
       cancelled = true;
     };
-  }, [companyId, refreshKey, t]);
+  }, [companyId, refreshKey, reloads, t]);
 
   /** يمسح الاسم المكتوب والخطأ عند إغلاق النافذة. */
   function handleOpenChange(next: boolean) {
@@ -92,14 +117,40 @@ export function CompanyDangerZone({
     }
   }
 
-  /** يحذف الشركة نهائياً، ويغادر صفحتها عند النجاح. */
+  /** يعيد قراءة حالة الحذف هنا وحالة الشركة في الصفحة بعد أن تغيّرت. */
+  function refreshAfterChange() {
+    setReloads((count) => count + 1);
+    onChanged();
+  }
+
+  /**
+   * يحذف الشركة نهائياً، ويغادر صفحتها عند النجاح.
+   *
+   * A failure may leave the deletion started (the marker is set before any
+   * file is removed), so the state is read again to show retry and cancel.
+   */
   async function handleConfirm() {
     setError(null);
     setBusy(true);
     try {
-      await deletePlatformCompany({ companyId, confirmName: typedName.trim() });
+      await deletePlatformCompany({ companyId, confirmName: typedName });
       setOpen(false);
       onDeleted();
+    } catch (cause) {
+      setError(platformErrorMessage(t, cause));
+      refreshAfterChange();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** يلغي حذفاً بدأ ولم يكتمل، فتعود الشركة موقوفة عادية. */
+  async function handleCancelDeletion() {
+    setError(null);
+    setBusy(true);
+    try {
+      await cancelPlatformCompanyDeletion({ companyId });
+      refreshAfterChange();
     } catch (cause) {
       setError(platformErrorMessage(t, cause));
     } finally {
@@ -108,6 +159,7 @@ export function CompanyDangerZone({
   }
 
   const canDelete = deletion?.canDelete ?? false;
+  const inProgress = Boolean(deletion?.deletionStartedAt);
   const nameMatches = confirmNameMatches(typedName, nameAr, nameEn);
 
   return (
@@ -116,6 +168,17 @@ export function CompanyDangerZone({
         {t("platformCompaniesUi.delete.title")}
       </h2>
       <p className="text-sm">{t("platformCompaniesUi.delete.body")}</p>
+
+      {inProgress ? (
+        <div
+          className="space-y-1 rounded-lg border border-destructive/40 p-3 text-sm"
+          data-testid="company-delete-in-progress"
+          role="status"
+        >
+          <p className="font-medium">{t("platformCompaniesUi.delete.inProgressTitle")}</p>
+          <p>{t("platformCompaniesUi.delete.inProgressBody")}</p>
+        </div>
+      ) : null}
 
       {deletion && !canDelete ? (
         <div className="space-y-2 text-sm" data-testid="company-delete-blockers">
@@ -137,52 +200,64 @@ export function CompanyDangerZone({
         </p>
       ) : null}
 
-      <AlertDialog open={open} onOpenChange={handleOpenChange}>
-        <AlertDialogTrigger asChild>
-          <Button variant="destructive" disabled={!canDelete}>
-            {t("platformCompaniesUi.delete.button")}
-          </Button>
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("platformCompaniesUi.delete.title")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("platformCompaniesUi.delete.body")}</AlertDialogDescription>
-          </AlertDialogHeader>
-
-          <div className="grid gap-1.5">
-            <Label htmlFor="platform-company-delete-name" required>
-              {t("platformCompaniesUi.delete.confirmLabel")}
-            </Label>
-            <Input
-              id="platform-company-delete-name"
-              value={typedName}
-              autoComplete="off"
-              onChange={(event) => setTypedName(event.target.value)}
-            />
-          </div>
-
-          {error ? (
-            <p className="text-sm text-destructive" role="alert">
-              {error}
-            </p>
-          ) : null}
-
-          <AlertDialogFooter>
-            <AlertDialogCancel asChild>
-              <Button variant="outline">{t("common.cancel")}</Button>
-            </AlertDialogCancel>
-            <Button
-              variant="destructive"
-              onClick={() => void handleConfirm()}
-              disabled={busy || !nameMatches}
-            >
-              {busy
-                ? t("platformCompaniesUi.status.busy")
-                : t("platformCompaniesUi.delete.confirm")}
+      <div className="flex flex-wrap gap-2">
+        <AlertDialog open={open} onOpenChange={handleOpenChange}>
+          <AlertDialogTrigger asChild>
+            <Button variant="destructive" disabled={!canDelete || busy}>
+              {inProgress
+                ? t("platformCompaniesUi.delete.retry")
+                : t("platformCompaniesUi.delete.button")}
             </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("platformCompaniesUi.delete.title")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("platformCompaniesUi.delete.body")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="platform-company-delete-name" required>
+                {t("platformCompaniesUi.delete.confirmLabel")}
+              </Label>
+              <Input
+                id="platform-company-delete-name"
+                value={typedName}
+                autoComplete="off"
+                onChange={(event) => setTypedName(event.target.value)}
+              />
+            </div>
+
+            {error ? (
+              <p className="text-sm text-destructive" role="alert">
+                {error}
+              </p>
+            ) : null}
+
+            <AlertDialogFooter>
+              <AlertDialogCancel asChild>
+                <Button variant="outline">{t("common.cancel")}</Button>
+              </AlertDialogCancel>
+              <Button
+                variant="destructive"
+                onClick={() => void handleConfirm()}
+                disabled={busy || !nameMatches}
+              >
+                {busy
+                  ? t("platformCompaniesUi.status.busy")
+                  : t("platformCompaniesUi.delete.confirm")}
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        {inProgress ? (
+          <Button variant="outline" disabled={busy} onClick={() => void handleCancelDeletion()}>
+            {t("platformCompaniesUi.delete.cancelDeletion")}
+          </Button>
+        ) : null}
+      </div>
     </section>
   );
 }

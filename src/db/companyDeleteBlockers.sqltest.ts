@@ -17,7 +17,15 @@ import {
 afterAll(closePool);
 
 /** مفاتيح العدّادات التي تعيدها `company_delete_blockers`. */
-type BlockerKey = "contracts" | "invoices" | "payments" | "expenses" | "salaries";
+type BlockerKey =
+  | "contracts"
+  | "invoices"
+  | "concession_invoices"
+  | "payments"
+  | "payment_requests"
+  | "expenses"
+  | "salaries"
+  | "renter_history";
 
 /** صفوف الشركة الأساسية التي لا تمنع الحذف وحدها: عقار ووحدة ومستأجر. */
 interface BaseRows {
@@ -36,6 +44,8 @@ interface SeedContext extends BaseRows {
 interface InsertedRow {
   table: string;
   id: string;
+  /** عمود المفتاح حين لا يكون `id`، كجدول الربط `concession_invoices`. */
+  idColumn?: string;
 }
 
 /**
@@ -104,12 +114,36 @@ async function insertDraftElectricityCharge(
   );
 }
 
-/** حالة سجل يمنع الحذف: نوعه، والعدّاد الذي يزيد به، وهل يحتاج عقداً، وكيف يُدخل. */
+/**
+ * حالة سجل يمنع الحذف: نوعه، والعدّاد الذي يزيد به، وهل يحتاج عقداً، وكيف يُدخل.
+ *
+ * `setup` inserts the rows the blocker hangs on before the counters are first
+ * read, so the `+1` check sees only the blocker row itself.
+ */
 interface BlockerCase {
   label: string;
   key: BlockerKey;
   needsContract: boolean;
-  insert: (client: PoolClient, ctx: SeedContext) => Promise<InsertedRow>;
+  setup?: (client: PoolClient, ctx: SeedContext) => Promise<Record<string, string>>;
+  insert: (
+    client: PoolClient,
+    ctx: SeedContext,
+    prepared: Record<string, string>,
+  ) => Promise<InsertedRow>;
+}
+
+/**
+ * يُدخل فاتورة للعقد بمفتاح عشوائي ويعيد معرّفها.
+ */
+async function insertContractInvoice(client: PoolClient, ctx: SeedContext): Promise<InsertedRow> {
+  return insertReturningId(
+    client,
+    "invoices",
+    `insert into public.invoices
+       (company_id, contract_id, tenant_id, period_year, period_month, issue_date, due_date, idempotency_key)
+     values ($1, $2, $3, 2031, 1, '2031-01-01', '2031-01-05', $4) returning id`,
+    [ctx.companyId, ctx.contractId, ctx.contractTenantId, randomUUID()],
+  );
 }
 
 /**
@@ -124,15 +158,29 @@ const BLOCKER_CASES: BlockerCase[] = [
     label: "an invoice",
     key: "invoices",
     needsContract: true,
-    insert: (client, ctx) =>
-      insertReturningId(
-        client,
-        "invoices",
-        `insert into public.invoices
-           (company_id, contract_id, tenant_id, period_year, period_month, issue_date, due_date, idempotency_key)
-         values ($1, $2, $3, 2031, 1, '2031-01-01', '2031-01-05', $4) returning id`,
-        [ctx.companyId, ctx.contractId, ctx.contractTenantId, randomUUID()],
-      ),
+    insert: (client, ctx) => insertContractInvoice(client, ctx),
+  },
+  {
+    label: "a concession invoice link",
+    key: "concession_invoices",
+    needsContract: true,
+    setup: async (client, ctx) => {
+      const invoice = await insertContractInvoice(client, ctx);
+      const concession = await client.query<{ id: string }>(
+        `insert into public.concessions (company_id, contract_id, type, free_months, start_date, end_date)
+         values ($1, $2, 'free_months', 1, '2026-01-01', '2026-01-31') returning id`,
+        [ctx.companyId, ctx.contractId],
+      );
+      return { invoiceId: invoice.id, concessionId: concession.rows[0].id };
+    },
+    insert: async (client, ctx, prepared) => {
+      await client.query(
+        `insert into public.concession_invoices (company_id, concession_id, invoice_id)
+         values ($1, $2, $3)`,
+        [ctx.companyId, prepared.concessionId, prepared.invoiceId],
+      );
+      return { table: "concession_invoices", id: prepared.invoiceId, idColumn: "invoice_id" };
+    },
   },
   {
     label: "a finalized electricity charge",
@@ -210,6 +258,44 @@ const BLOCKER_CASES: BlockerCase[] = [
       ),
   },
   {
+    label: "a payment request",
+    key: "payment_requests",
+    needsContract: false,
+    insert: (client, ctx) =>
+      insertReturningId(
+        client,
+        "payment_requests",
+        `insert into public.payment_requests (company_id, tenant_id, amount, requested_invoice_ids)
+         values ($1, $2, 10, array[$3::uuid]) returning id`,
+        [ctx.companyId, ctx.tenantId, randomUUID()],
+      ),
+  },
+  {
+    label: "a renter document",
+    key: "renter_history",
+    needsContract: false,
+    insert: (client, ctx) =>
+      insertReturningId(
+        client,
+        "tenant_documents",
+        `insert into public.tenant_documents (company_id, tenant_id, type, storage_path)
+         values ($1, $2, 'civil_id', $3) returning id`,
+        [ctx.companyId, ctx.tenantId, `companies/${ctx.companyId}/civil-id.pdf`],
+      ),
+  },
+  {
+    label: "a renter message",
+    key: "renter_history",
+    needsContract: false,
+    insert: (client, ctx) =>
+      insertReturningId(
+        client,
+        "tenant_messages",
+        `insert into public.tenant_messages (company_id, tenant_id, body) values ($1, $2, 'hello') returning id`,
+        [ctx.companyId, ctx.tenantId],
+      ),
+  },
+  {
     label: "an expense",
     key: "expenses",
     needsContract: false,
@@ -280,10 +366,11 @@ async function seedCompany(client: PoolClient, needsContract: boolean) {
 }
 
 /**
- * يوقف الشركة كما يفعل سوبر الأدمن ثم يحاول حذفها نهائياً، ويعيد رسالة الرفض إن وُجدت.
+ * يوقف الشركة كما يفعل سوبر الأدمن ثم يبدأ حذفها ويكمله، ويعيد رسالة الرفض إن وُجدت.
  *
  * The company claims are cleared first: the suspension columns are platform
- * columns, refused to a company session.
+ * columns, refused to a company session. A company with records is refused
+ * by the begin function, before any mark is set.
  */
 async function suspendAndDelete(
   client: PoolClient,
@@ -294,11 +381,9 @@ async function suspendAndDelete(
   const actorId = await seedPlatformAdmin(client);
   const message = await captureRaise(client, async () => {
     await actAs(client, "service_role");
-    await client.query(`select public.platform_delete_empty_company($1, $2, $3)`, [
-      company.id,
-      company.nameAr,
-      actorId,
-    ]);
+    const args = [company.id, company.nameAr, actorId];
+    await client.query(`select public.platform_begin_company_deletion($1, $2, $3)`, args);
+    await client.query(`select public.platform_delete_empty_company($1, $2, $3)`, args);
   });
   await actAsSuperuser(client);
   return message;
@@ -315,13 +400,14 @@ async function nameAr(client: PoolClient, companyId: string): Promise<string> {
   return rows[0].name_ar;
 }
 
-describe("company_delete_blockers and the delete it guards (migration 346)", () => {
+describe("company_delete_blockers and the deletion it guards (migrations 346, 347)", () => {
   test.each(BLOCKER_CASES)("$label counts under $key and refuses the delete", async (blocker) => {
     await withRollback(async (client) => {
       const { company, ctx } = await seedCompany(client, blocker.needsContract);
+      const prepared = blocker.setup ? await blocker.setup(client, ctx) : {};
       const before = await readBlockers(client, company.id);
 
-      const row = await blocker.insert(client, ctx);
+      const row = await blocker.insert(client, ctx, prepared);
 
       const after = await readBlockers(client, company.id);
       expect(after).toEqual({ ...before, [blocker.key]: before[blocker.key] + 1 });
@@ -331,9 +417,10 @@ describe("company_delete_blockers and the delete it guards (migration 346)", () 
         nameAr: await nameAr(client, company.id),
       });
       expect(message).toContain("COMPANY_NOT_EMPTY");
-      const { rows } = await client.query(`select 1 from public.${row.table} where id = $1`, [
-        row.id,
-      ]);
+      const { rows } = await client.query(
+        `select 1 from public.${row.table} where ${row.idColumn ?? "id"} = $1`,
+        [row.id],
+      );
       expect(rows).toHaveLength(1);
       const { rows: kept } = await client.query(`select 1 from public.companies where id = $1`, [
         company.id,

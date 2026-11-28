@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "vitest";
 import type { PoolClient } from "pg";
 
-import { seedTwoCompanies } from "@/db/isolation/twoCompanies";
+import { runAsUser, seedTwoCompanies } from "@/db/isolation/twoCompanies";
 import { seedPlatformAdmin } from "@/db/platform/platformAdminFixture";
 import { actAs, actAsSuperuser, captureRaise, closePool, withRollback } from "@/db/testDb";
 
@@ -263,7 +263,93 @@ describe("the lifecycle functions require an active platform admin actor (migrat
   });
 });
 
-describe("tg_guard_company_slug after migration 346", () => {
+/**
+ * يبدأ حذف شركة موقوفة باسمها العربي بدور `service_role`، كما يفعل خادم المنصة.
+ */
+async function beginDeletionAsPlatform(
+  client: PoolClient,
+  companyId: string,
+  actorId: string,
+): Promise<void> {
+  const { rows } = await client.query<{ name_ar: string }>(
+    `select name_ar from public.companies where id = $1`,
+    [companyId],
+  );
+  await actAs(client, "service_role");
+  await client.query(`select public.platform_begin_company_deletion($1, $2, $3)`, [
+    companyId,
+    rows[0].name_ar,
+    actorId,
+  ]);
+  await actAsSuperuser(client);
+}
+
+describe("a company whose deletion has started (migration 347)", () => {
+  test.each(["archive", "restore"] as const)(
+    "%s refuses it and leaves the company as it was",
+    async (operation) => {
+      await withRollback(async (client) => {
+        const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
+        const actorId = await seedPlatformAdmin(client);
+        if (operation === "restore") {
+          await archiveAsPlatform(client, A.id, "closing", actorId);
+          await actAsSuperuser(client);
+        }
+        await beginDeletionAsPlatform(client, A.id, actorId);
+        const before = await lifecycleRow(client, A.id);
+
+        const message = await captureRaise(client, () =>
+          operation === "archive"
+            ? archiveAsPlatform(client, A.id, "closing again", actorId)
+            : restoreAsPlatform(client, A.id, actorId),
+        );
+        await actAsSuperuser(client);
+
+        expect(message).toContain("COMPANY_DELETION_IN_PROGRESS");
+        expect(await lifecycleRow(client, A.id)).toEqual(before);
+        expect(await auditRows(client, A.id, `company.${operation}`)).toHaveLength(0);
+      });
+    },
+  );
+
+  test("it cannot be activated, even by a direct status update", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
+      const actorId = await seedPlatformAdmin(client);
+      await beginDeletionAsPlatform(client, A.id, actorId);
+
+      const message = await captureRaise(client, () =>
+        client.query(
+          `update public.companies
+              set status = 'active', suspended_reason = null, suspended_at = null, suspended_by = null
+            where id = $1`,
+          [A.id],
+        ),
+      );
+
+      expect(message).toContain("companies_deletion_requires_suspended");
+      expect((await lifecycleRow(client, A.id)).status).toBe("suspended");
+    });
+  });
+
+  test("company staff cannot set the deletion mark", async () => {
+    await withRollback(async (client) => {
+      // Active: staff of a suspended company see no row at all, so the guard
+      // would never be reached.
+      const { A } = await seedTwoCompanies(client);
+      const message = await runAsUser(client, A.users.admin, () =>
+        captureRaise(client, () =>
+          client.query(`update public.companies set deletion_started_at = now() where id = $1`, [
+            A.id,
+          ]),
+        ),
+      );
+      expect(message).toContain("PLATFORM_COLUMNS_READ_ONLY");
+    });
+  });
+});
+
+describe("tg_guard_company_slug after migration 347", () => {
   test("still refuses a reserved slug for a new company", async () => {
     await withRollback(async (client) => {
       await client.query(

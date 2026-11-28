@@ -49,6 +49,13 @@ function emptyToNull(value: string): string | null {
 }
 
 /**
+ * هل يشير المعرّفان إلى الشركة نفسها؟ المعرّف UUID، فلا يفرق حالة الأحرف.
+ */
+function sameCompanyId(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/**
  * صفحة شركة واحدة: بياناتها القابلة للتعديل، وحالتها وأرشفتها، وحساباتها،
  * ومنطقة حذفها النهائي.
  *
@@ -56,7 +63,8 @@ function emptyToNull(value: string): string | null {
  * insert, because the company's address is built on it. An archived company
  * hides the suspend/activate control: reactivating it without clearing the
  * archive would break the archived-means-suspended rule, so restore is the
- * only way back.
+ * only way back. While a deletion is in progress neither control shows: the
+ * database refuses both until the deletion is retried or cancelled.
  */
 export function PlatformCompanyDetailPage() {
   const { t } = useI18n();
@@ -70,42 +78,55 @@ export function PlatformCompanyDetailPage() {
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const loadSequence = useRef(0);
+  const routeCompanyId = useRef(companyId);
+  routeCompanyId.current = companyId;
 
   /**
-   * يقرأ الشركة ويملأ نموذج التعديل بحالتها، ويتجاهل أي رد قديم.
+   * يقرأ شركة بمعرّفها ويملأ نموذج التعديل بحالتها، ويتجاهل أي رد قديم أو لشركة غير شركة الرابط الحالي.
    *
    * The router can keep this component mounted while the id changes, so a
-   * slow answer for the previous company could land after the new one; only
-   * the latest request may write the state.
+   * slow answer, or a lifecycle callback started for the previous company,
+   * could land after the new one. A load is bound to the id it was called
+   * with, and its answer is written only while that id is still the route's
+   * and it is the latest request.
    */
-  const load = useCallback(async () => {
-    const sequence = ++loadSequence.current;
-    const isLatest = () => sequence === loadSequence.current;
-    setLoading(true);
-    try {
-      const loaded = await fetchPlatformCompany({ companyId });
-      if (!isLatest()) return;
-      setCompany(loaded);
-      setForm({
-        nameAr: loaded.nameAr,
-        nameEn: loaded.nameEn,
-        email: loaded.email ?? "",
-        phone: loaded.phone ?? "",
-        whatsapp: loaded.whatsapp ?? "",
-        addressAr: loaded.addressAr ?? "",
-        addressEn: loaded.addressEn ?? "",
-      });
-      setError(null);
-    } catch (cause) {
-      if (isLatest()) setError(platformErrorMessage(t, cause));
-    } finally {
-      if (isLatest()) setLoading(false);
-    }
-  }, [companyId, t]);
+  const load = useCallback(
+    async (id: string) => {
+      const sequence = ++loadSequence.current;
+      const isCurrent = () =>
+        sequence === loadSequence.current && sameCompanyId(id, routeCompanyId.current);
+      setLoading(true);
+      try {
+        const loaded = await fetchPlatformCompany({ companyId: id });
+        if (!isCurrent()) return;
+        setCompany(loaded);
+        setForm({
+          nameAr: loaded.nameAr,
+          nameEn: loaded.nameEn,
+          email: loaded.email ?? "",
+          phone: loaded.phone ?? "",
+          whatsapp: loaded.whatsapp ?? "",
+          addressAr: loaded.addressAr ?? "",
+          addressEn: loaded.addressEn ?? "",
+        });
+        setError(null);
+      } catch (cause) {
+        if (isCurrent()) setError(platformErrorMessage(t, cause));
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    },
+    [t],
+  );
+
+  /** يعيد قراءة شركة الرابط الحالي، أياً كانت الشركة التي بدأ لها الطلب الذي استدعاه. */
+  const reloadRouteCompany = useCallback(() => {
+    void load(routeCompanyId.current);
+  }, [load]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(companyId);
+  }, [companyId, load]);
 
   /** يضع قيمة حقل واحد من نموذج التعديل. */
   function setField(field: keyof CompanyForm, value: string) {
@@ -114,11 +135,14 @@ export function PlatformCompanyDetailPage() {
   }
 
   /**
-   * يحفظ بيانات الشركة القابلة للتعديل.
+   * يحفظ بيانات الشركة القابلة للتعديل، ويرفض إن لم تكن الشركة المحمّلة شركة الرابط الحالي.
+   *
+   * The form holds the loaded company's values; saving them under another
+   * route id would write one company's details onto another.
    */
   async function handleSave(event: React.FormEvent) {
     event.preventDefault();
-    if (!form) return;
+    if (!form || !company || !sameCompanyId(company.id, routeCompanyId.current)) return;
 
     setSaveError(null);
     if (!form.nameAr.trim() || !form.nameEn.trim()) {
@@ -147,10 +171,14 @@ export function PlatformCompanyDetailPage() {
     }
   }
 
-  /** يحدّث حالة الشركة بعد قرار الإيقاف أو إعادة التفعيل. */
+  /** يحدّث حالة الشركة بعد قرار الإيقاف أو إعادة التفعيل، ثم يعيد قراءة شركة الرابط الحالي. */
   function handleStatusChanged(next: CompanyStatus) {
-    setCompany((current) => (current ? { ...current, status: next } : current));
-    void load();
+    reloadRouteCompany();
+    setCompany((current) =>
+      current && sameCompanyId(current.id, routeCompanyId.current)
+        ? { ...current, status: next }
+        : current,
+    );
   }
 
   /** يغادر صفحة شركة حُذفت إلى قائمة الشركات. */
@@ -158,7 +186,12 @@ export function PlatformCompanyDetailPage() {
     void navigate({ to: "/platform/companies" });
   }
 
-  if (loading) {
+  // Everything below acts on the route id but reads the loaded row, so the
+  // page renders only while both name the same company. A reload of the same
+  // company keeps the page on screen, so an open panel keeps its message.
+  const loadedIsRouteCompany = company !== null && sameCompanyId(company.id, companyId);
+
+  if (loading && !loadedIsRouteCompany) {
     return (
       <p className="text-sm text-muted-foreground" role="status">
         {t("common.loading")}
@@ -166,12 +199,7 @@ export function PlatformCompanyDetailPage() {
     );
   }
 
-  // The lifecycle controls act on the route id but read the loaded row, so
-  // they render only while both name the same company.
-  const loadedIsRouteCompany =
-    company !== null && company.id.toLowerCase() === companyId.toLowerCase();
-
-  if (error || !company || !form) {
+  if (error || !company || !form || !loadedIsRouteCompany) {
     return (
       <p className="text-sm text-destructive" role="alert">
         {error ?? t("platformCompaniesUi.error.load")}
@@ -321,7 +349,11 @@ export function PlatformCompanyDetailPage() {
 
         <aside className="space-y-3 rounded-xl border border-border bg-card p-4">
           <h2 className="text-lg font-semibold">{t("platformCompaniesUi.detail.title")}</h2>
-          {loadedIsRouteCompany ? (
+          {company.deletionStartedAt ? (
+            <p className="text-sm text-destructive" role="status">
+              {t("platformCompaniesUi.delete.inProgressTitle")}
+            </p>
+          ) : (
             <div className="flex flex-wrap gap-2">
               {company.archivedAt ? null : (
                 <CompanyStatusControl
@@ -333,10 +365,10 @@ export function PlatformCompanyDetailPage() {
               <CompanyArchiveControl
                 companyId={companyId}
                 archived={company.archivedAt !== null}
-                onChanged={() => void load()}
+                onChanged={reloadRouteCompany}
               />
             </div>
-          ) : null}
+          )}
         </aside>
       </div>
 
@@ -346,15 +378,14 @@ export function PlatformCompanyDetailPage() {
       <DomainsPanel companyId={companyId} />
       <CompanyUsersPanel companyId={companyId} />
       <SupportSessionPanel companyId={companyId} />
-      {loadedIsRouteCompany ? (
-        <CompanyDangerZone
-          companyId={companyId}
-          nameAr={company.nameAr}
-          nameEn={company.nameEn}
-          refreshKey={`${company.status}:${company.archivedAt ?? ""}`}
-          onDeleted={handleDeleted}
-        />
-      ) : null}
+      <CompanyDangerZone
+        companyId={companyId}
+        nameAr={company.nameAr}
+        nameEn={company.nameEn}
+        refreshKey={`${company.status}:${company.archivedAt ?? ""}:${company.deletionStartedAt ?? ""}`}
+        onDeleted={handleDeleted}
+        onChanged={reloadRouteCompany}
+      />
     </section>
   );
 }

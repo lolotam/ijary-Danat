@@ -1727,6 +1727,9 @@ export interface Database {
           /** Migration 346 — set only together with status `suspended`. */
           archived_at: string | null;
           archived_by: string | null;
+          /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
+          deletion_started_at: string | null;
+          deletion_started_by: string | null;
           backup_daily_enabled: boolean;
           backup_weekly_enabled: boolean;
           /** Migration 242 — null keeps everything; change via `set_log_retention`. */
@@ -1776,6 +1779,9 @@ export interface Database {
           /** Migration 346 — set only together with status `suspended`. */
           archived_at?: string | null;
           archived_by?: string | null;
+          /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
+          deletion_started_at?: string | null;
+          deletion_started_by?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -1824,6 +1830,9 @@ export interface Database {
           /** Migration 346 — set only together with status `suspended`. */
           archived_at?: string | null;
           archived_by?: string | null;
+          /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
+          deletion_started_at?: string | null;
+          deletion_started_by?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -2602,18 +2611,31 @@ export interface Database {
         Args: Record<PropertyKey, never>;
         Returns: string[];
       };
-      /** Migration 346 — عدد العقود والفواتير والمدفوعات والمصروفات والرواتب التي تمنع حذف الشركة نهائياً. */
+      /** Migration 346 — عدد سجلات العمل من كل نوع التي تمنع حذف الشركة نهائياً. */
       company_delete_blockers: {
         Args: { p_company_id: string };
         Returns: {
           contracts: number;
           invoices: number;
+          concession_invoices: number;
           payments: number;
+          payment_requests: number;
           expenses: number;
           salaries: number;
+          renter_history: number;
         };
       };
-      /** Migration 346 — يحذف شركة موقوفة فارغة بعد تأكيد اسمها؛ لـ service_role فقط. */
+      /** Migration 347 — يبدأ حذف شركة بعد فحص شروطه ويضع علامة "الحذف جارٍ"؛ لـ service_role فقط. */
+      platform_begin_company_deletion: {
+        Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string };
+        Returns: { company_id: string; deletion_started_at: string | null };
+      };
+      /** Migration 347 — يلغي حذف شركة بدأ ولم يكتمل؛ لـ service_role فقط. */
+      platform_cancel_company_deletion: {
+        Args: { p_company_id: string; p_actor_id: string };
+        Returns: { company_id: string; deletion_started_at: string | null };
+      };
+      /** Migration 347 — يحذف شركة بدأ حذفها، موقوفة وفارغة، بعد تأكيد اسمها؛ لـ service_role فقط. */
       platform_delete_empty_company: {
         Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string };
         Returns: undefined;

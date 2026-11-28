@@ -424,6 +424,8 @@ export type PlatformCompanyDetail = PlatformCompanyRow & {
   suspendedBy: string | null;
   archivedAt: string | null;
   archivedBy: string | null;
+  /** وقت بدء حذف لم يكتمل؛ `null` حين لم يبدأ حذف (migration 346). */
+  deletionStartedAt: string | null;
 };
 
 /**
@@ -443,7 +445,7 @@ export async function platformGetCompany(input: {
   const { data: company, error } = await supabaseAdmin
     .from("companies")
     .select(
-      `${COMPANY_COLUMNS}, suspended_at, suspended_reason, suspended_by, archived_at, archived_by`,
+      `${COMPANY_COLUMNS}, suspended_at, suspended_reason, suspended_by, archived_at, archived_by, deletion_started_at`,
     )
     .eq("id", lookup.companyId)
     .maybeSingle();
@@ -462,5 +464,6 @@ export async function platformGetCompany(input: {
     suspendedBy: company.suspended_by,
     archivedAt: company.archived_at,
     archivedBy: company.archived_by,
+    deletionStartedAt: company.deletion_started_at,
   };
 }

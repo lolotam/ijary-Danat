@@ -266,6 +266,27 @@ describe("the platform company status operation", () => {
     expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
   });
 
+  it("refuses to activate a company whose deletion has started, and audits nothing", async () => {
+    const { writes } = installFakeDatabase({
+      "companies:select": { data: SUSPENDED_COMPANY },
+      "companies:update": {
+        error: {
+          message:
+            'new row for relation "companies" violates check constraint "companies_deletion_requires_suspended"',
+        },
+      },
+    });
+
+    await expect(
+      platformSetCompanyStatus({
+        companyId: COMPANY_ID,
+        status: "active",
+        reason: "سُددت الاشتراك",
+      }),
+    ).rejects.toThrow(new Error("COMPANY_DELETION_IN_PROGRESS"));
+    expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
+  });
+
   it.each([
     ["أقصر من الحد الأدنى", "ab"],
     ["أطول من الحد الأقصى", "س".repeat(501)],

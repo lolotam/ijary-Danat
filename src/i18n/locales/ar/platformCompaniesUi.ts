@@ -90,15 +90,23 @@ export const platformCompaniesUi: Record<string, string> = {
 
   "platformCompaniesUi.delete.title": "حذف الشركة نهائياً",
   "platformCompaniesUi.delete.body":
-    "يحذف الشركة وكل حساباتها وبياناتها وملفاتها ولا يمكن التراجع عنه. تُحذف الملفات العامة أولاً، وإن تعذّر حذفها لا يُحذف شيء ويمكنك المحاولة مرة أخرى. رابط الشركة يبقى محجوزاً.",
+    "يحذف الشركة وكل حساباتها وبياناتها وملفاتها ولا يمكن التراجع عنه. بعد التأكيد لا يمكن استعادة الشركة ولا تفعيلها، وتُحذف الملفات العامة أولاً. إن تعذّر حذف بعضها فقد تكون ملفات عامة أخرى حُذفت بالفعل، ويمكنك إعادة المحاولة أو إلغاء الحذف. رابط الشركة يبقى محجوزاً.",
   "platformCompaniesUi.delete.button": "حذف الشركة نهائياً",
   "platformCompaniesUi.delete.blocked":
-    "لا يمكن الحذف: الحذف متاح فقط لشركة موقوفة لا تحمل عقوداً ولا فواتير ولا مدفوعات ولا مصروفات ولا رواتب. أوقف الشركة أو أرشفها أولاً.",
+    "لا يمكن الحذف: الحذف متاح فقط لشركة موقوفة لا تحمل عقوداً ولا فواتير ولا مدفوعات ولا طلبات دفع ولا مصروفات ولا رواتب ولا مستندات أو رسائل مستأجرين. أوقف الشركة أو أرشفها أولاً.",
   "platformCompaniesUi.delete.contracts": "العقود",
   "platformCompaniesUi.delete.invoices": "الفواتير",
+  "platformCompaniesUi.delete.concessionInvoices": "فواتير الامتيازات",
   "platformCompaniesUi.delete.payments": "المدفوعات",
+  "platformCompaniesUi.delete.paymentRequests": "طلبات الدفع",
   "platformCompaniesUi.delete.expenses": "المصروفات",
   "platformCompaniesUi.delete.salaries": "الرواتب",
+  "platformCompaniesUi.delete.renterHistory": "مستندات ورسائل المستأجرين",
+  "platformCompaniesUi.delete.inProgressTitle": "حذف الشركة جارٍ ولم يكتمل",
+  "platformCompaniesUi.delete.inProgressBody":
+    "بدأ حذف هذه الشركة ولم يكتمل، فقد تكون بعض ملفاتها العامة حُذفت بالفعل. لا يمكن استعادتها ولا تفعيلها حتى تعيد محاولة الحذف أو تلغيه. الإلغاء لا يعيد الملفات المحذوفة.",
+  "platformCompaniesUi.delete.retry": "إعادة محاولة الحذف",
+  "platformCompaniesUi.delete.cancelDeletion": "إلغاء الحذف",
   "platformCompaniesUi.delete.confirmLabel": "اكتب اسم الشركة بالعربية أو الإنجليزية للتأكيد",
   "platformCompaniesUi.delete.confirm": "حذف نهائياً",
 

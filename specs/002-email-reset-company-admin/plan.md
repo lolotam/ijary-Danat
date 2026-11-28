@@ -193,8 +193,10 @@ existing no-DELETE-grant assertion still passes.
 `archived: boolean` filter (default false). New
 `src/platform/companyLifecycle.ts`: `platformArchiveCompany({ companyId,
 reason })`, `platformRestoreCompany({ companyId })`,
-`platformDeleteEmptyCompany({ companyId, confirmName })` (RPC, then storage
-cleanup best-effort, then audit). Wrappers in `platformFns.ts` (or a new
+`platformDeleteEmptyCompany({ companyId, confirmName })` (begin-deletion RPC,
+then public-bucket cleanup that aborts on failure, then the delete RPC, then
+private-bucket cleanup best-effort; see spec C3) and
+`platformCancelCompanyDeletion({ companyId })`. Wrappers in `platformFns.ts` (or a new
 `companyLifecycleFns.ts` if `platformFns.ts` would pass 500 lines). Tests.
 
 **C-T3 UI.** Detail page: slug read-only; "أرشفة" / "استعادة" controls; danger
@@ -225,7 +227,7 @@ Amendments D1–D16 in the spec are binding and override earlier sections.
 | 7 | Code consumed though reset failed | P1 | partial | D7: compensate on GoTrue failure; post-change cleanup failures logged, not retried (password already changed; sessions revoke best-effort). |
 | 8 | Subscription immutability trigger blocks delete | P1 | accept | D8: scoped GUC bypass for non-API roles, inventory of all BEFORE DELETE guards. |
 | 9 | Sweep includes retained audit rows | P1 | accept | D9: explicit purge list + classification structure test. |
-| 10 | Identities lost / audit after commit | P1 | partial | D10: capture user ids first, audit inside the transaction. Durable storage-cleanup queue rejected: files sit under an unreachable prefix and the slug is reserved; best-effort + logged. |
+| 10 | Identities lost / audit after commit | P1 | partial | D10: capture user ids first, audit inside the transaction. Durable storage-cleanup queue rejected: public files are removed before the delete (abort and keep the begin-deletion mark on failure); private files sit under an unreachable prefix and the slug is reserved, so they stay best-effort + logged. |
 | 11 | 344 default reroutes existing own senders | P2 | accept | D11 backfill. |
 | 12 | Partial rotation loses unchanged secret | P2 | accept | D12 atomic save with copy-forward. |
 | 13 | Mailbox bypasses sender policy | P2 | accept | D13. |

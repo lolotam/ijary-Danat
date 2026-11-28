@@ -18,6 +18,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 import {
   COMPANY_LIFECYCLE_FAILED,
   platformArchiveCompany,
+  platformCancelCompanyDeletion,
   platformDeleteEmptyCompany,
   platformGetCompanyDeletion,
   platformRestoreCompany,
@@ -33,10 +34,22 @@ const COMPANY_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 const NOW = "2026-02-01T00:00:00.000Z";
 
 /** عدّادات شركة فارغة كما تعيدها `company_delete_blockers`. */
-const NO_BLOCKERS = { contracts: 0, invoices: 0, payments: 0, expenses: 0, salaries: 0 };
+const SQL_NO_BLOCKERS = {
+  contracts: 0,
+  invoices: 0,
+  concession_invoices: 0,
+  payments: 0,
+  payment_requests: 0,
+  expenses: 0,
+  salaries: 0,
+  renter_history: 0,
+};
 
-/** صف شركة موقوفة اسمها «أكمي» / Acme. */
-const SUSPENDED_COMPANY = { status: "suspended", name_ar: "أكمي", name_en: "Acme" };
+/** صف شركة موقوفة لم يبدأ حذفها. */
+const SUSPENDED_COMPANY = { status: "suspended", deletion_started_at: null };
+
+/** ردّ دالة بدء الحذف أو إلغائه حين تنجح. */
+const BEGUN = { data: { company_id: COMPANY_ID, deletion_started_at: NOW }, error: null };
 
 /** نتيجة استدعاء RPC وهمي. */
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -56,7 +69,7 @@ function installRpc(answers: Record<string, RpcResult>, order: string[] = []): v
   });
 }
 
-/** يثبّت قراءة صف الشركة (الحالة والاسمان) كما تقرؤه فحوص الحذف. */
+/** يثبّت قراءة صف الشركة (الحالة وعلامة الحذف) كما تقرؤه منطقة الحذف. */
 function installCompanyRow(row: Record<string, unknown> | null): void {
   mocks.from.mockImplementation(() => {
     const chain: Record<string, unknown> = {};
@@ -197,64 +210,55 @@ describe("the platform company lifecycle operations", () => {
       });
       expect(mocks.from).not.toHaveBeenCalled();
     });
+
+    it("passes a refusal during a deletion in progress on as its code", async () => {
+      installRpc({
+        platform_restore_company: {
+          data: null,
+          error: { message: "COMPANY_DELETION_IN_PROGRESS" },
+        },
+      });
+
+      await expect(platformRestoreCompany({ companyId: COMPANY_ID })).rejects.toThrow(
+        new Error("COMPANY_DELETION_IN_PROGRESS"),
+      );
+    });
   });
 
   describe("platformDeleteEmptyCompany", () => {
     it.each([
-      [
-        "an active company",
-        { ...SUSPENDED_COMPANY, status: "active" },
-        NO_BLOCKERS,
-        "أكمي",
-        "COMPANY_NOT_SUSPENDED",
-      ],
-      [
-        "a company with an expense",
-        SUSPENDED_COMPANY,
-        { ...NO_BLOCKERS, expenses: 1 },
-        "أكمي",
-        "COMPANY_NOT_EMPTY",
-      ],
-      [
-        "a company with a salary",
-        SUSPENDED_COMPANY,
-        { ...NO_BLOCKERS, salaries: 2 },
-        "أكمي",
-        "COMPANY_NOT_EMPTY",
-      ],
-      ["a wrong name", SUSPENDED_COMPANY, NO_BLOCKERS, "Acm", "CONFIRM_NAME_MISMATCH"],
-    ] as const)(
-      "refuses %s before touching storage or the delete function",
-      async (_label, row, blockers, confirmName, code) => {
-        installCompanyRow(row);
-        installRpc({ company_delete_blockers: { data: blockers, error: null } });
-        installFakeStorage();
+      "COMPANY_NOT_SUSPENDED",
+      "COMPANY_NOT_EMPTY",
+      "CONFIRM_NAME_MISMATCH",
+      "PLATFORM_ACTOR_REQUIRED",
+    ])("stops at a %s refusal of the begin function before touching storage", async (code) => {
+      installRpc({ platform_begin_company_deletion: { data: null, error: { message: code } } });
+      installFakeStorage();
 
-        await expect(
-          platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName }),
-        ).rejects.toThrow(new Error(code));
-        expect(mocks.storageFrom).not.toHaveBeenCalled();
-        expect(mocks.rpc).not.toHaveBeenCalledWith(
-          "platform_delete_empty_company",
-          expect.anything(),
-        );
-      },
-    );
+      await expect(
+        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
+      ).rejects.toThrow(new Error(code));
+      expect(mocks.storageFrom).not.toHaveBeenCalled();
+      expect(mocks.rpc).not.toHaveBeenCalledWith(
+        "platform_delete_empty_company",
+        expect.anything(),
+      );
+      expect(mocks.from).not.toHaveBeenCalled();
+    });
 
-    it("aborts with a retryable code before the database when a public file cannot be removed", async () => {
-      installCompanyRow(SUSPENDED_COMPANY);
-      installRpc({ company_delete_blockers: { data: NO_BLOCKERS, error: null } });
-      const calls = installFakeStorage(["landing"]);
+    it("keeps the deletion started and skips the delete when a public file cannot be removed", async () => {
+      const order: string[] = [];
+      installRpc({ platform_begin_company_deletion: BEGUN }, order);
+      const calls = installFakeStorage(["landing"], order);
       const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
       await expect(
         platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
       ).rejects.toThrow(new Error(COMPANY_STORAGE_CLEANUP_FAILED));
 
-      expect(mocks.rpc).not.toHaveBeenCalledWith(
-        "platform_delete_empty_company",
-        expect.anything(),
-      );
+      expect(order[0]).toBe("rpc:platform_begin_company_deletion");
+      expect(order).not.toContain("rpc:platform_delete_empty_company");
+      expect(order).not.toContain("rpc:platform_cancel_company_deletion");
       const touched = [...new Set(calls.map((call) => call.bucket))].sort();
       expect(touched).toEqual([...PUBLIC_COMPANY_STORAGE_BUCKETS].sort());
       expect(log).toHaveBeenCalledWith(COMPANY_STORAGE_CLEANUP_FAILED, {
@@ -264,12 +268,11 @@ describe("the platform company lifecycle operations", () => {
       expect(JSON.stringify(log.mock.calls)).not.toContain("signed-url secret");
     });
 
-    it("removes public files, then deletes in the database, then removes private files", async () => {
-      installCompanyRow(SUSPENDED_COMPANY);
+    it("begins, removes public files, deletes, then removes private files, passing the name as typed", async () => {
       const order: string[] = [];
       installRpc(
         {
-          company_delete_blockers: { data: NO_BLOCKERS, error: null },
+          platform_begin_company_deletion: BEGUN,
           platform_delete_empty_company: { data: null, error: null },
         },
         order,
@@ -278,17 +281,22 @@ describe("the platform company lifecycle operations", () => {
 
       await platformDeleteEmptyCompany({
         companyId: COMPANY_ID.toUpperCase(),
-        confirmName: " أكمي ",
+        confirmName: "\u00a0أكمي ",
       });
 
-      expect(mocks.rpc).toHaveBeenCalledWith("platform_delete_empty_company", {
+      const expectedArgs = {
         p_company_id: COMPANY_ID.toUpperCase(),
-        p_confirm_name: "أكمي",
+        p_confirm_name: "\u00a0أكمي ",
         p_actor_id: ADMIN_ID,
-      });
+      };
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_begin_company_deletion", expectedArgs);
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_delete_empty_company", expectedArgs);
+      expect(mocks.from).not.toHaveBeenCalled();
+      const beginAt = order.indexOf("rpc:platform_begin_company_deletion");
       const deleteAt = order.indexOf("rpc:platform_delete_empty_company");
+      expect(beginAt).toBe(0);
       for (const bucket of PUBLIC_COMPANY_STORAGE_BUCKETS) {
-        expect(order.indexOf(`remove:${bucket}`)).toBeGreaterThanOrEqual(0);
+        expect(order.indexOf(`remove:${bucket}`)).toBeGreaterThan(beginAt);
         expect(order.indexOf(`remove:${bucket}`)).toBeLessThan(deleteAt);
       }
       for (const bucket of PRIVATE_COMPANY_STORAGE_BUCKETS) {
@@ -303,9 +311,8 @@ describe("the platform company lifecycle operations", () => {
     });
 
     it("still succeeds when a private file cannot be removed after the delete", async () => {
-      installCompanyRow(SUSPENDED_COMPANY);
       installRpc({
-        company_delete_blockers: { data: NO_BLOCKERS, error: null },
+        platform_begin_company_deletion: BEGUN,
         platform_delete_empty_company: { data: null, error: null },
       });
       installFakeStorage(["backups"]);
@@ -320,37 +327,100 @@ describe("the platform company lifecycle operations", () => {
       });
     });
 
-    it("passes a refusal of the database function on as its code", async () => {
-      installCompanyRow(SUSPENDED_COMPANY);
-      installRpc({
-        company_delete_blockers: { data: NO_BLOCKERS, error: null },
-        platform_delete_empty_company: { data: null, error: { message: "COMPANY_NOT_EMPTY" } },
-      });
-      installFakeStorage();
+    it("passes a refusal of the delete function on as its code and skips private cleanup", async () => {
+      const order: string[] = [];
+      installRpc(
+        {
+          platform_begin_company_deletion: BEGUN,
+          platform_delete_empty_company: {
+            data: null,
+            error: { message: "COMPANY_DELETION_NOT_STARTED" },
+          },
+        },
+        order,
+      );
+      installFakeStorage([], order);
 
       await expect(
         platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
-      ).rejects.toThrow(new Error("COMPANY_NOT_EMPTY"));
+      ).rejects.toThrow(new Error("COMPANY_DELETION_NOT_STARTED"));
+      for (const bucket of PRIVATE_COMPANY_STORAGE_BUCKETS) {
+        expect(order).not.toContain(`remove:${bucket}`);
+      }
+    });
+  });
+
+  describe("platformCancelCompanyDeletion", () => {
+    it("cancels through the audited database function", async () => {
+      installRpc({ platform_cancel_company_deletion: BEGUN });
+
+      await expect(platformCancelCompanyDeletion({ companyId: COMPANY_ID })).resolves.toEqual({
+        companyId: COMPANY_ID,
+      });
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_cancel_company_deletion", {
+        p_company_id: COMPANY_ID,
+        p_actor_id: ADMIN_ID,
+      });
+    });
+
+    it("hides the text of an unexpected failure behind one code", async () => {
+      installRpc({
+        platform_cancel_company_deletion: { data: null, error: { message: "secret detail" } },
+      });
+
+      await expect(platformCancelCompanyDeletion({ companyId: COMPANY_ID })).rejects.toThrow(
+        new Error(COMPANY_LIFECYCLE_FAILED),
+      );
     });
   });
 
   describe("platformGetCompanyDeletion", () => {
     it.each([
-      ["a suspended company with no records", SUSPENDED_COMPANY, NO_BLOCKERS, true],
+      ["a suspended company with no records", SUSPENDED_COMPANY, SQL_NO_BLOCKERS, true],
       [
-        "a suspended company with a salary",
+        "a suspended company with a concession invoice",
         SUSPENDED_COMPANY,
-        { ...NO_BLOCKERS, salaries: 1 },
+        { ...SQL_NO_BLOCKERS, concession_invoices: 1 },
         false,
       ],
-      ["an empty active company", { ...SUSPENDED_COMPANY, status: "active" }, NO_BLOCKERS, false],
+      [
+        "a suspended company with renter messages",
+        SUSPENDED_COMPANY,
+        { ...SQL_NO_BLOCKERS, renter_history: 2 },
+        false,
+      ],
+      [
+        "an empty active company",
+        { ...SUSPENDED_COMPANY, status: "active" },
+        SQL_NO_BLOCKERS,
+        false,
+      ],
     ] as const)("answers %s", async (_label, row, blockers, canDelete) => {
       installCompanyRow(row);
       installRpc({ company_delete_blockers: { data: blockers, error: null } });
 
-      await expect(platformGetCompanyDeletion({ companyId: COMPANY_ID })).resolves.toEqual({
-        canDelete,
-        blockers,
+      const state = await platformGetCompanyDeletion({ companyId: COMPANY_ID });
+      expect(state.canDelete).toBe(canDelete);
+      expect(state.blockers).toEqual({
+        contracts: blockers.contracts,
+        invoices: blockers.invoices,
+        concessionInvoices: blockers.concession_invoices,
+        payments: blockers.payments,
+        paymentRequests: blockers.payment_requests,
+        expenses: blockers.expenses,
+        salaries: blockers.salaries,
+        renterHistory: blockers.renter_history,
+      });
+      expect(state.deletionStartedAt).toBeNull();
+    });
+
+    it("reports a deletion in progress", async () => {
+      installCompanyRow({ ...SUSPENDED_COMPANY, deletion_started_at: NOW });
+      installRpc({ company_delete_blockers: { data: SQL_NO_BLOCKERS, error: null } });
+
+      await expect(platformGetCompanyDeletion({ companyId: COMPANY_ID })).resolves.toMatchObject({
+        canDelete: true,
+        deletionStartedAt: NOW,
       });
     });
   });

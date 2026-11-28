@@ -55,9 +55,12 @@ function PortalAuthPage() {
   // Only reject non-tenant accounts that signed in HERE; a staff session that
   // merely visits this page must not be silently signed out.
   const attemptedHere = useRef(false);
+  // True while a sign-in is still being checked against this host's company;
+  // see the same flag in src/routes/auth.tsx for why the redirect waits for it.
+  const [verifying, setVerifying] = useState(false);
 
   useEffect(() => {
-    if (loading || !user || !identity.data) return;
+    if (verifying || loading || !user || !identity.data) return;
     if (identity.data.isTenant) {
       if (redirect) {
         window.location.assign(redirect);
@@ -73,7 +76,7 @@ function PortalAuthPage() {
         setError(t("portalAuth.error.notTenant"));
       });
     }
-  }, [identity.data, loading, navigate, redirect, signOut, t, user]);
+  }, [identity.data, loading, navigate, redirect, signOut, t, user, verifying]);
 
   const isStaffSession = Boolean(user && identity.data?.isStaff && !identity.data.isTenant);
 
@@ -85,7 +88,10 @@ function PortalAuthPage() {
     setError(null);
     setSubmitting(true);
     attemptedHere.current = true;
-    const { error: err } = await signInWithPassword(identifier, password);
+    setVerifying(true);
+    const { error: err } = await signInWithPassword(identifier, password).finally(() =>
+      setVerifying(false),
+    );
     if (err) {
       attemptedHere.current = false;
       setSubmitting(false);

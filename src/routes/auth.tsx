@@ -46,6 +46,12 @@ function AuthPage() {
   // Only reject non-staff accounts that signed in HERE; a tenant session that
   // merely visits this page must not be silently signed out.
   const attemptedHere = useRef(false);
+  // True while a sign-in is still being checked against this host's company.
+  // GoTrue's session lands before that check finishes; acting on it would
+  // route another company's account into /admin for a moment, and the trip
+  // back remounts this page — dropping the "invalid credentials" message a
+  // wrong password shows, which tells the visitor the account exists elsewhere.
+  const [verifying, setVerifying] = useState(false);
 
   // This page is for managerial users only. Staff sessions go to the admin
   // shell; tenant credentials submitted here are rejected and signed out —
@@ -54,7 +60,7 @@ function AuthPage() {
     user && identity.data && !identity.data.isStaff && identity.data.isTenant,
   );
   useEffect(() => {
-    if (loading || !user || identity.isError || !identity.data) return;
+    if (verifying || loading || !user || identity.isError || !identity.data) return;
     if (identity.data.isStaff) {
       navigate({ to: "/admin" });
       return;
@@ -66,7 +72,7 @@ function AuthPage() {
         setError(t("auth.error.notStaff"));
       });
     }
-  }, [identity.data, identity.isError, loading, navigate, signOut, t, user]);
+  }, [identity.data, identity.isError, loading, navigate, signOut, t, user, verifying]);
 
   /**
    * يرسّل بيانات الدخول ويخطر̈ رسالة الخطأ المناسبة لكل سبب فشل.
@@ -76,7 +82,10 @@ function AuthPage() {
     setError(null);
     setSubmitting(true);
     attemptedHere.current = true;
-    const { error: err } = await signInWithPassword(identifier, password);
+    setVerifying(true);
+    const { error: err } = await signInWithPassword(identifier, password).finally(() =>
+      setVerifying(false),
+    );
     if (err) {
       attemptedHere.current = false;
       setSubmitting(false);

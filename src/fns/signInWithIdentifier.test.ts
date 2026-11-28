@@ -181,6 +181,24 @@ describe("signInWithIdentifier", () => {
     });
   });
 
+  // Regression (quickstart Phase 2 step 3, 2026-11-28): a company's first admin
+  // is created from the platform panel with a username and no contact email.
+  // The lookup dropped any profile without one, so the synthetic address was
+  // never tried and the temporary password answered "invalid credentials".
+  it("signs in an account that has no contact email through its synthetic address", async () => {
+    const firstAdmin = "33333333-3333-4333-8333-333333333333";
+    stageProfiles([{ id: firstAdmin, email: null, is_active: true }]);
+    stageAuthAccounts({ [syntheticAuthEmail(firstAdmin)]: { userId: firstAdmin, password: "pw" } });
+
+    const result = await callHandler({ identifier: "admin", password: "pw" });
+
+    expect(result).toEqual({
+      ok: true,
+      accessToken: `access-${firstAdmin}`,
+      refreshToken: `refresh-${firstAdmin}`,
+    });
+  });
+
   it("still signs in a legacy account through its stored address once the synthetic one fails", async () => {
     // Accounts created before synthetic auth emails hold a real (or
     // `@users.local`) address in GoTrue. They keep signing in through it until

@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/provider";
@@ -23,7 +23,8 @@ import { acceptSupportSessionToken } from "@/platform/supportSessionFns";
  * The client refuses a session without a refresh token, so the impersonation
  * token stands in for one. It is not a GoTrue refresh token and can never be
  * exchanged, so the session ends with the token itself instead of being
- * renewed past the sixty minutes the platform allows.
+ * renewed past the sixty minutes the platform allows (see
+ * `SUPPORT_SESSION_TTL_SECONDS` in `src/platform/supportSession.ts`).
  */
 const NO_REFRESH_TOKEN = "support-session-no-refresh";
 /** حالة صفحة الدخول إلى جلسة الدعم. */
@@ -78,9 +79,15 @@ function SupportSessionPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
   const [state, setState] = useState<SupportSessionPageState>("opening");
+  // Found in the quickstart Phase 5 local check (2026-11-28): the effect read
+  // the token and cleared the fragment, so a second run of it (StrictMode, or a
+  // new `navigate` identity) found no token and showed "no token", while the
+  // first run's answer was thrown away by its cleanup. The token is read once.
+  const startedRef = useRef(false);
 
   useEffect(() => {
-    let cancelled = false;
+    if (startedRef.current) return;
+    startedRef.current = true;
 
     /**
      * يقرأ الرمز، ويطلب قبوله من الخادم، ثم يفتح جلسة الشركة.
@@ -95,7 +102,6 @@ function SupportSessionPage() {
         }
 
         const opened = await openSupportSession(token);
-        if (cancelled) return;
         if (!opened) {
           setState("refused");
           return;
@@ -106,14 +112,11 @@ function SupportSessionPage() {
         // A refused or unreachable server ends in the same answer: the page
         // says the session did not open, and says nothing about why.
         console.error("[support-session] opening the session failed:", error);
-        if (!cancelled) setState("refused");
+        setState("refused");
       }
     }
 
     void openSession();
-    return () => {
-      cancelled = true;
-    };
   }, [navigate]);
 
   return (

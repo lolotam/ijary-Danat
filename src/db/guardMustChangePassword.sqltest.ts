@@ -93,6 +93,13 @@ describe("migration 316 - a user cannot clear their own must-change-password fla
       const userId = await seedCompanyUser(client, companyId, "collector");
       await flagUser(client, userId);
 
+      // Regression (quickstart Phase 2 step 3, 2026-11-28): `flagUser` fired the
+      // trigger as the owner, and plpgsql kept that plan with `auth.uid()`
+      // already resolved, so this update never looked the name up in schema
+      // `auth` — which company_service may not use. A fresh connection does,
+      // and the real password change failed with "permission denied for
+      // schema auth". Dropping cached plans makes this update parse like one.
+      await client.query("discard plans");
       await client.query("select set_config('role', 'company_service', true)");
       await client.query(`update public.profiles set must_change_password = false where id = $1`, [
         userId,

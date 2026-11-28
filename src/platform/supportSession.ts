@@ -15,13 +15,16 @@ import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
  */
 
 /**
- * مدة صلاحية جلسة الدعم بالثواني (15 دقيقة).
+ * مدة صلاحية جلسة الدعم بالثواني (60 دقيقة).
  *
- * T201 F1: was 60 minutes. The token is a bearer credential for the target
+ * T201 F1: was 60 minutes, then cut to 15. The token is a bearer credential for the target
  * user with no refresh and no server-side revocation at GoTrue, so its life is
  * the exposure window if it leaks; a support task is started again if needed.
+ * T206 (2026-11-28): the owner restored 60 minutes, matching the spec, with
+ * that exposure window explained. Ending the session revokes the token at
+ * once, because `current_company_id()` refuses an ended session.
  */
-const SUPPORT_SESSION_TTL_SECONDS = 15 * 60;
+const SUPPORT_SESSION_TTL_SECONDS = 60 * 60;
 
 /** رمز الخطأ عند استهداف مستخدم لا ينتمي إلى الشركة المحددة أو غير نشط. */
 export const TARGET_USER_NOT_IN_COMPANY = "TARGET_USER_NOT_IN_COMPANY";
@@ -81,7 +84,7 @@ export function requireJwtSecret(): Uint8Array {
  *
  * Refuses empty reasons, suspended companies, and target users outside the
  * company. The token carries `impersonator` and `impersonation_session` claims
- * and expires with the database row after 15 minutes.
+ * and expires with the database row after 60 minutes.
  */
 export async function platformStartSupportSession(input: {
   companyId: string;

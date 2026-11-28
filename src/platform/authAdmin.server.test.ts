@@ -7,6 +7,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: {
+    // Like supabase-js, `rpc` works only when called on the client: it reaches
+    // its PostgREST builder through `this`.
+    rest: { revoked: [] as string[] },
+    rpc(this: { rest: { revoked: string[] } }, _fn: string, args: { _user_id: string }) {
+      this.rest.revoked.push(args._user_id);
+      return Promise.resolve({ data: null, error: null });
+    },
     auth: {
       admin: {
         createUser: mocks.createUser,
@@ -17,8 +24,20 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   },
 }));
 
-import { createAuthUser, updateAuthUserById } from "./authAdmin.server";
+import { createAuthUser, signOutAuthUser, updateAuthUserById } from "./authAdmin.server";
 import { syntheticAuthEmail } from "@/auth/loginIdentity";
+
+// Regression (quickstart Phase 2 step 3, 2026-11-28): the forced password
+// change failed after writing the new password, because the RPC was called
+// detached from the client and could not reach `this.rest`.
+describe("signOutAuthUser", () => {
+  it("revokes the user's sessions through the service-role client", async () => {
+    await expect(signOutAuthUser("a0000000-0000-4000-8000-000000000001")).resolves.toEqual({
+      data: null,
+      error: null,
+    });
+  });
+});
 
 describe("createAuthUser", () => {
   beforeEach(() => {

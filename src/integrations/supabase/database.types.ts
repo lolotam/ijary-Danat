@@ -2231,7 +2231,7 @@ export interface Database {
           company_id: string;
           created_at: string;
           id: number;
-          kind: "request" | "send" | "reset";
+          kind: "request" | "send" | "reset" | "ambiguous";
         };
         Insert: {
           account_key: string;
@@ -2239,7 +2239,7 @@ export interface Database {
           company_id: string;
           created_at?: string;
           id?: number;
-          kind: "request" | "send" | "reset";
+          kind: "request" | "send" | "reset" | "ambiguous";
         };
         Update: {
           account_key?: string;
@@ -2247,7 +2247,7 @@ export interface Database {
           company_id?: string;
           created_at?: string;
           id?: number;
-          kind?: "request" | "send" | "reset";
+          kind?: "request" | "send" | "reset" | "ambiguous";
         };
         Relationships: [];
       };
@@ -2307,21 +2307,21 @@ export interface Database {
           client_ip: string | null;
           created_at: string;
           id: number;
-          kind: "request" | "send" | "reset";
+          kind: "request" | "send" | "reset" | "ambiguous";
         };
         Insert: {
           account_key: string;
           client_ip?: string | null;
           created_at?: string;
           id?: number;
-          kind: "request" | "send" | "reset";
+          kind: "request" | "send" | "reset" | "ambiguous";
         };
         Update: {
           account_key?: string;
           client_ip?: string | null;
           created_at?: string;
           id?: number;
-          kind?: "request" | "send" | "reset";
+          kind?: "request" | "send" | "reset" | "ambiguous";
         };
         Relationships: [];
       };
@@ -3470,14 +3470,14 @@ export interface Database {
       consume_password_reset_code: {
         Args: { p_id: string; p_code_hash: string };
         Returns: {
-          status: "ok" | "invalid" | "locked" | "expired" | "consumed";
+          status: "ok" | "invalid" | "locked" | "expired" | "consumed" | "held";
           user_id: string | null;
         }[];
       };
       consume_platform_password_reset_code: {
         Args: { p_id: string; p_code_hash: string };
         Returns: {
-          status: "ok" | "invalid" | "locked" | "expired" | "consumed";
+          status: "ok" | "invalid" | "locked" | "expired" | "consumed" | "held";
           user_id: string | null;
         }[];
       };
@@ -3485,10 +3485,27 @@ export interface Database {
       consume_password_reset_token: {
         Args: { p_token_hash: string };
         Returns: {
-          status: "ok" | "invalid" | "expired" | "consumed";
+          status: "ok" | "invalid" | "expired" | "consumed" | "held";
           user_id: string | null;
           token_id: string | null;
         }[];
+      };
+      /** Migration 345 — يسجل نتيجة GoTrue غامضة فيبدأ انتظار دقيقتين (D7). */
+      record_password_reset_ambiguous: {
+        Args: { p_user_id: string };
+        Returns: undefined;
+      };
+      record_platform_password_reset_ambiguous: {
+        Args: { p_user_id: string };
+        Returns: undefined;
+      };
+      password_reset_held: {
+        Args: { p_user_id: string };
+        Returns: boolean;
+      };
+      platform_password_reset_held: {
+        Args: { p_user_id: string };
+        Returns: boolean;
       };
       record_password_reset_success: {
         Args: { p_user_id: string };

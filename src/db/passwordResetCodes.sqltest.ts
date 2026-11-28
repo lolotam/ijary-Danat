@@ -262,6 +262,53 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
       expect((await consumeAs(client, A.id, id, "good-hash")).status).toBe("consumed");
     });
   });
+
+  test("an ambiguous outcome holds every consume of that user for two minutes", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const code = await insertCode(client, A.id, A.users.admin.id);
+      const token = await insertToken(client, A.id, A.users.admin.id, "token-hash-held");
+      await runAsCompanyService(client, A.id, () =>
+        client.query(`select public.record_password_reset_ambiguous($1)`, [A.users.admin.id]),
+      );
+
+      expect((await consumeAs(client, A.id, code, "good-hash")).status).toBe("held");
+      const tokenStatus = await runAsCompanyService(client, A.id, async () => {
+        const { rows } = await client.query<{ status: string }>(
+          `select status from public.consume_password_reset_token($1)`,
+          ["token-hash-held"],
+        );
+        return rows[0].status;
+      });
+      expect(tokenStatus).toBe("held");
+      await actAsSuperuser(client);
+      expect(await recoveryState(client, code, token)).toEqual({
+        codeConsumed: false,
+        tokenUsed: false,
+      });
+    });
+  });
+
+  test("the hold ends after two minutes and never reaches another company", async () => {
+    await withRollback(async (client) => {
+      const { A, B } = await seedTwoCompanies(client);
+      const code = await insertCode(client, A.id, A.users.admin.id);
+      await runAsCompanyService(client, B.id, () =>
+        client.query(`select public.record_password_reset_ambiguous($1)`, [A.users.admin.id]),
+      );
+      await runAsCompanyService(client, A.id, () =>
+        client.query(`select public.record_password_reset_ambiguous($1)`, [A.users.admin.id]),
+      );
+      await actAsSuperuser(client);
+      await client.query(
+        `update public.password_reset_events set created_at = now() - interval '3 minutes'
+          where company_id = $1 and kind = 'ambiguous'`,
+        [A.id],
+      );
+
+      expect((await consumeAs(client, A.id, code, "good-hash")).status).toBe("ok");
+    });
+  });
 });
 
 describe("password reset rate limits (migration 345, D5)", () => {
@@ -375,6 +422,28 @@ describe("browser roles and the platform tables (migration 345)", () => {
       await actAsSuperuser(client);
       expect(first.rows[0]).toEqual({ status: "ok", user_id: A.users.admin.id });
       expect(second.rows[0].status).toBe("consumed");
+    });
+  });
+
+  test("an ambiguous platform outcome holds the next platform consume", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const { rows } = await client.query<{ id: string }>(
+        `insert into public.platform_password_reset_codes
+           (user_id, identifier_hash, code_hash, expires_at)
+         values ($1, 'ih', 'good-hash', now() + interval '10 minutes') returning id`,
+        [A.users.admin.id],
+      );
+      await actAs(client, "service_role");
+      await client.query(`select public.record_platform_password_reset_ambiguous($1)`, [
+        A.users.admin.id,
+      ]);
+      const held = await client.query<ConsumeResult>(
+        `select * from public.consume_platform_password_reset_code($1, 'good-hash')`,
+        [rows[0].id],
+      );
+      await actAsSuperuser(client);
+      expect(held.rows[0].status).toBe("held");
     });
   });
 });

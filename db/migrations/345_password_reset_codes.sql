@@ -24,7 +24,10 @@
 --     tokens, so of two concurrent recovery attempts for one user only one can
 --     reach the password update. `unconsume_password_reset_code` reopens a
 --     request only after a definitive GoTrue refusal, and only when no 'reset'
---     event for that user was logged since the consume.
+--     event for that user was logged since the consume. An ambiguous GoTrue
+--     outcome (timeout, network, 5xx) logs an 'ambiguous' event; for two
+--     minutes every consume of that user returns 'held', so a late commit of
+--     the earlier update cannot land after a newer reset.
 --   - Company tables are reachable only through `company_service` (no grant to
 --     `anon` / `authenticated`), with hoisted `current_company_id()` policies.
 --     Platform tables have no `company_id` and are reachable only through
@@ -33,6 +36,10 @@
 --     what it can touch, so no definer allow-list entry is needed.
 --
 -- Rollback:
+--   drop function if exists public.record_password_reset_ambiguous(uuid);
+--   drop function if exists public.record_platform_password_reset_ambiguous(uuid);
+--   drop function if exists public.password_reset_held(uuid);
+--   drop function if exists public.platform_password_reset_held(uuid);
 --   drop function if exists public.lock_password_reset_user(text, uuid);
 --   drop function if exists public.consume_password_reset_token(text);
 --   drop function if exists public.record_password_reset_success(uuid);
@@ -119,8 +126,9 @@ create table if not exists public.password_reset_events (
   id          bigint generated always as identity primary key,
   company_id  uuid not null references public.companies(id) on delete cascade,
   -- 'request': step 1 (limited per IP); 'send': a code sent (limited per account);
-  -- 'reset': a password actually changed through a reset (guards the D7 compensation).
-  kind        text not null check (kind in ('request', 'send', 'reset')),
+  -- 'reset': a password actually changed through a reset (guards the D7 compensation);
+  -- 'ambiguous': a GoTrue update timed out or failed unclearly (starts the D7 hold).
+  kind        text not null check (kind in ('request', 'send', 'reset', 'ambiguous')),
   -- user id for a real account, identifier hash for a decoy (D5).
   account_key text not null check (length(account_key) between 1 and 200),
   client_ip   text check (length(client_ip) <= 100),
@@ -196,7 +204,7 @@ create policy platform_password_reset_codes_service_role_all on public.platform_
 
 create table if not exists public.platform_password_reset_events (
   id          bigint generated always as identity primary key,
-  kind        text not null check (kind in ('request', 'send', 'reset')),
+  kind        text not null check (kind in ('request', 'send', 'reset', 'ambiguous')),
   account_key text not null check (length(account_key) between 1 and 200),
   client_ip   text check (length(client_ip) <= 100),
   created_at  timestamptz not null default now()
@@ -353,11 +361,77 @@ as $$
 $$;
 
 /*
+ * يخبر هل المستخدم في فترة الانتظار بعد نتيجة غامضة من GoTrue (D7)، داخل الشركة.
+ *
+ * A timed-out GoTrue update may still commit after the caller gave up. For two
+ * minutes (far above the 10 s timeout the server sets on that call) no new
+ * consume of that user's code or link is accepted, so a late write of the
+ * earlier attempt can never land after a newer reset.
+ */
+create or replace function public.password_reset_held(p_user_id uuid)
+returns boolean
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.password_reset_events e
+     where e.company_id = (select public.current_company_id())
+       and e.kind = 'ambiguous'
+       and e.account_key = p_user_id::text
+       and e.created_at > now() - interval '2 minutes');
+$$;
+
+/*
+ * يخبر هل مشرف المنصة في فترة الانتظار بعد نتيجة غامضة من GoTrue (D7).
+ */
+create or replace function public.platform_password_reset_held(p_user_id uuid)
+returns boolean
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.platform_password_reset_events e
+     where e.kind = 'ambiguous'
+       and e.account_key = p_user_id::text
+       and e.created_at > now() - interval '2 minutes');
+$$;
+
+/*
+ * يسجل نتيجة غامضة لتحديث كلمة مرور مستخدم الشركة، فتبدأ فترة الانتظار (D7).
+ */
+create or replace function public.record_password_reset_ambiguous(p_user_id uuid)
+returns void
+language sql
+security invoker
+set search_path = public
+as $$
+  insert into public.password_reset_events (company_id, kind, account_key)
+  values ((select public.current_company_id()), 'ambiguous', p_user_id::text);
+$$;
+
+/*
+ * يسجل نتيجة غامضة لتحديث كلمة مرور مشرف المنصة، فتبدأ فترة الانتظار (D7).
+ */
+create or replace function public.record_platform_password_reset_ambiguous(p_user_id uuid)
+returns void
+language sql
+security invoker
+set search_path = public
+as $$
+  insert into public.platform_password_reset_events (kind, account_key)
+  values ('ambiguous', p_user_id::text);
+$$;
+
+/*
  * يتحقق من رمز طلب الاستعادة ذرّياً: يقفل المستخدم ثم الصف، يرفض المستهلك والمقفل
  * والمنتهي، ويزيد المحاولات عند الخطأ ويقفل الطلب عند الخطأ الخامس، وعند النجاح
  * يستهلكه ويُبطل بقية رموز المستخدم وروابطه المفتوحة ويعيد معرّف المستخدم.
  *
- * Status: 'ok' | 'invalid' | 'locked' | 'expired' | 'consumed'. A row of
+ * Status: 'ok' | 'invalid' | 'locked' | 'expired' | 'consumed' | 'held'. A row of
  * another company is invisible under RLS and reads as 'invalid', exactly like
  * an unknown id. A decoy row has no `code_hash` or user, so it can only fail.
  * The user lock is taken before the row lock, the order every function here
@@ -379,6 +453,10 @@ begin
    where c.id = p_id and c.company_id = v_company;
   if v_user is not null then
     perform public.lock_password_reset_user('company', v_user);
+    if public.password_reset_held(v_user) then
+      return query select 'held'::text, null::uuid;
+      return;
+    end if;
   end if;
 
   select * into v_row
@@ -430,7 +508,7 @@ $$;
  * يستهلك رابط استعادة كلمة المرور المرسل بالبريد ذرّياً تحت قفل المستخدم نفسه،
  * ويُبطل بقية روابط المستخدم ورموزه المفتوحة (D6/D7).
  *
- * Status: 'ok' | 'invalid' | 'expired' | 'consumed'. The token is found by its
+ * Status: 'ok' | 'invalid' | 'expired' | 'consumed' | 'held'. The token is found by its
  * hash (unique index of migration 314); RLS limits it to the request company.
  */
 create or replace function public.consume_password_reset_token(p_token_hash text)
@@ -452,6 +530,10 @@ begin
     return;
   end if;
   perform public.lock_password_reset_user('company', v_user);
+  if public.password_reset_held(v_user) then
+    return query select 'held'::text, null::uuid, null::uuid;
+    return;
+  end if;
 
   select * into v_row
     from public.password_reset_tokens t
@@ -554,6 +636,10 @@ begin
   select c.user_id into v_user from public.platform_password_reset_codes c where c.id = p_id;
   if v_user is not null then
     perform public.lock_password_reset_user('platform', v_user);
+    if public.platform_password_reset_held(v_user) then
+      return query select 'held'::text, null::uuid;
+      return;
+    end if;
   end if;
 
   select * into v_row from public.platform_password_reset_codes c where c.id = p_id for update;
@@ -656,6 +742,10 @@ grant execute on function public.consume_password_reset_code(uuid, text) to comp
 grant execute on function public.consume_password_reset_token(text) to company_service;
 grant execute on function public.record_password_reset_success(uuid) to company_service;
 grant execute on function public.unconsume_password_reset_code(uuid) to company_service;
+revoke execute on function public.record_password_reset_ambiguous(uuid) from public, anon, authenticated;
+revoke execute on function public.password_reset_held(uuid) from public, anon, authenticated;
+grant execute on function public.record_password_reset_ambiguous(uuid) to company_service;
+grant execute on function public.password_reset_held(uuid) to company_service;
 
 revoke execute on function public.reserve_platform_password_reset_slot(text, text, text)
   from public, anon, authenticated, company_service;
@@ -669,3 +759,9 @@ grant execute on function public.reserve_platform_password_reset_slot(text, text
 grant execute on function public.consume_platform_password_reset_code(uuid, text) to service_role;
 grant execute on function public.record_platform_password_reset_success(uuid) to service_role;
 grant execute on function public.unconsume_platform_password_reset_code(uuid) to service_role;
+revoke execute on function public.record_platform_password_reset_ambiguous(uuid)
+  from public, anon, authenticated, company_service;
+revoke execute on function public.platform_password_reset_held(uuid)
+  from public, anon, authenticated, company_service;
+grant execute on function public.record_platform_password_reset_ambiguous(uuid) to service_role;
+grant execute on function public.platform_password_reset_held(uuid) to service_role;

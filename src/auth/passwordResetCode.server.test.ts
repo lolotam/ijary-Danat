@@ -5,8 +5,10 @@ import {
   generateResetCode,
   hashResetCode,
   hashResetIdentifier,
+  identifierHints,
   isDeliverableEmail,
   normalizeResetIdentifier,
+  runWithinDeadline,
   withResponseFloor,
   type FloorClock,
 } from "@/auth/passwordResetCode.server";
@@ -137,12 +139,68 @@ describe("decoyChannels", () => {
     ]);
   });
 
-  it("invents plausible masks for a username", () => {
-    const [email] = decoyFor("ghost", ["email"]);
-    const [phone] = decoyFor("ghost", ["whatsapp"]);
+  it("shows the generic label for a username, as a real username does", () => {
+    expect(decoyFor("ghost", BOTH).every((c) => c.masked === null)).toBe(true);
+  });
+});
 
-    expect(email.masked).toMatch(/^[a-z]\*\*\*@(gmail|hotmail|outlook|yahoo|icloud)\.com$/);
-    expect(phone.masked).toMatch(/^\*{4}\d{4}$/);
+describe("identifierHints", () => {
+  it("masks only the channel the typed identifier describes", () => {
+    expect(identifierHints("owner@danat.com", BOTH)).toEqual([
+      { channel: "email", masked: "o***@danat.com" },
+      { channel: "whatsapp", masked: null },
+    ]);
+    expect(identifierHints("51234567", BOTH)).toEqual([
+      { channel: "email", masked: null },
+      { channel: "whatsapp", masked: "****4567" },
+    ]);
+  });
+
+  it("never masks anything for a username", () => {
+    expect(identifierHints("owner", BOTH)).toEqual([
+      { channel: "email", masked: null },
+      { channel: "whatsapp", masked: null },
+    ]);
+  });
+});
+
+describe("runWithinDeadline", () => {
+  it("returns as soon as the task finishes", async () => {
+    const task = vi.fn(async () => "done");
+
+    await runWithinDeadline("send", task, 1000);
+
+    expect(task).toHaveBeenCalledOnce();
+  });
+
+  it("stops waiting at the deadline while the task keeps running in the background", async () => {
+    let finish: () => void = () => {};
+    let finished = false;
+    const task = () =>
+      new Promise<void>((resolve) => {
+        finish = () => {
+          finished = true;
+          resolve();
+        };
+      });
+
+    await runWithinDeadline("send", task, 5);
+
+    expect(finished).toBe(false);
+    finish();
+    expect(finished).toBe(true);
+  });
+
+  it("swallows a failing task and logs only a fixed code", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      runWithinDeadline("send", async () => Promise.reject(new Error("secret 123456")), 1000),
+    ).resolves.toBeUndefined();
+
+    expect(error).toHaveBeenCalledWith("[password-reset] send failed: DELIVERY_TASK_FAILED");
+    expect(JSON.stringify(error.mock.calls)).not.toContain("123456");
+    error.mockRestore();
   });
 });
 

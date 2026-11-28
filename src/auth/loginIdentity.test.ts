@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   classifyIdentifier,
+  kuwaitE164,
   loginIdentifierToEmail,
   nationalPhoneDigits,
   syntheticAuthEmail,
@@ -80,4 +81,20 @@ describe("classifyIdentifier", () => {
   ])("%s is a %s", (input, expected) => {
     expect(classifyIdentifier(input)).toBe(expected);
   });
+});
+
+describe("kuwaitE164", () => {
+  test.each(["51234567", "+965 5123 4567", "00965-51234567", "965 51234567"])(
+    "normalizes %s to +96551234567",
+    (input) => {
+      expect(kuwaitE164(input)).toBe("+96551234567");
+    },
+  );
+
+  test.each(["1234567", "+44 7700 900123", "9655123456789", "", null])(
+    "refuses %s, which is not a Kuwaiti mobile",
+    (input) => {
+      expect(kuwaitE164(input)).toBeNull();
+    },
+  );
 });

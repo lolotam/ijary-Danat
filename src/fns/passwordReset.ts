@@ -13,10 +13,11 @@ import { assertNotSupportSession } from "@/company/supportSessionGuard";
 import { enqueueNotification } from "@/fns/enqueueNotification";
 import { loadTemplateCopy } from "@/fns/loadTemplateCopy";
 import {
+  cleanUpAfterReset,
   clearMustChangePassword,
   holdAmbiguousReset,
   resolveAccountId,
-  revokeOpenTokens,
+  revokeOpenResetCredentials,
 } from "@/fns/passwordResetAccount.server";
 import { recordFailedLoginAttempt } from "@/fns/loginAudit";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -359,9 +360,48 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
   });
 
 /**
+ * يحرّر حجز «قيد التنفيذ» الذي كتبه استهلاك هذا الرابط. يُسجَّل الفشل فقط.
+ *
+ * Owned by the token id, so it never frees a newer recovery's reservation; it
+ * expires on its own if this call fails.
+ */
+async function releaseLinkReservation(
+  db: SupabaseClient<Database>,
+  userId: string,
+  tokenId: string,
+): Promise<void> {
+  const released = await db.rpc("release_password_reset_inflight", {
+    p_user_id: userId,
+    p_owner_id: tokenId,
+  });
+  if (released.error) {
+    console.error("release_password_reset_inflight failed:", released.error.message);
+  }
+}
+
+/**
+ * يعيد فتح الرابط بعد رفض قاطع من GoTrue ثم يحرّر الحجز، ليستعمله الشخص بكلمة مرور أخرى.
+ *
+ * `unconsume_password_reset_token` reopens it by compare-and-set and only when
+ * no reset of the user succeeded since; a failure is logged, the link then
+ * simply stays used.
+ */
+async function restoreRejectedLink(
+  db: SupabaseClient<Database>,
+  userId: string,
+  tokenId: string,
+): Promise<void> {
+  const restored = await db.rpc("unconsume_password_reset_token", { p_token_id: tokenId });
+  if (restored.error) {
+    console.error("unconsume_password_reset_token failed:", restored.error.message);
+  }
+  await releaseLinkReservation(db, userId, tokenId);
+}
+
+/**
  * يستهلك رمز استعادة ذرياً ثم يضع كلمة مرور جديدة: رفض موحّد لكل رمز غير صالح.
  *
- * The consume is `consume_password_reset_token` (migration 345, D6/D7): it
+ * The consume is `consume_password_reset_token` (migration 350, D6/D7): it
  * takes the same per-user lock the code flow takes, so two recoveries of one
  * user never both reach the password update, and it invalidates the user's
  * other open links and code requests in the same statement. Runs under the
@@ -395,9 +435,13 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
     );
     if (outcome.kind === "ambiguous") {
       await holdAmbiguousReset(db, userId, "link");
+      throw new Error(`password update failed (ambiguous): ${outcome.message}`);
     }
-    if (outcome.kind !== "ok") {
-      throw new Error(`password update failed (${outcome.kind}): ${outcome.message}`);
+    if (outcome.kind === "rejected") {
+      // A definitive refusal (password policy) must not burn the link the
+      // person just used: reopen it, then free the reservation.
+      await restoreRejectedLink(db, userId, tokenId);
+      throw new Error(`password update failed (rejected): ${outcome.message}`);
     }
 
     // Logged before the cleanup, so a link consumed earlier cannot reopen a
@@ -408,27 +452,25 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
     if (recorded.error) {
       console.error("record_password_reset_success failed:", recorded.error.message);
     }
+    await releaseLinkReservation(db, userId, tokenId);
 
-    const signedOut = await signOutAuthUser(userId);
-    if (signedOut.error) {
-      throw new Error(`session revoke failed: ${signedOut.error.message}`);
-    }
-
-    const { tenantId } = await clearMustChangePassword(db, userId);
-    await revokeOpenTokens(db, company.id, userId, tokenId);
+    // GoTrue already accepted the password, so cleanup is best-effort: a
+    // failed step is audited as `cleanup_failed`, never returned as an error.
+    const { cleanupFailed, tenantId } = await cleanUpAfterReset(db, userId);
 
     // The platform audit log records the change like any other user mutation
     // (`user.create`, `user.delete`), so a company can see that a password was
     // reset on one of its accounts and when.
-    await db.rpc("write_audit", {
+    const audited = await db.rpc("write_audit", {
       p_action: "user.password_reset",
       p_entity_type: "user",
       p_entity_id: userId,
       p_before: null,
-      p_after: { via: "email" },
+      p_after: { via: "email", ...(cleanupFailed ? { cleanup_failed: true } : {}) },
       p_result: "success",
       p_error_code: null,
     });
+    if (audited.error) console.error("password reset audit failed:", audited.error.message);
 
     return { ok: true as const, portalAccount: tenantId !== null };
   });
@@ -479,7 +521,7 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
     }
 
     await clearMustChangePassword(db, context.userId);
-    await revokeOpenTokens(db, company.id, context.userId, null);
+    await revokeOpenResetCredentials(db, context.userId);
 
     // A password change, forced or not, is recorded where a company looks for it.
     await db.rpc("write_audit", {

@@ -89,11 +89,20 @@ export const resetState = {
   notifications: [] as NotificationRow[],
   templates: [] as TemplateRow[],
   jobs: [] as Array<{ kind: string; payload: unknown; dedupe_key: string | null }>,
-  audits: [] as Array<{ action: string; entity_id: string | null; result: string | null }>,
+  audits: [] as Array<{
+    action: string;
+    entity_id: string | null;
+    result: string | null;
+    after: unknown;
+  }>,
   /** مستخدمون في مهلة انتظار بعد نتيجة غير محسومة (D7). */
   heldUsers: new Set<string>(),
   /** مستخدمون سُجِّل لهم نجاح إعادة التعيين. */
   succeeded: [] as string[],
+  /** كل تحرير لحجز «قيد التنفيذ»، بالمستخدم والمالك. */
+  released: [] as Array<{ userId: string; ownerId: string }>,
+  /** مستخدمون أُبطلت روابطهم ورموزهم المفتوحة بعد تغيير كلمة المرور. */
+  revokedFor: [] as string[],
 };
 
 /** الوظائف الوهمية عند الحدود. */
@@ -340,6 +349,30 @@ function fakeClient(companyId: string) {
         resetState.succeeded.push(String(args.p_user_id));
         return { data: null, error: null };
       }
+      if (name === "release_password_reset_inflight") {
+        resetState.released.push({
+          userId: String(args.p_user_id),
+          ownerId: String(args.p_owner_id),
+        });
+        return { data: null, error: null };
+      }
+      if (name === "unconsume_password_reset_token") {
+        const token = resetState.tokens.find(
+          (row) => row.company_id === companyId && row.id === args.p_token_id && row.used_at,
+        );
+        if (token) token.used_at = null;
+        return { data: Boolean(token), error: null };
+      }
+      if (name === "revoke_password_reset_credentials") {
+        const now = new Date().toISOString();
+        for (const row of resetState.tokens) {
+          if (row.company_id === companyId && row.user_id === args.p_user_id && !row.used_at) {
+            row.expires_at = now;
+          }
+        }
+        resetState.revokedFor.push(String(args.p_user_id));
+        return { data: null, error: null };
+      }
       if (name === "record_password_reset_ambiguous") {
         resetState.heldUsers.add(String(args.p_user_id));
         return { data: null, error: null };
@@ -349,6 +382,7 @@ function fakeClient(companyId: string) {
           action: String(args.p_action),
           entity_id: (args.p_entity_id as string | null) ?? null,
           result: (args.p_result as string | null) ?? null,
+          after: args.p_after ?? null,
         });
         return { data: crypto.randomUUID(), error: null };
       }
@@ -462,6 +496,8 @@ export function resetFixtures() {
   resetState.audits = [];
   resetState.heldUsers = new Set();
   resetState.succeeded = [];
+  resetState.released = [];
+  resetState.revokedFor = [];
   process.env.SUPABASE_URL = "http://localhost:54321";
   process.env.SUPABASE_ANON_KEY = "anon-test-key";
   resetBoundary.updateAuthUserById.mockReset().mockResolvedValue({

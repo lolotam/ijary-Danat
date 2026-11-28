@@ -4,6 +4,7 @@ import {
   hashResetCode,
   hashResetIdentifier,
   RESET_REQUEST_TTL_MINUTES,
+  runWithinDeadline,
   withResponseFloor,
   type FloorClock,
   type MaskedChannel,
@@ -17,6 +18,7 @@ import { passwordResetCodeEmail, RESET_CODE_TTL_MINUTES } from "@/lib/passwordRe
 import { writePlatformAudit } from "@/platform/audit";
 import { signOutAuthUser } from "@/platform/authAdmin.server";
 import { deliverPlatformEmail } from "@/platform/platformEmail";
+import { revokeOpenPlatformResetCodes } from "@/platform/platformPassword.server";
 
 /**
  * استعادة كلمة مرور مشرف المنصة برمز من 6 أرقام على بريده، بمُرسِل المنصة فقط (spec B1، B7).
@@ -44,8 +46,9 @@ type PlatformResetRow = Database["public"]["Tables"]["platform_password_reset_co
  * يجد مشرف المنصة النشط الذي يطابق بريده المكتوب، أو null.
  *
  * Super admins are a handful of rows and GoTrue has no lookup by email in
- * the admin API, so each active admin's email is read and compared
- * case-insensitively. An inactive row never matches.
+ * the admin API, so every active admin's email is read and compared
+ * case-insensitively. All lookups run and all are compared, with no early
+ * exit, so the time taken does not depend on where in the roster a match sits.
  */
 async function findActivePlatformAdmin(
   email: string,
@@ -56,12 +59,34 @@ async function findActivePlatformAdmin(
     .select("user_id")
     .eq("is_active", true);
   if (error) throw new Error(`platform_admins read failed: ${error.message}`);
-  for (const row of data ?? []) {
-    const user = await supabaseAdmin.auth.admin.getUserById(row.user_id);
-    const address = user.data.user?.email?.trim().toLowerCase();
-    if (address && address === wanted) return { id: row.user_id, email: address };
+  const users = await Promise.all(
+    (data ?? []).map(async (row) => {
+      const user = await supabaseAdmin.auth.admin.getUserById(row.user_id);
+      return { id: row.user_id, email: user.data.user?.email?.trim().toLowerCase() ?? null };
+    }),
+  );
+  let match: { id: string; email: string } | null = null;
+  for (const user of users) {
+    if (user.email && user.email === wanted && !match) match = { id: user.id, email: user.email };
   }
-  return null;
+  return match;
+}
+
+/**
+ * يتحقق أن المستخدم ما زال على قائمة مشرفي المنصة النشطين.
+ *
+ * Read again at send time: an admin removed from the roster after the start
+ * step must not receive a code (the consume rechecks it in SQL too).
+ */
+async function isActivePlatformAdmin(userId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from("platform_admins")
+    .select("user_id")
+    .eq("user_id", userId)
+    .eq("is_active", true)
+    .maybeSingle();
+  if (error) throw new Error(`platform_admins read failed: ${error.message}`);
+  return data !== null;
 }
 
 /** رمز التدقيق حين يبلغ المشرف حدّه الخفي فيُتخطّى التسليم. */
@@ -152,53 +177,74 @@ export async function startPlatformResetCode(
 }
 
 /**
- * يقرأ طلب المنصة الصالح للإرسال، أو null للمفقود أو المستهلك أو المقفل أو القديم.
+ * يقرأ طلب المنصة الحديث، أو null للمفقود أو القديم.
+ *
+ * A consumed or locked request is still returned and answered like a decoy
+ * (same visible limit, same acknowledgement, no delivery); the claim and the
+ * consume both refuse it, so verification stays fail-closed.
  */
-async function loadSendablePlatformRequest(requestId: string): Promise<PlatformResetRow | null> {
+async function loadRecentPlatformRequest(requestId: string): Promise<PlatformResetRow | null> {
   const { data, error } = await supabaseAdmin
     .from("platform_password_reset_codes")
     .select("*")
     .eq("id", requestId)
     .maybeSingle();
   if (error) throw new Error(`platform_password_reset_codes read failed: ${error.message}`);
-  if (!data || data.consumed_at || data.locked_at) return null;
+  if (!data) return null;
   const ageMs = Date.now() - new Date(data.created_at).getTime();
   return ageMs > RESET_REQUEST_TTL_MINUTES * 60_000 ? null : data;
 }
 
 /**
- * يسجّل إرسالاً على طلب المنصة؛ الطلب الوهمي يأخذ الكتابة نفسها بلا بصمة رمز.
+ * يحجز الإرسال على طلب المنصة ذرّياً ويكتب حالته، ويعيد true لمن فاز بالحجز وحده.
+ *
+ * Compare-and-set on `sends`, `consumed_at` and `locked_at`, as in the company
+ * flow: of two concurrent sends only one delivers. Decoys, real sends and
+ * skipped sends write the same columns; `destination_hint` stays null.
  */
-async function markPlatformSent(
-  row: PlatformResetRow,
-  destinationHint: string | null,
-  codeHash: string | null,
-): Promise<void> {
+async function claimPlatformSend(row: PlatformResetRow, codeHash: string | null): Promise<boolean> {
   const now = Date.now();
-  const { error } = await supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from("platform_password_reset_codes")
     .update({
-      destination_hint: destinationHint,
+      destination_hint: null,
       code_hash: codeHash,
       expires_at: new Date(now + RESET_CODE_TTL_MINUTES * 60_000).toISOString(),
       last_sent_at: new Date(now).toISOString(),
       sends: row.sends + 1,
     })
-    .eq("id", row.id);
+    .eq("id", row.id)
+    .eq("sends", row.sends)
+    .is("consumed_at", null)
+    .is("locked_at", null)
+    .select("id");
   if (error) throw new Error(`platform_password_reset_codes update failed: ${error.message}`);
+  return (data ?? []).length === 1;
 }
 
 /**
- * يرسل الرمز إلى بريد المشرف الحقيقي، ويعيد رمز فشل أو null.
+ * ينفّذ خطوات تسليم رمز المشرف الحقيقي بالترتيب، ويعيد رمز فشل ثابتاً أو null.
+ *
+ * The hidden cap, the roster recheck and the address read all run here, behind
+ * the deadline; a skipped send still claims the row without a hash.
  */
 async function deliverPlatformCode(
   row: PlatformResetRow & { user_id: string },
+  clientIp: string | null,
 ): Promise<string | null> {
-  const user = await supabaseAdmin.auth.admin.getUserById(row.user_id);
-  const email = user.data.user?.email;
-  if (!email) return "ACCOUNT_UNAVAILABLE";
+  if (!(await reservePlatformSlot("user_send", row.user_id, clientIp))) {
+    await claimPlatformSend(row, null);
+    return ACCOUNT_RATE_LIMITED;
+  }
+  const email = (await isActivePlatformAdmin(row.user_id))
+    ? (await supabaseAdmin.auth.admin.getUserById(row.user_id)).data.user?.email
+    : undefined;
+  if (!email) {
+    await claimPlatformSend(row, null);
+    return "ACCOUNT_UNAVAILABLE";
+  }
   const code = generateResetCode();
-  await markPlatformSent(row, maskEmail(email), hashResetCode(row.id, code));
+  if (!(await claimPlatformSend(row, hashResetCode(row.id, code)))) return "SEND_RACE_LOST";
   const senderName = brandNameFor(PLATFORM_BRANDING, "ar");
   const message = passwordResetCodeEmail({ locale: "ar", senderName, code });
   const delivery = await deliverPlatformEmail({
@@ -214,12 +260,36 @@ async function deliverPlatformCode(
 }
 
 /**
- * الخطوة الثانية: يرسل الرمز ويعيد `{ ok: true }` نفسه للحقيقي والوهمي وفشل الإرسال.
+ * يسلّم الرمز لمشرف حقيقي ويدقّق النتيجة برمز ثابت؛ لا يرمي أبداً.
+ */
+async function deliverAndAuditPlatformCode(
+  row: PlatformResetRow & { user_id: string },
+  clientIp: string | null,
+): Promise<void> {
+  let failure: string | null;
+  try {
+    failure = await deliverPlatformCode(row, clientIp);
+  } catch (error) {
+    console.error(
+      "[platform-password-reset] send step failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    failure = "SEND_STEP_FAILED";
+  }
+  await auditPlatformReset("platform.password_reset.request", row.user_id, clientIp, {
+    channel: "email",
+    ok: failure === null,
+    ...(failure ? { error_code: failure } : {}),
+  });
+}
+
+/**
+ * الخطوة الثانية: يرسل الرمز ويعيد `{ ok: true }` نفسه للحقيقي والوهمي والمستعمل وفشل الإرسال.
  *
  * The visible limit is keyed on the identifier hash, as in the company flow,
- * so it trips the same way for a real admin and an unknown email; the
- * per-admin cap is enforced after it and, once spent, skips delivery behind
- * the same `{ ok: true }`.
+ * so it trips the same way for a real admin and an unknown email. A real
+ * delivery is waited for at most `RESET_DELIVERY_DEADLINE_MS`, below the
+ * response floor, and finishes in the background past it.
  */
 export async function sendPlatformResetCode(
   context: PlatformResetContext,
@@ -228,27 +298,66 @@ export async function sendPlatformResetCode(
   return withResponseFloor(
     "platform send",
     async () => {
-      const row = await loadSendablePlatformRequest(input.requestId);
+      const row = await loadRecentPlatformRequest(input.requestId);
       if (!row) return { ok: false as const, error: "RESET_REQUEST_INVALID" as const };
       if (!(await reservePlatformSlot("send", row.identifier_hash, context.clientIp))) {
         return { ok: false as const, error: "RESET_RATE_LIMITED" as const };
       }
-      if (!row.user_id) {
-        await markPlatformSent(row, null, null);
+      const userId = row.user_id;
+      if (!userId || row.consumed_at || row.locked_at) {
+        await claimPlatformSend(row, null);
         return { ok: true as const };
       }
-      const failure = (await reservePlatformSlot("user_send", row.user_id, context.clientIp))
-        ? await deliverPlatformCode({ ...row, user_id: row.user_id })
-        : ACCOUNT_RATE_LIMITED;
-      await auditPlatformReset("platform.password_reset.request", row.user_id, context.clientIp, {
-        channel: "email",
-        ok: failure === null,
-        ...(failure ? { error_code: failure } : {}),
-      });
+      await runWithinDeadline("platform send", () =>
+        deliverAndAuditPlatformCode({ ...row, user_id: userId }, context.clientIp),
+      );
       return { ok: true as const };
     },
     context.clock,
   );
+}
+
+/**
+ * يحرّر حجز «قيد التنفيذ» الذي كتبه استهلاك هذا الطلب. يُسجَّل الفشل فقط.
+ */
+async function releasePlatformInflight(userId: string, ownerId: string): Promise<void> {
+  const released = await supabaseAdmin.rpc("release_platform_password_reset_inflight", {
+    p_user_id: userId,
+    p_owner_id: ownerId,
+  });
+  if (released.error) {
+    console.error("release_platform_password_reset_inflight failed:", released.error.message);
+  }
+}
+
+/**
+ * ينهي جلسات المشرف ويُبطل طلباته المفتوحة بعد أن قبل GoTrue كلمة المرور، ولا يرمي أبداً.
+ *
+ * The password already changed, so a failed step is logged and reported to
+ * the caller, which audits the success with `cleanup_failed: true`.
+ */
+async function cleanUpAfterPlatformReset(userId: string): Promise<boolean> {
+  let failed = false;
+  try {
+    const signedOut = await signOutAuthUser(userId);
+    if (signedOut.error) throw new Error(signedOut.error.message);
+  } catch (error) {
+    failed = true;
+    console.error(
+      "[platform-password-reset] session revoke failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  try {
+    await revokeOpenPlatformResetCodes(userId);
+  } catch (error) {
+    failed = true;
+    console.error(
+      "[platform-password-reset] code revoke failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  return failed;
 }
 
 /**
@@ -307,6 +416,7 @@ export async function confirmPlatformResetCode(
     });
     if (restored.error)
       console.error("unconsume_platform_password_reset_code failed:", restored.error.message);
+    await releasePlatformInflight(userId, input.requestId);
     return { ok: false, error: "RESET_PASSWORD_REJECTED" };
   }
   if (outcome.kind === "ambiguous") {
@@ -325,11 +435,10 @@ export async function confirmPlatformResetCode(
   });
   if (recorded.error)
     console.error("record_platform_password_reset_success failed:", recorded.error.message);
-  const signedOut = await signOutAuthUser(userId);
-  if (signedOut.error)
-    console.error("[platform-password-reset] session revoke failed:", signedOut.error.message);
+  await releasePlatformInflight(userId, input.requestId);
+  const cleanupFailed = await cleanUpAfterPlatformReset(userId);
   await auditPlatformReset("platform.password_reset.success", userId, context.clientIp, {
-    ...(signedOut.error ? { cleanup_failed: true } : {}),
+    ...(cleanupFailed ? { cleanup_failed: true } : {}),
   });
   return { ok: true };
 }

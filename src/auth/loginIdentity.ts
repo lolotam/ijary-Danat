@@ -33,6 +33,24 @@ export function nationalPhoneDigits(value: string | null | undefined): string | 
   return digits.slice(-NATIONAL_NUMBER_LENGTH);
 }
 
+/**
+ * يحوّل رقم جوال كويتياً مكتوباً بأي شكل إلى صيغة E.164 (`+965XXXXXXXX`)، أو null.
+ *
+ * Accepts the 8-digit subscriber number alone or behind `965` / `00965`, with
+ * any spacing or punctuation. Anything else (another country, too few or too
+ * many digits) returns null: a WhatsApp send to a number that cannot be
+ * normalized would fail after the code was issued, so callers hide the channel
+ * instead.
+ */
+export function kuwaitE164(value: string | null | undefined): string | null {
+  let digits = (value ?? "").replace(/\D/g, "");
+  if (digits.startsWith("00965")) digits = digits.slice(5);
+  else if (digits.startsWith("965") && digits.length === NATIONAL_NUMBER_LENGTH + 3) {
+    digits = digits.slice(3);
+  }
+  return digits.length === NATIONAL_NUMBER_LENGTH ? `+965${digits}` : null;
+}
+
 export type IdentifierKind = "email" | "phone" | "username";
 
 /**

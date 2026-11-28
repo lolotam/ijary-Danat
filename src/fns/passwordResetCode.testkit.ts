@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
  *
  * Only the database is faked. Every read and write is filtered by the company
  * the client was opened for, standing in for RLS, so a request id minted on
- * one company's host is invisible on another's. The RPCs mirror migration
- * 345: rate-limit slots, the atomic consume with its 5-attempt lock, the
+ * one company's host is invisible on another's. The RPCs mirror migrations
+ * 345 and 348: rate-limit slots, the atomic consume with its 5-attempt lock, the
  * ambiguous hold, and success/unconsume bookkeeping.
  *
  * The `.testkit.ts` suffix keeps this out of the vitest include glob.
@@ -57,6 +57,8 @@ export const codeState = {
   heldUsers: new Set<string>(),
   succeeded: [] as string[],
   unconsumed: [] as string[],
+  /** كل تحرير لحجز «قيد التنفيذ»، بالمستخدم والمالك. */
+  released: [] as { userId: string; ownerId: string }[],
   openedFor: [] as string[],
 };
 
@@ -71,6 +73,7 @@ export function resetCodeState(): void {
   codeState.heldUsers = new Set();
   codeState.succeeded = [];
   codeState.unconsumed = [];
+  codeState.released = [];
   codeState.openedFor = [];
 }
 
@@ -109,7 +112,11 @@ function matching(companyId: string, filters: Filters): CodeRow[] {
 }
 
 /**
- * يبني باني استعلام للجدول يدعم ما يستخدمه الكود فقط: insert/select/update مع eq.
+ * يبني باني استعلام للجدول يدعم ما يستخدمه الكود فقط: insert/select/update مع eq وis.
+ *
+ * An update applies when it is awaited or when `.select()` asks for the
+ * touched rows, like PostgREST's `return=representation`: a compare-and-set
+ * whose filters no longer match returns no row.
  */
 function codesTable(companyId: string) {
   return {
@@ -157,13 +164,23 @@ function codesTable(companyId: string) {
     },
     update(values: Partial<CodeRow>) {
       const filters: Filters = {};
+      const apply = () => {
+        const rows = matching(companyId, filters);
+        for (const row of rows) Object.assign(row, values);
+        return rows;
+      };
       const chain = {
         eq(key: string, value: unknown) {
           filters[key] = value;
           return chain;
         },
+        is(key: string, value: null) {
+          filters[key] = value;
+          return chain;
+        },
+        select: async () => ({ data: apply().map((row) => ({ id: row.id })), error: null }),
         then(resolve: (result: { error: null }) => void) {
-          for (const row of matching(companyId, filters)) Object.assign(row, values);
+          apply();
           resolve({ error: null });
         },
       };
@@ -218,6 +235,12 @@ function rpc(companyId: string, name: string, args: Record<string, unknown>) {
       codeState.unconsumed.push(args.p_id as string);
       return { data: null, error: null };
     }
+    case "release_password_reset_inflight":
+      codeState.released.push({
+        userId: args.p_user_id as string,
+        ownerId: args.p_owner_id as string,
+      });
+      return { data: null, error: null };
     case "record_password_reset_success":
       codeState.succeeded.push(args.p_user_id as string);
       return { data: null, error: null };

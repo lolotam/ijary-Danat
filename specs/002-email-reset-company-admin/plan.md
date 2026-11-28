@@ -10,9 +10,11 @@ Spec: `specs/002-email-reset-company-admin/spec.md`.
   (retargeted to `main` after A merges).
 - `feat/002c-company-manage` — PR C, base `main`.
 
-Migration numbers: A = `344`, B = `345`, C = `346` (next free after
-`343_mfa_recovery_codes.sql`). If one merges out of order the numbers still sort
-correctly; none depends on another's schema.
+Migration numbers: A = `344`; B = `345`, `348`, `349`, `350` (split in
+review to keep each file under 600 lines: `345` tables and rate limits, `348`
+verify and in-flight reservation, `349` platform tables and functions, `350`
+link coordination and revoke); C = `346`, `347`. Numbers sort by their leading
+integer, so B's later files still apply after C's; none depends on C's schema.
 
 ## Global constraints (quote verbatim in every brief)
 
@@ -111,7 +113,8 @@ company B's event never touches company A's row; permanent bounce →
 
 ## PR B
 
-**B-T1 Migration 345 (SQL lane).** `345_password_reset_codes.sql`:
+**B-T1 Migration 345 (SQL lane).** `345_password_reset_codes.sql` (split in
+review into 345, 348, 349 and 350; see the migration numbers above):
 
 - `public.password_reset_codes` (company-scoped): `id uuid pk`, `company_id
   not null` FK companies, `user_id uuid null`, `audience text check in

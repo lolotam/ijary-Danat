@@ -2256,6 +2256,47 @@ export interface Database {
         Relationships: [];
       };
       /** Migration 345 — استعادة كلمة المرور برمز؛ للخادم فقط. */
+      /** Migration 345 — حجز «قيد التنفيذ» لاستعادة مستخدم الشركة (D7). */
+      password_reset_inflight: {
+        Row: {
+          company_id: string;
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+        };
+        Insert: {
+          company_id: string;
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+        };
+        Update: {
+          company_id?: string;
+          owner_id?: string;
+          reserved_until?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
+      /** Migration 349 — حجز «قيد التنفيذ» لاستعادة مشرف المنصة (D7)؛ للخادم فقط. */
+      platform_password_reset_inflight: {
+        Row: {
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+        };
+        Insert: {
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+        };
+        Update: {
+          owner_id?: string;
+          reserved_until?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       password_reset_events: {
         Row: {
           account_key: string;
@@ -3506,7 +3547,7 @@ export interface Database {
         };
         Returns: "allowed" | "ip_limited" | "account_limited";
       };
-      /** Migration 345 — تحقق ذرّي من الرمز تحت قفل المستخدم (D7). */
+      /** Migration 348 — تحقق ذرّي من الرمز تحت قفل المستخدم (D7). */
       consume_password_reset_code: {
         Args: { p_id: string; p_code_hash: string };
         Returns: {
@@ -3521,7 +3562,7 @@ export interface Database {
           user_id: string | null;
         }[];
       };
-      /** Migration 345 — استهلاك رابط البريد تحت قفل المستخدم نفسه (D6/D7). */
+      /** Migration 350 — استهلاك رابط البريد تحت قفل المستخدم نفسه (D6/D7). */
       consume_password_reset_token: {
         Args: { p_token_hash: string };
         Returns: {
@@ -3563,6 +3604,36 @@ export interface Database {
       unconsume_platform_password_reset_code: {
         Args: { p_id: string };
         Returns: boolean;
+      };
+      /** Migration 348 — مدة حجز «قيد التنفيذ» (RESET_INFLIGHT_TTL). */
+      password_reset_inflight_ttl: {
+        Args: Record<PropertyKey, never>;
+        Returns: unknown;
+      };
+      /** Migration 348 — يحرّر حجز «قيد التنفيذ» لمالكه فقط. */
+      release_password_reset_inflight: {
+        Args: { p_user_id: string; p_owner_id: string };
+        Returns: undefined;
+      };
+      /** Migration 349 — نظير المنصة لتحرير الحجز. */
+      release_platform_password_reset_inflight: {
+        Args: { p_user_id: string; p_owner_id: string };
+        Returns: undefined;
+      };
+      /** Migration 350 — يعيد فتح رابط البريد بعد رفض قاطع؛ true إن أُعيد. */
+      unconsume_password_reset_token: {
+        Args: { p_token_id: string };
+        Returns: boolean;
+      };
+      /** Migration 350 — يُبطل روابط المستخدم ورموزه المفتوحة بعد تغيير كلمة المرور. */
+      revoke_password_reset_credentials: {
+        Args: { p_user_id: string };
+        Returns: undefined;
+      };
+      /** Migration 349 — يُبطل طلبات المشرف المفتوحة بعد تغيير كلمة المرور. */
+      revoke_platform_password_reset_codes: {
+        Args: { p_user_id: string };
+        Returns: undefined;
       };
       reserve_company_email_test: {
         Args: { p_actor_id: string; p_to: string; p_option: string; p_limit: number };

@@ -15,10 +15,17 @@ import { classifyIdentifier, nationalPhoneDigits } from "@/auth/loginIdentity";
 /** قناة إرسال الرمز. */
 export type ResetChannel = "email" | "whatsapp";
 
-/** وجهة معروضة بعد الإخفاء: القناة وشكلها المخفي فقط. */
+/**
+ * وجهة معروضة بعد الإخفاء: القناة وشكلها المخفي، أو null فتعرض الشاشة «البريد المسجّل»
+ * / «واتساب المسجّل».
+ *
+ * The hint is built from the identifier the person typed, never from the
+ * stored contact: a mask of `profiles.email` behind a username would link the
+ * two and reveal part of a stored address to whoever knows the username.
+ */
 export interface MaskedChannel {
   channel: ResetChannel;
-  masked: string;
+  masked: string | null;
 }
 
 /** الحدّ الأدنى لزمن رد طلب الرمز بالمللي ثانية، فوق زمن نجاح المزوّد المعتاد (spec B6). */
@@ -33,8 +40,15 @@ const HKDF_INFO = "password-reset-code-v1";
 /** متغير البيئة الذي يُشتق منه المفتاح (الإصدار 1 دائماً ليبقى المفتاح ثابتاً عند التدوير). */
 const MASTER_KEY_ENV = "INTEGRATIONS_MASTER_KEY";
 
-/** نطاقات شائعة تُبنى منها وجهة بريد وهمية حين لا يكون المعرّف بريداً. */
-const DECOY_EMAIL_DOMAINS = ["gmail.com", "hotmail.com", "outlook.com", "yahoo.com", "icloud.com"];
+/**
+ * أقصى مدة تنتظرها الاستجابة لتسليم رمز حقيقي، أقل من الحدّ الأدنى لزمن الرد (1500).
+ *
+ * A real send does work a decoy never does (profile reload, sender lookup,
+ * provider call). Capping what the response waits for at 1200 ms keeps every
+ * answer inside the same 1500 ms floor, so a slow provider is no oracle; the
+ * delivery itself carries on in the background and logs its own outcome.
+ */
+export const RESET_DELIVERY_DEADLINE_MS = 1200;
 
 /** النهايات الاصطناعية التي لا تُعدّ بريداً حقيقياً للاستعادة (spec B3). */
 const SYNTHETIC_EMAIL_SUFFIXES = ["@auth.ijary.invalid", "@users.local"];
@@ -109,13 +123,35 @@ export function isDeliverableEmail(email: string | null | undefined): email is s
 }
 
 /**
- * يبني الوجهات الوهمية لمعرّف لا يطابق حساباً، بشكل ثابت لكل معرّف (spec B4، D4).
+ * يبني الوجهة المعروضة لكل قناة من المعرّف المكتوب وحده، بالشكل نفسه للحقيقي والوهمي (D4).
+ *
+ * An email identifier shows its own mask on the email channel, a phone
+ * identifier its own mask on WhatsApp; every other pairing (a username, or an
+ * email identifier on WhatsApp) shows the generic "registered" label. The
+ * stored contact is never masked here, so the hint discloses nothing the
+ * person did not type.
+ */
+export function identifierHints(
+  identifier: string,
+  channels: readonly ResetChannel[],
+): MaskedChannel[] {
+  const kind = classifyIdentifier(identifier);
+  return channels.map((channel) => {
+    if (channel === "email" && kind === "email") return { channel, masked: maskEmail(identifier) };
+    if (channel === "whatsapp" && kind === "phone") {
+      return { channel, masked: maskPhone(identifier) };
+    }
+    return { channel, masked: null };
+  });
+}
+
+/**
+ * يختار قنوات الوجهات الوهمية لمعرّف لا يطابق حساباً، بشكل ثابت لكل معرّف (spec B4، D4).
  *
  * The channel set (email only, WhatsApp only, both) is chosen from the HMAC
  * among the channels the company has enabled, so the number of channels is
- * not a tell. When the identifier itself is an email or a phone, that
- * channel's mask is the mask of the typed value — exactly what a real account
- * would show.
+ * not a tell; the hints come from `identifierHints`, exactly as for a real
+ * account.
  */
 export function decoyChannels(
   identifierHash: string,
@@ -131,22 +167,34 @@ export function decoyChannels(
   } else {
     chosen = hasEmail ? ["email"] : hasWhatsApp ? ["whatsapp"] : [];
   }
+  return identifierHints(identifier, chosen);
+}
 
-  const kind = classifyIdentifier(identifier);
-  return chosen.map((channel) => {
-    if (channel === "email") {
-      const masked =
-        kind === "email"
-          ? maskEmail(identifier)
-          : `${String.fromCharCode(97 + (seed[1] % 26))}***@${DECOY_EMAIL_DOMAINS[seed[2] % DECOY_EMAIL_DOMAINS.length]}`;
-      return { channel, masked };
-    }
-    const masked =
-      kind === "phone"
-        ? maskPhone(identifier)
-        : maskPhone(String(seed.readUInt16BE(3) % 10_000).padStart(4, "0"));
-    return { channel, masked };
+/**
+ * يشغّل مهمة تسليم ولا ينتظرها أكثر من المهلة؛ إن تجاوزتها تكمل في الخلفية.
+ *
+ * The task must log and audit its own outcome with fixed codes, because the
+ * response may already be gone when it ends. A rejection is caught here so a
+ * background failure never becomes an unhandled rejection, and only a fixed
+ * label is logged: provider text could echo the code.
+ */
+export async function runWithinDeadline(
+  label: string,
+  task: () => Promise<unknown>,
+  deadlineMs: number = RESET_DELIVERY_DEADLINE_MS,
+): Promise<void> {
+  const running = task().catch(() => {
+    console.error(`[password-reset] ${label} failed: DELIVERY_TASK_FAILED`);
   });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, deadlineMs);
+  });
+  try {
+    await Promise.race([running, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** أدوات الوقت القابلة للاستبدال في الاختبارات. */

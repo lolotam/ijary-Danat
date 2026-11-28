@@ -13,6 +13,7 @@ import type { AppRole, TablesUpdate } from "@/integrations/supabase/database.typ
 import { syncTenantContact } from "@/fns/syncTenantContact";
 import { isTenantAccountConflict, TENANT_ALREADY_HAS_ACCOUNT } from "@/lib/tenantPortalAccount";
 import { requireRole } from "@/fns/requirePermission";
+import { revokeOpenResetCredentials } from "@/fns/passwordResetAccount.server";
 import {
   assertUsernameAvailable,
   emailTakenError,
@@ -142,6 +143,9 @@ export const updateAppUser = createServerFn({ method: "POST" })
         throw new Error(authErrorMessage(authRes.error, "Failed to update the auth user"));
       }
     }
+    // A password set by staff closes the account's open reset links and codes,
+    // so none issued before the change can set the password again.
+    if (data.password) await revokeOpenResetCredentials(db, data.userId);
 
     const profileUpdates: TablesUpdate<"profiles"> = {};
     if (data.username) profileUpdates.username = data.username;

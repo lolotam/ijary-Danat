@@ -16,6 +16,8 @@ export const forgotPassword: Record<string, string> = {
   "forgotPassword.channel.description": "Choose where we should send the verification code.",
   "forgotPassword.channel.email": "Email",
   "forgotPassword.channel.whatsapp": "WhatsApp",
+  "forgotPassword.channel.registered.email": "Registered email",
+  "forgotPassword.channel.registered.whatsapp": "Registered WhatsApp",
   "forgotPassword.channel.submit": "Send code",
   "forgotPassword.channel.none":
     "There is no way to send a verification code right now. Contact your account administrator.",

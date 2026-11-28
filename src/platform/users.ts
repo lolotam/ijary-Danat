@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { companyClient } from "@/company/companyClient.server";
+import { revokeOpenResetCredentials } from "@/fns/passwordResetAccount.server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { AppRole } from "@/integrations/supabase/database.types";
 import { parseServerInput } from "@/lib/parseServerInput";
@@ -394,6 +396,9 @@ export async function platformResetPassword(input: {
   if (updated.error) {
     throw new Error(`password update failed: ${updated.error.message}`);
   }
+  // Reset links and codes issued before the temporary password must not set
+  // the password again afterwards.
+  await revokeOpenResetCredentials(companyClient(reset.companyId), reset.userId);
 
   // A sign-in with the old password between the first revoke and the password
   // change would open a fresh session; revoking again ends it too.

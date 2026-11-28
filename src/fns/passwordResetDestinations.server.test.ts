@@ -184,8 +184,8 @@ describe("accountDestinations", () => {
 
   it("lists each channel both sides can use, in a fixed order", () => {
     expect(accountDestinations(account, { email: true, whatsapp: route })).toEqual([
-      { channel: "email", masked: "o***@danat.com", address: "owner@danat.com" },
-      { channel: "whatsapp", masked: "****4567", address: "51234567" },
+      { channel: "email", address: "owner@danat.com" },
+      { channel: "whatsapp", address: "+96551234567" },
     ]);
     expect(enabledResetChannels({ email: true, whatsapp: route })).toEqual(["email", "whatsapp"]);
   });
@@ -194,6 +194,24 @@ describe("accountDestinations", () => {
     const synthetic = { ...account, email: "u1@auth.ijary.invalid" };
 
     expect(accountDestinations(synthetic, { email: true, whatsapp: null })).toEqual([]);
+  });
+
+  it.each(["1234", "+44 7700 900123", "  "])(
+    "offers no WhatsApp for %s, which does not normalize to a Kuwaiti mobile",
+    (phone) => {
+      const channels = accountDestinations(
+        { ...account, phone },
+        { email: false, whatsapp: route },
+      );
+      expect(channels).toEqual([]);
+    },
+  );
+
+  it("hands the provider the E.164 form of a free-text number", () => {
+    const typed = { ...account, phone: "00965 5123-4567" };
+    expect(accountDestinations(typed, { email: false, whatsapp: route })).toEqual([
+      { channel: "whatsapp", address: "+96551234567" },
+    ]);
   });
 
   it("drops a channel the company cannot send on", () => {

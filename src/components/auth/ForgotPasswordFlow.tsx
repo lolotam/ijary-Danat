@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,10 +18,13 @@ import { useI18n } from "@/i18n/provider";
 /** قناة الإرسال كما تعرضها الشاشة. */
 export type ForgotChannel = "email" | "whatsapp";
 
-/** وجهة مخفية كما يعيدها الخادم. */
+/**
+ * وجهة مخفية كما يعيدها الخادم؛ null حين لا يكشف المعرّف المكتوب شكل الوجهة،
+ * فتعرض الشاشة «البريد المسجّل» أو «واتساب المسجّل».
+ */
 export interface ForgotMaskedChannel {
   channel: ForgotChannel;
-  masked: string;
+  masked: string | null;
 }
 
 /** رد عام من خطوات الخادم: نجاح أو رمز خطأ. */
@@ -59,6 +62,24 @@ const ERROR_KEYS: Record<string, string> = {
 /** الأخطاء التي لا يُصلحها إلا طلب جديد من الخطوة الأولى. */
 const RESTART_ERRORS = new Set(["RESET_REQUEST_INVALID", "RESET_CODE_INVALID"]);
 
+/** أصفار الأرقام العربية-الهندية (٠) والفارسية (۰) في يونيكود. */
+const ARABIC_INDIC_ZERO = 0x0660;
+const EASTERN_ARABIC_INDIC_ZERO = 0x06f0;
+
+/**
+ * يحوّل الأرقام العربية-الهندية (٠-٩) والفارسية (۰-۹) إلى أرقام لاتينية ويترك غيرها كما هو.
+ *
+ * Arabic keyboards type these digits by default; the code sent by email or
+ * WhatsApp is ASCII, so the input and the 6-digit check both see ASCII.
+ */
+function toAsciiDigits(value: string): string {
+  return value.replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (digit) => {
+    const point = digit.charCodeAt(0);
+    const zero = point >= EASTERN_ARABIC_INDIC_ZERO ? EASTERN_ARABIC_INDIC_ZERO : ARABIC_INDIC_ZERO;
+    return String(point - zero);
+  });
+}
+
 /**
  * يعرض خطوات استعادة كلمة المرور ويحوّل ردود الخادم إلى رسائل مترجمة.
  */
@@ -80,23 +101,30 @@ export function ForgotPasswordFlow({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [canRestart, setCanRestart] = useState(false);
+  // Bumped by "start over": a reply that arrives for an older generation
+  // belongs to a request the person abandoned and is dropped.
+  const generation = useRef(0);
 
   /**
-   * ينفّذ استدعاء خادم مع حالة الانشغال، ويحوّل الاستثناء إلى رسالة فشل عامة.
+   * ينفّذ استدعاء خادم مع حالة الانشغال، ويحوّل الاستثناء إلى رسالة فشل عامة،
+   * ويتجاهل الرد إن بدأ المستخدم من جديد قبل وصوله.
    */
   async function run<T>(call: () => Promise<Outcome<T>>): Promise<Outcome<T> | null> {
+    const started = generation.current;
     setBusy(true);
     setError(null);
     setNotice(null);
     setCanRestart(false);
     try {
-      return await call();
+      const result = await call();
+      return generation.current === started ? result : null;
     } catch (failure) {
+      if (generation.current !== started) return null;
       console.error("[forgot-password] request failed:", failure);
       setError(t("forgotPassword.error.failed"));
       return null;
     } finally {
-      setBusy(false);
+      if (generation.current === started) setBusy(false);
     }
   }
 
@@ -112,6 +140,8 @@ export function ForgotPasswordFlow({
    * يعيد الشاشة إلى الخطوة الأولى مع إبقاء المعرّف المكتوب.
    */
   function restart() {
+    generation.current += 1;
+    setBusy(false);
     setStep("identify");
     setRequestId("");
     setChannels([]);
@@ -165,10 +195,11 @@ export function ForgotPasswordFlow({
   async function submitCode(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
-    if (!/^\d{6}$/.test(code)) return setError(t("forgotPassword.verify.codeFormat"));
+    const asciiCode = toAsciiDigits(code);
+    if (!/^\d{6}$/.test(asciiCode)) return setError(t("forgotPassword.verify.codeFormat"));
     if (password.length < 8) return setError(t("passwordReset.weak"));
     if (password !== confirmPassword) return setError(t("passwordReset.mismatch"));
-    const result = await run(() => api.confirm(requestId, code, password));
+    const result = await run(() => api.confirm(requestId, asciiCode, password));
     if (!result) return;
     if (!result.ok) return showError(result.error);
     setStep("done");
@@ -187,7 +218,7 @@ export function ForgotPasswordFlow({
         </p>
       )}
       {canRestart && (
-        <Button type="button" variant="outline" onClick={restart}>
+        <Button type="button" variant="outline" disabled={busy} onClick={restart}>
           {t("forgotPassword.startOver")}
         </Button>
       )}
@@ -263,9 +294,15 @@ export function ForgotPasswordFlow({
                   onChange={() => setChannel(option.channel)}
                 />
                 <span className="text-sm">{t(`forgotPassword.channel.${option.channel}`)}</span>
-                <span dir="ltr" className="ms-auto font-mono text-sm text-muted-foreground">
-                  {option.masked}
-                </span>
+                {option.masked ? (
+                  <span dir="ltr" className="ms-auto font-mono text-sm text-muted-foreground">
+                    {option.masked}
+                  </span>
+                ) : (
+                  <span className="ms-auto text-sm text-muted-foreground">
+                    {t(`forgotPassword.channel.registered.${option.channel}`)}
+                  </span>
+                )}
               </label>
             ))}
           </fieldset>
@@ -274,7 +311,7 @@ export function ForgotPasswordFlow({
         <Button type="submit" disabled={busy || !channel}>
           {busy ? "…" : t("forgotPassword.channel.submit")}
         </Button>
-        <Button type="button" variant="ghost" onClick={restart}>
+        <Button type="button" variant="ghost" disabled={busy} onClick={restart}>
           {t("forgotPassword.startOver")}
         </Button>
       </form>
@@ -294,7 +331,9 @@ export function ForgotPasswordFlow({
           maxLength={6}
           className="text-center font-mono tracking-[0.5em]"
           value={code}
-          onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+          onChange={(event) =>
+            setCode(toAsciiDigits(event.target.value).replace(/\D/g, "").slice(0, 6))
+          }
           required
         />
       </div>

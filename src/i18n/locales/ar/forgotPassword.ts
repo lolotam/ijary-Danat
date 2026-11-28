@@ -16,6 +16,8 @@ export const forgotPassword: Record<string, string> = {
   "forgotPassword.channel.description": "اختر الوسيلة التي نرسل إليها رمز التحقق.",
   "forgotPassword.channel.email": "البريد الإلكتروني",
   "forgotPassword.channel.whatsapp": "واتساب",
+  "forgotPassword.channel.registered.email": "البريد المسجّل",
+  "forgotPassword.channel.registered.whatsapp": "واتساب المسجّل",
   "forgotPassword.channel.submit": "إرسال الرمز",
   "forgotPassword.channel.none": "لا توجد وسيلة متاحة لإرسال رمز التحقق. تواصل مع مسؤول الحساب.",
   "forgotPassword.verify.description":

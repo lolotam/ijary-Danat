@@ -1,11 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { maskEmail, maskPhone } from "@/auth/maskDestination";
-import {
-  isDeliverableEmail,
-  type MaskedChannel,
-  type ResetChannel,
-} from "@/auth/passwordResetCode.server";
+import { kuwaitE164 } from "@/auth/loginIdentity";
+import { isDeliverableEmail, type ResetChannel } from "@/auth/passwordResetCode.server";
 import { resolveEmailSender } from "@/fns/emailSender.server";
 import { loadQrConnection } from "@/fns/evolutionSession.server";
 import { resolveAccountId } from "@/fns/passwordResetAccount.server";
@@ -56,8 +52,14 @@ export interface CompanyResetChannels {
   whatsapp: WhatsAppResetRoute | null;
 }
 
-/** وجهة حقيقية لقناة: القناة وشكلها المخفي والعنوان الفعلي (لا يغادر الخادم). */
-export interface AccountDestination extends MaskedChannel {
+/**
+ * وجهة حقيقية لقناة: القناة والعنوان الفعلي (لا يغادر الخادم).
+ *
+ * No mask lives here: the screen's hint is built from the typed identifier
+ * (`identifierHints`), so the stored contact never shapes what is shown.
+ */
+export interface AccountDestination {
+  channel: ResetChannel;
   address: string;
 }
 
@@ -188,6 +190,22 @@ export async function loadCompanyResetChannels(
 }
 
 /**
+ * يقرأ قناة واحدة فقط من قنوات الشركة، للخطوة التي اختار فيها الشخص قناته.
+ *
+ * The send step needs nothing about the other channel, and resolving it
+ * anyway would add provider lookups (and their latency) a decoy never makes.
+ */
+export async function loadCompanyResetChannel(
+  db: SupabaseClient<Database>,
+  companyId: string,
+  channel: ResetChannel,
+): Promise<CompanyResetChannels> {
+  return channel === "email"
+    ? { email: await companyCanEmail(companyId), whatsapp: null }
+    : { email: false, whatsapp: await companyWhatsAppRoute(db, companyId) };
+}
+
+/**
  * يعيد قائمة القنوات المفعّلة للشركة، بالترتيب الثابت بريد ثم واتساب.
  */
 export function enabledResetChannels(company: CompanyResetChannels): ResetChannel[] {
@@ -200,8 +218,10 @@ export function enabledResetChannels(company: CompanyResetChannels): ResetChanne
 /**
  * يبني وجهات الحساب الحقيقية المتاحة على قنوات الشركة المفعّلة.
  *
- * Synthetic GoTrue addresses never count as an email (B3), and a phone needs
- * at least four digits for the mask to mean anything to its owner.
+ * Synthetic GoTrue addresses never count as an email (B3). WhatsApp is offered
+ * only for a number that normalizes to a Kuwaiti E.164 mobile, and that
+ * normalized form is the address handed to the provider, so a free-text
+ * `profiles.phone` never reaches a send that would silently fail.
  */
 export function accountDestinations(
   account: ResetAccount,
@@ -209,12 +229,11 @@ export function accountDestinations(
 ): AccountDestination[] {
   const destinations: AccountDestination[] = [];
   if (company.email && isDeliverableEmail(account.email)) {
-    const address = account.email.trim();
-    destinations.push({ channel: "email", masked: maskEmail(address), address });
+    destinations.push({ channel: "email", address: account.email.trim() });
   }
-  const phone = account.phone?.trim() ?? "";
-  if (company.whatsapp && phone.replace(/\D/g, "").length >= 4) {
-    destinations.push({ channel: "whatsapp", masked: maskPhone(phone), address: phone });
+  const phone = kuwaitE164(account.phone);
+  if (company.whatsapp && phone) {
+    destinations.push({ channel: "whatsapp", address: phone });
   }
   return destinations;
 }

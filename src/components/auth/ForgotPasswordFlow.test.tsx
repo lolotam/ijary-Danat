@@ -150,6 +150,51 @@ describe("ForgotPasswordFlow", () => {
     expect(mask).toBeTruthy();
   });
 
+  it("shows the generic registered label when the server sends no mask", async () => {
+    api.start.mockResolvedValue({
+      ok: true,
+      requestId: REQUEST_ID,
+      channels: [
+        { channel: "email", masked: null },
+        { channel: "whatsapp", masked: null },
+      ],
+    });
+    await mount();
+    await type("#forgot-identifier", "owner");
+    await submit();
+
+    expect(container.textContent).toContain("forgotPassword.channel.registered.email");
+    expect(container.textContent).toContain("forgotPassword.channel.registered.whatsapp");
+  });
+
+  it("accepts a code typed in Arabic-Indic digits and sends it as ASCII", async () => {
+    await reachVerifyStep();
+    await type("#forgot-code", "٠٤٢٩١٣");
+    await type("#forgot-new-password", "N3w-passw0rd");
+    await type("#forgot-confirm-password", "N3w-passw0rd");
+    await submit();
+
+    expect(api.confirm).toHaveBeenCalledWith(REQUEST_ID, "042913", "N3w-passw0rd");
+  });
+
+  it("keeps start over disabled while a send is still in flight", async () => {
+    let finishSend: (value: { ok: true }) => void = () => {};
+    api.send.mockReturnValue(new Promise((resolve) => (finishSend = resolve)));
+    await mount();
+    await type("#forgot-identifier", "owner");
+    await submit();
+    await submit();
+
+    const startOver = () =>
+      [...container.querySelectorAll("button")].find(
+        (b) => b.textContent === "forgotPassword.startOver",
+      );
+    expect(startOver()?.disabled).toBe(true);
+
+    await act(async () => finishSend({ ok: true }));
+    expect(container.querySelector("#forgot-code")).not.toBeNull();
+  });
+
   it("asks for an email on the platform page", async () => {
     await mount("email");
 

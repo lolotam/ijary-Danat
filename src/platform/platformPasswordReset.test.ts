@@ -79,6 +79,10 @@ function table(name: string) {
       filters[key] = value;
       return chain;
     },
+    is(key: string, value: unknown) {
+      filters[key] = value;
+      return chain;
+    },
     maybeSingle: async () => {
       const row = source()[0];
       return { data: row ? { ...row } : null, error: null };
@@ -108,8 +112,11 @@ function table(name: string) {
       return chain;
     },
     then(resolve: (result: { data: unknown; error: null }) => void) {
-      if (pendingUpdate) for (const row of source()) Object.assign(row, pendingUpdate);
-      resolve({ data: source(), error: null });
+      // Rows are matched before the update, as Postgres does, so a
+      // compare-and-set on `sends` reports the row it actually changed.
+      const matched = source();
+      if (pendingUpdate) for (const row of matched) Object.assign(row, pendingUpdate);
+      resolve({ data: matched.map((row) => ({ ...row })), error: null });
     },
   };
   return chain;
@@ -241,6 +248,19 @@ describe("platform reset steps", () => {
     expect(slept).toEqual([RESET_RESPONSE_FLOOR_MS, RESET_RESPONSE_FLOOR_MS]);
   });
 
+  it("reads every active admin's address, even after the first one matches", async () => {
+    const OTHER_ID = "66666666-6666-4666-8666-666666666666";
+    state.admins = [
+      { user_id: ADMIN_ID, is_active: true },
+      { user_id: OTHER_ID, is_active: true },
+    ];
+
+    await startPlatformResetCode(context(), { email: ADMIN_EMAIL });
+
+    expect(mocks.getUserById.mock.calls.map(([id]) => id)).toEqual([ADMIN_ID, OTHER_ID]);
+    expect(state.rows[0].user_id).toBe(ADMIN_ID);
+  });
+
   it("never matches an inactive super admin", async () => {
     state.admins = [{ user_id: ADMIN_ID, is_active: false }];
 
@@ -259,6 +279,47 @@ describe("platform reset steps", () => {
     expect(decoy).toEqual({ ok: true });
     expect(mocks.deliverPlatformEmail).toHaveBeenCalledTimes(1);
     expect(mocks.deliverPlatformEmail.mock.calls[0][0].to).toBe(ADMIN_EMAIL);
+  });
+
+  it("delivers once when two sends race for the same request", async () => {
+    const started = await startPlatformResetCode(context(), { email: ADMIN_EMAIL });
+    if (!started.ok) throw new Error("start failed");
+    const send = () => sendPlatformResetCode(context(), { requestId: started.requestId });
+
+    const results = await Promise.all([send(), send()]);
+
+    expect(results).toEqual([{ ok: true }, { ok: true }]);
+    expect(mocks.deliverPlatformEmail).toHaveBeenCalledOnce();
+    expect(state.rows[0].sends).toBe(1);
+  });
+
+  it("delivers nothing to an admin removed from the roster after the start", async () => {
+    const started = await startPlatformResetCode(context(), { email: ADMIN_EMAIL });
+    if (!started.ok) throw new Error("start failed");
+    state.admins = [{ user_id: ADMIN_ID, is_active: false }];
+
+    const result = await sendPlatformResetCode(context(), { requestId: started.requestId });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.deliverPlatformEmail).not.toHaveBeenCalled();
+    expect(state.rows[0]).toMatchObject({ sends: 1, code_hash: null });
+    expect(mocks.writePlatformAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        after: { channel: "email", ok: false, error_code: "ACCOUNT_UNAVAILABLE" },
+      }),
+    );
+  });
+
+  it("answers a consumed request like a decoy and delivers nothing", async () => {
+    const started = await startPlatformResetCode(context(), { email: ADMIN_EMAIL });
+    if (!started.ok) throw new Error("start failed");
+    state.rows[0].consumed_at = new Date().toISOString();
+
+    const result = await sendPlatformResetCode(context(), { requestId: started.requestId });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.deliverPlatformEmail).not.toHaveBeenCalled();
+    expect(state.rows[0]).toMatchObject({ sends: 0, code_hash: null });
   });
 
   it("hides a delivery failure and audits it without the code", async () => {
@@ -303,6 +364,7 @@ describe("platform reset steps", () => {
 
     expect(result).toEqual({ ok: true });
     expect(mocks.deliverPlatformEmail).not.toHaveBeenCalled();
+    expect(state.rows[0]).toMatchObject({ sends: 1, code_hash: null });
     expect(mocks.writePlatformAudit).toHaveBeenCalledWith(
       expect.objectContaining({
         after: { channel: "email", ok: false, error_code: "ACCOUNT_RATE_LIMITED" },
@@ -324,6 +386,40 @@ describe("platform reset steps", () => {
     expect(mocks.deleteFactor).not.toHaveBeenCalled();
     expect(mocks.signOutAuthUser).toHaveBeenCalledWith(ADMIN_ID);
     expect(JSON.stringify(mocks.writePlatformAudit.mock.calls)).not.toContain(code);
+  });
+
+  it("frees the reservation and closes the admin's other open codes after the change", async () => {
+    const { requestId, code } = await issueAdminCode();
+
+    await confirmPlatformResetCode(context(), { requestId, code, newPassword: "N3w-passw0rd" });
+
+    expect(state.rpcCalls).toContainEqual({
+      name: "release_platform_password_reset_inflight",
+      args: { p_user_id: ADMIN_ID, p_owner_id: requestId },
+    });
+    expect(state.rpcCalls).toContainEqual({
+      name: "revoke_platform_password_reset_codes",
+      args: { p_user_id: ADMIN_ID },
+    });
+  });
+
+  it("reports success with cleanup_failed when the session revoke fails", async () => {
+    mocks.signOutAuthUser.mockResolvedValue({ error: { message: "down" } });
+    const { requestId, code } = await issueAdminCode();
+
+    const result = await confirmPlatformResetCode(context(), {
+      requestId,
+      code,
+      newPassword: "N3w-passw0rd",
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.writePlatformAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "platform.password_reset.success",
+        after: { cleanup_failed: true },
+      }),
+    );
   });
 
   it("refuses a wrong code with the generic invalid-code error", async () => {
@@ -358,6 +454,10 @@ describe("platform reset steps", () => {
 
     expect(result).toEqual({ ok: false, error: "RESET_PASSWORD_REJECTED" });
     expect(state.rows[0].consumed_at).toBeNull();
+    expect(state.rpcCalls).toContainEqual({
+      name: "release_platform_password_reset_inflight",
+      args: { p_user_id: ADMIN_ID, p_owner_id: requestId },
+    });
   });
 
   it("holds the admin and audits an ambiguous outcome", async () => {

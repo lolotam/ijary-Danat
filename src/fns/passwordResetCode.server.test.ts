@@ -10,14 +10,13 @@ import {
 
 const mocks = vi.hoisted(() => ({
   loadCompanyResetChannels: vi.fn(),
+  loadCompanyResetChannel: vi.fn(),
   loadResetAccount: vi.fn(),
   loadResetAccountById: vi.fn(),
   sendResetCodeEmail: vi.fn(),
   sendResetCodeWhatsApp: vi.fn(),
   updateAuthUserById: vi.fn(),
-  signOutAuthUser: vi.fn(),
-  clearMustChangePassword: vi.fn(),
-  revokeOpenTokens: vi.fn(),
+  cleanUpAfterReset: vi.fn(),
   holdAmbiguousReset: vi.fn(),
 }));
 
@@ -27,6 +26,7 @@ vi.mock("@/company/companyClient.server", () => ({
 vi.mock("@/fns/passwordResetDestinations.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/fns/passwordResetDestinations.server")>()),
   loadCompanyResetChannels: mocks.loadCompanyResetChannels,
+  loadCompanyResetChannel: mocks.loadCompanyResetChannel,
   loadResetAccount: mocks.loadResetAccount,
   loadResetAccountById: mocks.loadResetAccountById,
 }));
@@ -36,13 +36,11 @@ vi.mock("@/fns/passwordResetSenders.server", () => ({
   sendResetCodeWhatsApp: mocks.sendResetCodeWhatsApp,
 }));
 vi.mock("@/fns/passwordResetAccount.server", () => ({
-  clearMustChangePassword: mocks.clearMustChangePassword,
-  revokeOpenTokens: mocks.revokeOpenTokens,
+  cleanUpAfterReset: mocks.cleanUpAfterReset,
   holdAmbiguousReset: mocks.holdAmbiguousReset,
 }));
 vi.mock("@/platform/authAdmin.server", () => ({
   updateAuthUserById: mocks.updateAuthUserById,
-  signOutAuthUser: mocks.signOutAuthUser,
 }));
 vi.mock("@/fns/publicBranding.server", () => ({
   readPublicBranding: async () => ({ nameAr: "دانات", nameEn: "Danat" }),
@@ -107,13 +105,19 @@ beforeEach(() => {
     });
   }
   mocks.loadCompanyResetChannels.mockResolvedValue(BOTH_CHANNELS);
+  mocks.loadCompanyResetChannel.mockImplementation(async (_db, _companyId, channel: string) =>
+    channel === "email"
+      ? { email: true, whatsapp: null }
+      : { email: false, whatsapp: BOTH_CHANNELS.whatsapp },
+  );
   mocks.loadResetAccount.mockImplementation(async (_db, identifier: string) =>
     identifier === "owner" ? ACCOUNT : null,
   );
   mocks.loadResetAccountById.mockResolvedValue(ACCOUNT);
   mocks.sendResetCodeEmail.mockResolvedValue(undefined);
+  mocks.sendResetCodeWhatsApp.mockResolvedValue(undefined);
   mocks.updateAuthUserById.mockResolvedValue({ error: null });
-  mocks.signOutAuthUser.mockResolvedValue({ error: null });
+  mocks.cleanUpAfterReset.mockResolvedValue({ cleanupFailed: false, tenantId: null });
 });
 
 afterEach(() => {
@@ -122,18 +126,32 @@ afterEach(() => {
 });
 
 describe("startResetCode", () => {
-  it("shows a real account its own masked destinations", async () => {
+  it("shows a username only the generic labels, never the stored contacts", async () => {
     const result = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
 
     expect(result).toEqual({
       ok: true,
       requestId: expect.any(String),
       channels: [
-        { channel: "email", masked: "o***@danat.com" },
-        { channel: "whatsapp", masked: "****4567" },
+        { channel: "email", masked: null },
+        { channel: "whatsapp", masked: null },
       ],
     });
     expect(codeState.rows[0]).toMatchObject({ user_id: USER_ID, company_id: COMPANY.id });
+  });
+
+  it("masks the typed email, not the stored one", async () => {
+    mocks.loadResetAccount.mockResolvedValue(ACCOUNT);
+
+    const result = await startResetCode(contextFor(), {
+      identifier: "Owner@Danat.com",
+      audience: "staff",
+    });
+
+    expect(result.ok && result.channels).toEqual([
+      { channel: "email", masked: "o***@danat.com" },
+      { channel: "whatsapp", masked: null },
+    ]);
   });
 
   it("answers an unknown identifier in the same shape, with no account behind the row", async () => {
@@ -281,6 +299,69 @@ describe("sendResetCode", () => {
     },
   );
 
+  it("delivers once when two sends race for the same request", async () => {
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+    const send = () =>
+      sendResetCode(contextFor(), { requestId: started.requestId, channel: "email" });
+
+    const results = await Promise.all([send(), send()]);
+
+    expect(results).toEqual([{ ok: true }, { ok: true }]);
+    expect(mocks.sendResetCodeEmail).toHaveBeenCalledOnce();
+    expect(codeState.rows[0].sends).toBe(1);
+  });
+
+  it("answers a consumed request like a decoy: same acknowledgement, no delivery", async () => {
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+    codeState.rows[0].consumed_at = new Date().toISOString();
+
+    const result = await sendResetCode(contextFor(), {
+      requestId: started.requestId,
+      channel: "email",
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
+    expect(codeState.rows[0]).toMatchObject({ sends: 0, code_hash: null });
+  });
+
+  it("delivers nothing to an account no longer active in the company", async () => {
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+    mocks.loadResetAccountById.mockResolvedValue(null);
+
+    const result = await sendResetCode(contextFor(), {
+      requestId: started.requestId,
+      channel: "email",
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
+    expect(codeState.rows[0]).toMatchObject({ sends: 1, code_hash: null });
+    expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "ACCOUNT_UNAVAILABLE" });
+  });
+
+  it("resolves only the selected channel and sends WhatsApp to the E.164 number", async () => {
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+
+    await sendResetCode(contextFor(), { requestId: started.requestId, channel: "whatsapp" });
+
+    expect(mocks.loadCompanyResetChannel).toHaveBeenCalledWith(
+      expect.anything(),
+      COMPANY.id,
+      "whatsapp",
+    );
+    expect(mocks.sendResetCodeWhatsApp).toHaveBeenCalledWith(
+      expect.anything(),
+      BOTH_CHANNELS.whatsapp,
+      expect.objectContaining({ to: "+96551234567" }),
+    );
+    expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
+  });
+
   it("answers a real account past its hidden per-user cap like a decoy and delivers nothing", async () => {
     // Another identifier of the same account already spent the user's sends:
     // the browser must see the same acknowledgement an unknown account gets.
@@ -297,7 +378,12 @@ describe("sendResetCode", () => {
     expect(result).toEqual({ ok: true });
     expect(slept).toEqual([RESET_RESPONSE_FLOOR_MS]);
     expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
-    expect(codeState.rows[0].code_hash).toBeNull();
+    expect(codeState.rows[0]).toMatchObject({
+      code_hash: null,
+      sends: 1,
+      last_sent_at: expect.any(String),
+      expires_at: expect.any(String),
+    });
     expect(codeState.audits.at(-1)).toMatchObject({
       p_action: "auth.password_reset.request",
       p_result: "failure",
@@ -307,7 +393,7 @@ describe("sendResetCode", () => {
 });
 
 describe("confirmResetCode", () => {
-  it("sets the new password, then signs the account out everywhere", async () => {
+  it("sets the new password, frees the reservation, then cleans the account up", async () => {
     const { requestId, code } = await issueRealCode();
 
     const result = await confirmResetCode(contextFor(), {
@@ -318,13 +404,8 @@ describe("confirmResetCode", () => {
 
     expect(result).toEqual({ ok: true, portalAccount: false });
     expect(mocks.updateAuthUserById).toHaveBeenCalledWith(USER_ID, { password: "N3w-passw0rd" });
-    expect(mocks.signOutAuthUser).toHaveBeenCalledWith(USER_ID);
-    expect(mocks.revokeOpenTokens).toHaveBeenCalledWith(
-      expect.anything(),
-      COMPANY.id,
-      USER_ID,
-      null,
-    );
+    expect(codeState.released).toEqual([{ userId: USER_ID, ownerId: requestId }]);
+    expect(mocks.cleanUpAfterReset).toHaveBeenCalledWith(expect.anything(), USER_ID);
     expect(codeState.succeeded).toEqual([USER_ID]);
     expect(codeState.audits.at(-1)).toMatchObject({
       p_action: "auth.password_reset.success",
@@ -421,6 +502,7 @@ describe("confirmResetCode", () => {
     expect(result).toEqual({ ok: false, error: "RESET_PASSWORD_REJECTED" });
     expect(codeState.unconsumed).toEqual([requestId]);
     expect(codeState.rows[0].consumed_at).toBeNull();
+    expect(codeState.released).toEqual([{ userId: USER_ID, ownerId: requestId }]);
   });
 
   it("keeps the code spent and holds the account on an ambiguous outcome", async () => {
@@ -436,11 +518,12 @@ describe("confirmResetCode", () => {
     expect(result).toEqual({ ok: false, error: "RESET_FAILED" });
     expect(mocks.holdAmbiguousReset).toHaveBeenCalledWith(expect.anything(), USER_ID, "email");
     expect(codeState.unconsumed).toEqual([]);
-    expect(mocks.signOutAuthUser).not.toHaveBeenCalled();
+    expect(codeState.released).toEqual([]);
+    expect(mocks.cleanUpAfterReset).not.toHaveBeenCalled();
   });
 
   it("still reports success when cleanup fails, flagging it in the audit", async () => {
-    mocks.signOutAuthUser.mockResolvedValue({ error: { message: "gotrue down" } });
+    mocks.cleanUpAfterReset.mockResolvedValue({ cleanupFailed: true, tenantId: null });
     const { requestId, code } = await issueRealCode();
 
     const result = await confirmResetCode(contextFor(), {

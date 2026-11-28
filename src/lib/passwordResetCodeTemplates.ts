@@ -34,6 +34,17 @@ export interface ResetCodeMessageInput {
   code: string;
 }
 
+/**
+ * يجعل اسم المُرسِل سطراً واحداً: كل فراغ أو سطر جديد متتالٍ يصير مسافة واحدة.
+ *
+ * A company name saved with a line break would otherwise split the WhatsApp
+ * text across lines, and the echo check below would no longer see the
+ * `name: code` slot on one line, so the code would be stored unredacted.
+ */
+export function singleLineSenderName(name: string): string {
+  return name.replace(/\s+/gu, " ").trim();
+}
+
 /** بريد الرمز الجاهز للإرسال. */
 export interface ResetCodeEmail {
   subject: string;
@@ -49,7 +60,8 @@ export interface ResetCodeEmail {
  * sender substitutes the company's logo and name on the way out.
  */
 export function passwordResetCodeEmail(input: ResetCodeMessageInput): ResetCodeEmail {
-  const { locale, senderName, code } = input;
+  const { locale, code } = input;
+  const senderName = singleLineSenderName(input.senderName);
   const isAr = locale === "ar";
   const subject = isAr ? "رمز إعادة تعيين كلمة المرور" : "Your password reset code";
   const name = escapeHtml(senderName);
@@ -75,26 +87,32 @@ export function passwordResetCodeEmail(input: ResetCodeMessageInput): ResetCodeE
  * يبني نص واتساب لرمز الاستعادة بالصيغة المعتمدة في المواصفة.
  */
 export function passwordResetCodeWhatsApp(input: ResetCodeMessageInput): string {
-  const { locale, senderName, code } = input;
+  const { locale, code } = input;
+  const senderName = singleLineSenderName(input.senderName);
   return locale === "ar"
     ? `${RESET_CODE_WHATSAPP_PREFIX.ar} ${senderName}: ${code}. صالح لمدة ${RESET_CODE_TTL_MINUTES} دقائق. لا تشاركه مع أحد.`
     : `${RESET_CODE_WHATSAPP_PREFIX.en} ${senderName}: ${code}. Valid for ${RESET_CODE_TTL_MINUTES} minutes. Do not share it with anyone.`;
 }
 
 /**
- * ما يلي بادئة نص الرمز: اسم المُرسِل ثم نقطتان وستة أرقام بالضبط على السطر نفسه.
+ * ما يلي بادئة نص الرمز: اسم المُرسِل ثم نقطتان وستة أرقام بالضبط.
  *
  * The prefix alone would also catch a staff member typing "Your password
  * reset code for…" by hand; requiring the `: <6 digits>` slot that only the
- * builder above produces keeps ordinary chats untouched.
+ * builder above produces keeps ordinary chats untouched. The name slot is
+ * bounded so a long chat that merely starts with the prefix is not matched.
  */
-const RESET_CODE_AFTER_PREFIX = /^ [^\n]*?: \d{6}(?!\d)/u;
+const RESET_CODE_AFTER_PREFIX = /^ .{1,200}?: \d{6}(?!\d)/u;
 
 /**
  * يخبر هل النص رسالة رمز استعادة، ليُحجب صداها قبل تخزينه في صندوق واتساب (D2).
+ *
+ * Whitespace is collapsed first, the same way the builders collapse the
+ * sender name, so a name with a line break (or a provider that rewraps the
+ * text) still reads as one `name: code` slot.
  */
 export function isPasswordResetCodeText(text: string | null | undefined): boolean {
-  const value = (text ?? "").trimStart();
+  const value = (text ?? "").replace(/\s+/gu, " ").trimStart();
   return Object.values(RESET_CODE_WHATSAPP_PREFIX).some(
     (prefix) =>
       value.startsWith(prefix) && RESET_CODE_AFTER_PREFIX.test(value.slice(prefix.length)),

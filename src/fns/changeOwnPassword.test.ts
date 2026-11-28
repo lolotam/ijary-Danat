@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => {
       handler: null as unknown as (input: { data: unknown; context: unknown }) => Promise<unknown>,
     },
   );
-  return { serverFunction, updateUserById: vi.fn() };
+  return { serverFunction, updateUserById: vi.fn(), companyRpc: vi.fn() };
 });
 
 vi.mock("@tanstack/react-start", () => ({
@@ -28,10 +28,19 @@ vi.mock("@tanstack/react-start", () => ({
 vi.mock("@/platform/authAdmin.server", () => ({
   updateAuthUserById: mocks.updateUserById,
 }));
+vi.mock("@/company/requestCompany.server", () => ({
+  requireRequestCompany: () => ({ id: COMPANY }),
+}));
+vi.mock("@/company/companyClient.server", () => ({
+  companyClient: (companyId: string) => ({
+    rpc: (name: string, args: unknown) => mocks.companyRpc(companyId, name, args),
+  }),
+}));
 
 import { changeOwnPassword } from "./changeOwnPassword";
 
 const USER = "11111111-1111-1111-1111-111111111111";
+const COMPANY = "33333333-3333-4333-8333-333333333333";
 
 /**
  * يضبط سياق الطلب الذي يمرّره وسيط المصادقة إلى الدالة.
@@ -43,6 +52,7 @@ function signedInAs(claims: Record<string, unknown>) {
 describe("changeOwnPassword (T201 F1)", () => {
   beforeEach(() => {
     mocks.updateUserById.mockReset().mockResolvedValue({ data: {}, error: null });
+    mocks.companyRpc.mockReset().mockResolvedValue({ data: null, error: null });
   });
 
   it("changes the signed-in user's own password through the admin path", async () => {
@@ -52,6 +62,9 @@ describe("changeOwnPassword (T201 F1)", () => {
       ok: true,
     });
     expect(mocks.updateUserById).toHaveBeenCalledWith(USER, { password: "new-password-1" });
+    expect(mocks.companyRpc).toHaveBeenCalledWith(COMPANY, "revoke_password_reset_credentials", {
+      p_user_id: USER,
+    });
   });
 
   it("refuses a support session and changes nothing", async () => {
@@ -70,5 +83,6 @@ describe("changeOwnPassword (T201 F1)", () => {
     await expect(changeOwnPassword({ data: { password: "new-password-1" } })).rejects.toThrow(
       "weak password",
     );
+    expect(mocks.companyRpc).not.toHaveBeenCalled();
   });
 });

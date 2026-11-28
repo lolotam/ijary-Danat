@@ -329,6 +329,15 @@ tests assert that this function is the only `public` function that deletes from
   and real sends return the same acknowledgement `{ ok: true }`; failures are
   logged without the code. Residual risk (channel set for a real account is
   stable, decoy set is stable too) is accepted and stated in the PR.
+  Amended in PR B review (deviation from B4 and B2): masks come only from the
+  typed identifier, never from the stored contact. A typed email is masked as
+  typed on the email channel, a typed phone on the WhatsApp channel; every
+  other channel, and every channel for a typed username, carries no mask and
+  the screen shows the generic label «البريد المسجّل» / «واتساب المسجّل».
+  Real and decoy answers are therefore built from the same input and cannot
+  differ. `destination_hint` is always written as null. WhatsApp is offered
+  and sent only for a stored Kuwait E.164 number, and the send uses that
+  normalized number.
 - **D5 (B5).** Rate limits are reserved atomically before any send: one SQL
   function `reserve_password_reset_slot` takes
   `pg_advisory_xact_lock` on the account key (user id, or identifier hash for
@@ -345,8 +354,17 @@ tests assert that this function is the only `public` function that deletes from
   so a wrong guess on a held account reads like any wrong code.
 - **D6 (B5).** A successful reset invalidates every outstanding recovery
   credential of that user: all open code requests and all
-  `password_reset_tokens` (`revokeOpenTokens`); the link flow
-  (`confirmPasswordReset`) also invalidates open code requests.
+  `password_reset_tokens`; the link flow (`confirmPasswordReset`) also
+  invalidates open code requests. Amended in PR B review: **every** password
+  change does the same, not only a reset — the code and link resets, the
+  signed-in changes (the renter portal's `src/fns/changeOwnPassword.ts` and
+  the staff `changeOwnPassword` in `src/fns/passwordReset.ts`), a staff edit that sets a password (`updateAppUser`),
+  the super admin's reset of a company user (`platformResetPassword`), and,
+  for super admins, `changePlatformPassword` and the platform code reset.
+  Company paths call `revoke_password_reset_credentials` and platform paths
+  `revoke_platform_password_reset_codes`; each runs under the per-user lock
+  and logs a `reset` event, so an earlier consume can never be reopened after
+  the change.
 - **D7 (B5).** Confirm order: per-user `pg_advisory_xact_lock` on the user
   id (shared by the code flow and `confirmPasswordReset`, so two confirmations
   for one user never run their password updates concurrently) → atomic consume
@@ -366,6 +384,20 @@ tests assert that this function is the only `public` function that deletes from
   flag clear / audit failures after the
   password changed are logged and audited as `…success` with
   `cleanup_failed: true`; the response is still success.
+  Amended in PR B review — persisted in-flight reservation: the advisory lock
+  ends with the consume's transaction, before the GoTrue call, so it cannot
+  serialize two password updates on its own. Each successful consume (code or
+  link) therefore also writes one `password_reset_inflight` row per user
+  (`platform_password_reset_inflight` for super admins), owned by the request
+  or token id. While that row is live every other consume of the user returns
+  `held`. The owner releases it after a success or after a definitive
+  rejection (where the link is reopened too, by
+  `unconsume_password_reset_token`); an ambiguous outcome replaces it with the
+  2-minute hold. If the process dies in between, the row expires on its own
+  after `password_reset_inflight_ttl()` (60 s, above the 10 s GoTrue timeout;
+  a SQL test ties the two). Every consume also rechecks the account at the
+  moment of use — an active company profile, or an active `platform_admins`
+  row — and the send step rechecks it before delivering.
 - **D8 (C3).** `company_subscriptions` has an immutability trigger raising on
   DELETE. Every `BEFORE DELETE` guard on a company-scoped table is inventoried;
   each allows the delete only when the transaction-local setting

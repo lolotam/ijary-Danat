@@ -66,3 +66,16 @@ export async function verifyPlatformAdminPassword(
   await client.auth.signOut({ scope: "local" }).catch(() => undefined);
   return true;
 }
+
+/**
+ * يُبطل كل طلبات استعادة كلمة مرور المشرف المفتوحة بعد أي تغيير لكلمة مروره.
+ *
+ * Called by the code reset and by the signed-in password change, so a code
+ * issued before the change cannot set the password afterwards.
+ */
+export async function revokeOpenPlatformResetCodes(userId: string): Promise<void> {
+  const { error } = await supabaseAdmin.rpc("revoke_platform_password_reset_codes", {
+    p_user_id: userId,
+  });
+  if (error) throw new Error(`revoke_platform_password_reset_codes failed: ${error.message}`);
+}

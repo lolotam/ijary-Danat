@@ -2,10 +2,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { classifyIdentifier, nationalPhoneDigits } from "@/auth/loginIdentity";
 import type { Database } from "@/integrations/supabase/database.types";
+import { signOutAuthUser } from "@/platform/authAdmin.server";
 
 /**
  * أدوات الحساب المشتركة بين استعادة كلمة المرور بالرابط وبالرمز: حلّ المعرّف داخل
- * شركة المضيف، وإزالة وسم التغيير الإجباري، وإبطال روابط الاستعادة المفتوحة.
+ * شركة المضيف، وإزالة وسم التغيير الإجباري، وإبطال روابط الاستعادة ورموزها المفتوحة،
+ * والتنظيف بعد نجاح الاستعادة.
  *
  * Moved out of `passwordReset.ts` so the code flow (`passwordResetCode.server.ts`)
  * resolves accounts and cleans up after a reset with exactly the same rules as
@@ -47,29 +49,20 @@ export async function resolveAccountId(
 }
 
 /**
- * يعلن الرموز المفتوحة الأخرى لهذا المستخدم في هذه الشركة منتهية.
+ * يُبطل كل روابط الاستعادة ورموزها المفتوحة لهذا المستخدم في شركة الطلب بعد تغيير كلمة مروره.
  *
- * Open reset links die the moment a password actually changes, whichever flow
- * changed it: a link mailed before a forced first-sign-in change must not still
- * be able to set the password afterwards.
+ * Open reset links and code requests die the moment a password actually
+ * changes, whichever path changed it: a link or code issued before a forced
+ * first-sign-in change must not still be able to set the password afterwards.
+ * `revoke_password_reset_credentials` (migration 350) also logs a 'reset'
+ * event, so an earlier consume can no longer be reopened.
  */
-export async function revokeOpenTokens(
+export async function revokeOpenResetCredentials(
   db: SupabaseClient<Database>,
-  companyId: string,
   userId: string,
-  keepTokenId: string | null,
 ): Promise<void> {
-  const revokedAt = new Date().toISOString();
-  let query = db
-    .from("password_reset_tokens")
-    .update({ expires_at: revokedAt })
-    .eq("company_id", companyId)
-    .eq("user_id", userId)
-    .is("used_at", null)
-    .gt("expires_at", revokedAt);
-  if (keepTokenId) query = query.neq("id", keepTokenId);
-  const { error } = await query;
-  if (error) throw new Error(`password_reset_tokens revoke failed: ${error.message}`);
+  const { error } = await db.rpc("revoke_password_reset_credentials", { p_user_id: userId });
+  if (error) throw new Error(`revoke_password_reset_credentials failed: ${error.message}`);
 }
 
 /**
@@ -120,4 +113,54 @@ export async function holdAmbiguousReset(
   if (audit.error) console.error("ambiguous reset audit failed:", audit.error.message);
   const held = await db.rpc("record_password_reset_ambiguous", { p_user_id: userId });
   if (held.error) console.error("record_password_reset_ambiguous failed:", held.error.message);
+}
+
+/** نتيجة التنظيف بعد الاستعادة: هل فشلت خطوة، ورابط المستأجر إن قُرئ. */
+export interface ResetCleanup {
+  cleanupFailed: boolean;
+  tenantId: string | null;
+}
+
+/**
+ * ينهي الحساب بعد أن قبل GoTrue كلمة المرور الجديدة: الجلسات، ووسم التغيير الإجباري،
+ * والروابط والرموز المفتوحة. لا يرمي أبداً.
+ *
+ * Shared by the code flow and the emailed-link flow. The password has already
+ * changed, so a failed step must not turn the answer into an error (D7): each
+ * step is tried, a failure is logged, and the caller audits the success with
+ * `cleanup_failed: true`.
+ */
+export async function cleanUpAfterReset(
+  db: SupabaseClient<Database>,
+  userId: string,
+): Promise<ResetCleanup> {
+  const result: ResetCleanup = { cleanupFailed: false, tenantId: null };
+  const steps: Array<[string, () => Promise<void>]> = [
+    [
+      "session revoke",
+      async () => {
+        const signedOut = await signOutAuthUser(userId);
+        if (signedOut.error) throw new Error(signedOut.error.message);
+      },
+    ],
+    [
+      "flag clear",
+      async () => {
+        result.tenantId = (await clearMustChangePassword(db, userId)).tenantId;
+      },
+    ],
+    ["credential revoke", () => revokeOpenResetCredentials(db, userId)],
+  ];
+  for (const [label, step] of steps) {
+    try {
+      await step();
+    } catch (error) {
+      result.cleanupFailed = true;
+      console.error(
+        `[password-reset] ${label} after reset failed:`,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+  return result;
 }

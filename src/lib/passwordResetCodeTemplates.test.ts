@@ -51,6 +51,25 @@ describe("password reset code WhatsApp text", () => {
     expect(isPasswordResetCodeText(text)).toBe(true);
   });
 
+  it("keeps a multiline company name on one line, so the echo is still redacted", () => {
+    const text = passwordResetCodeWhatsApp({
+      locale: "ar",
+      senderName: "دانات\nالمستقبل\r\n  للعقارات",
+      code: "042913",
+    });
+
+    expect(text).toBe(
+      "رمز إعادة تعيين كلمة المرور في دانات المستقبل للعقارات: 042913. صالح لمدة 10 دقائق. لا تشاركه مع أحد.",
+    );
+    expect(storedWhatsAppBody(text, true)).toBe(RESET_CODE_REDACTED_BODY);
+  });
+
+  it("recognises a code text whose name slot was rewrapped across lines", () => {
+    expect(
+      isPasswordResetCodeText("Your password reset code for Danat\nFuture: 042913. Valid"),
+    ).toBe(true);
+  });
+
   it("does not flag an ordinary message", () => {
     expect(isPasswordResetCodeText("مرحباً، تم استلام دفعتك")).toBe(false);
     expect(isPasswordResetCodeText(null)).toBe(false);

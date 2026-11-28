@@ -309,6 +309,27 @@ describe("updateAppUser tenant-links protection", () => {
     expect(getUserTenantsDeleteCount()).toBe(1);
     expect(getUserTenantsInsertCount()).toBe(0);
   });
+
+  it("closes the account's open reset links and codes when the password changes", async () => {
+    trackProfileAndTenants();
+
+    await callUpdate({ password: "new-password-123" });
+
+    expect(mocks.rpc).toHaveBeenCalledWith("revoke_password_reset_credentials", {
+      p_user_id: USER,
+    });
+  });
+
+  it("leaves reset links and codes alone when the password is not sent", async () => {
+    trackProfileAndTenants();
+
+    await callUpdate({ displayName: "New Name" });
+
+    expect(mocks.rpc).not.toHaveBeenCalledWith(
+      "revoke_password_reset_credentials",
+      expect.anything(),
+    );
+  });
 });
 
 /**

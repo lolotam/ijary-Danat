@@ -8,6 +8,7 @@ import { writePlatformAudit } from "@/platform/audit";
 import { signOutAuthUser } from "@/platform/authAdmin.server";
 import {
   readPlatformAdminEmail,
+  revokeOpenPlatformResetCodes,
   updatePlatformAdminPassword,
   verifyPlatformAdminPassword,
 } from "@/platform/platformPassword.server";
@@ -84,6 +85,17 @@ export const changePlatformAdminPassword = createServerFn({ method: "POST" })
       console.error(
         "Failed to revoke platform admin sessions after password change:",
         signOutErr instanceof Error ? signOutErr.message : String(signOutErr),
+      );
+    }
+
+    // Reset codes issued before the change must not set the password again.
+    // The password already changed, so a failure is logged, never returned.
+    try {
+      await revokeOpenPlatformResetCodes(userId);
+    } catch (revokeErr) {
+      console.error(
+        "Failed to revoke platform admin reset codes after password change:",
+        revokeErr instanceof Error ? revokeErr.message : String(revokeErr),
       );
     }
 

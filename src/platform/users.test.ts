@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   createUser: vi.fn(),
   updateUserById: vi.fn(),
   deleteUser: vi.fn(),
+  companyRpc: vi.fn(),
 }));
 
 vi.mock("@supabase/supabase-js", () => ({ createClient: mocks.createClient }));
@@ -25,6 +26,15 @@ vi.mock("@/integrations/supabase/client.server", () => ({
       },
     },
   },
+}));
+
+vi.mock("@/company/companyClient.server", () => ({
+  companyClient: (companyId: string) => ({
+    rpc: async (name: string, args: unknown) => {
+      mocks.companyRpc(companyId, name, args);
+      return { data: null, error: null };
+    },
+  }),
 }));
 
 import { PLATFORM_ADMIN_REQUIRED } from "./requirePlatformAdmin.server";
@@ -412,6 +422,21 @@ describe("the platform account operations", () => {
       const audits = writes.filter((write) => write.table === "platform_audit_log");
       expect(audits).toHaveLength(1);
       expect(JSON.stringify(audits[0].payload)).not.toContain(result.tempPassword);
+    });
+
+    it("closes the account's open reset links and codes after the password change", async () => {
+      installFakeDatabase({ "profiles:select": { data: { id: USER_ID } } });
+
+      await platformResetPassword({ companyId: COMPANY_ID, userId: USER_ID });
+
+      expect(mocks.companyRpc).toHaveBeenCalledWith(
+        COMPANY_ID,
+        "revoke_password_reset_credentials",
+        { p_user_id: USER_ID },
+      );
+      const passwordOrder = mocks.updateUserById.mock.invocationCallOrder.at(-1) ?? 0;
+      const revokeOrder = mocks.companyRpc.mock.invocationCallOrder.at(-1) ?? 0;
+      expect(revokeOrder).toBeGreaterThan(passwordOrder);
     });
 
     // Security review: a sign-in with the old password between the first

@@ -2,60 +2,16 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { PoolClient } from "pg";
 
 import { runAsCompanyService, runAsUser, seedTwoCompanies } from "@/db/isolation/twoCompanies";
+import {
+  addPlatformAdmin,
+  consumeAs,
+  type ConsumeResult,
+  insertCode,
+  insertToken,
+} from "@/db/passwordResetSql.testkit";
 import { actAs, actAsSuperuser, captureRaise, closePool, withRollback } from "@/db/testDb";
 
 afterAll(closePool);
-
-interface ConsumeResult {
-  status: string;
-  user_id: string | null;
-}
-
-/**
- * ينشئ طلب رمز استعادة لشركة بصفة Superuser ويعيد معرّفه.
- *
- * Inserted outside any company context so each test controls the row's state
- * (expiry, hash, attempts) directly instead of going through the app.
- */
-async function insertCode(
-  client: PoolClient,
-  companyId: string,
-  userId: string | null,
-  overrides: { codeHash?: string | null; expiresAt?: string; attempts?: number } = {},
-): Promise<string> {
-  const { rows } = await client.query<{ id: string }>(
-    `insert into public.password_reset_codes
-       (company_id, user_id, audience, identifier_hash, channel, code_hash, attempts, expires_at)
-     values ($1, $2, 'staff', 'ih', 'email', $3, $4, coalesce($5::timestamptz, now() + interval '10 minutes'))
-     returning id`,
-    [
-      companyId,
-      userId,
-      overrides.codeHash === undefined ? "good-hash" : overrides.codeHash,
-      overrides.attempts ?? 0,
-      overrides.expiresAt ?? null,
-    ],
-  );
-  return rows[0].id;
-}
-
-/**
- * يستدعي دالة التحقق الذرّي بدور `company_service` للشركة المعطاة.
- */
-async function consumeAs(
-  client: PoolClient,
-  companyId: string,
-  id: string,
-  hash: string,
-): Promise<ConsumeResult> {
-  return runAsCompanyService(client, companyId, async () => {
-    const { rows } = await client.query<ConsumeResult>(
-      `select * from public.consume_password_reset_code($1, $2)`,
-      [id, hash],
-    );
-    return rows[0];
-  });
-}
 
 /**
  * يحجز خانة حد معدل بدور `company_service` ويعيد نتيجة الحجز.
@@ -158,31 +114,18 @@ describe("password_reset_codes verify (migration 345)", () => {
       const id = await insertCode(client, A.id, A.users.admin.id);
 
       expect((await consumeAs(client, A.id, id, "good-hash")).status).toBe("ok");
-      await runAsCompanyService(client, A.id, () =>
-        client.query(`select public.unconsume_password_reset_code($1)`, [id]),
-      );
+      // The rejected attempt also frees its in-flight reservation, as the app does.
+      await runAsCompanyService(client, A.id, async () => {
+        await client.query(`select public.unconsume_password_reset_code($1)`, [id]);
+        await client.query(`select public.release_password_reset_inflight($1, $2)`, [
+          A.users.admin.id,
+          id,
+        ]);
+      });
       expect((await consumeAs(client, A.id, id, "good-hash")).status).toBe("ok");
     });
   });
 });
-
-/**
- * ينشئ رابط استعادة بالبريد (جدول migration 314) بصفة Superuser ويعيد معرّفه.
- */
-async function insertToken(
-  client: PoolClient,
-  companyId: string,
-  userId: string,
-  tokenHash: string,
-): Promise<string> {
-  const { rows } = await client.query<{ id: string }>(
-    `insert into public.password_reset_tokens (company_id, user_id, token_hash, expires_at)
-     values ($1, $2, $3, now() + interval '1 hour')
-     returning id`,
-    [companyId, userId, tokenHash],
-  );
-  return rows[0].id;
-}
 
 /**
  * يقرأ حالة الاستهلاك لطلب رمز ورابط بصفة Superuser.
@@ -234,6 +177,14 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
 
       expect((await consumeToken(B.id)).status).toBe("invalid");
       expect(await consumeToken(A.id)).toEqual({ status: "ok", user_id: A.users.admin.id });
+      // While its own reset is in flight the link reads held; once freed, consumed.
+      expect((await consumeToken(A.id)).status).toBe("held");
+      await runAsCompanyService(client, A.id, () =>
+        client.query(`select public.release_password_reset_inflight($1, $2)`, [
+          A.users.admin.id,
+          token,
+        ]),
+      );
       expect((await consumeToken(A.id)).status).toBe("consumed");
       await actAsSuperuser(client);
       expect(await recoveryState(client, code, token)).toEqual({
@@ -390,7 +341,7 @@ describe("password reset rate limits (migration 345, D5)", () => {
   });
 });
 
-describe("browser roles and the platform tables (migration 345)", () => {
+describe("browser roles and the platform tables (migration 349)", () => {
   test("a signed-in staff user has no access to company reset codes", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
@@ -423,6 +374,7 @@ describe("browser roles and the platform tables (migration 345)", () => {
   test("service_role verifies a platform code once", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
+      await addPlatformAdmin(client, A.users.admin.id);
       const { rows } = await client.query<{ id: string }>(
         `insert into public.platform_password_reset_codes
            (user_id, identifier_hash, code_hash, expires_at)
@@ -447,6 +399,7 @@ describe("browser roles and the platform tables (migration 345)", () => {
   test("an ambiguous platform outcome holds the next platform consume", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
+      await addPlatformAdmin(client, A.users.admin.id);
       const { rows } = await client.query<{ id: string }>(
         `insert into public.platform_password_reset_codes
            (user_id, identifier_hash, code_hash, expires_at)

@@ -16,4 +16,8 @@ export const platformCompanies: Record<string, string> = {
   "platformCompanies.error.USER_NOT_FOUND": "هذا الحساب غير موجود في هذه الشركة.",
   "platformCompanies.error.USERNAME_TAKEN": "اسم المستخدم محجوز لحساب آخر داخل الشركة نفسها.",
   "platformCompanies.error.EMAIL_TAKEN": "البريد الإلكتروني محجوز لحساب آخر داخل الشركة نفسها.",
+  "platformCompanies.error.COMPANY_NOT_SUSPENDED": "أوقف الشركة أو أرشفها قبل حذفها نهائياً.",
+  "platformCompanies.error.COMPANY_NOT_EMPTY":
+    "لا يمكن حذف الشركة: فيها عقود أو فواتير أو مدفوعات. أرشفها بدلاً من ذلك.",
+  "platformCompanies.error.CONFIRM_NAME_MISMATCH": "الاسم المكتوب لا يطابق اسم الشركة.",
 };

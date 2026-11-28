@@ -15,8 +15,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/i18n/provider";
-import type { PlatformCompanySummary } from "@/platform/companies";
+import type { PlatformCompanySummary } from "@/platform/companyList";
 import { fetchPlatformCompanies, platformErrorMessage } from "@/platform/platformFns";
 
 /** عدد الشركات في الصفحة الواحدة. */
@@ -34,7 +35,10 @@ export const Route = createFileRoute("/platform/companies/")({
 });
 
 /**
- * شاشة شركات المنصة: بحث، وتصفية بالحالة، وتقسيم الصفحات.
+ * شاشة شركات المنصة: بحث، وتصفية بالحالة، وعرض المؤرشفة، وتقسيم الصفحات.
+ *
+ * Archived companies are a separate list behind the "archived" switch, so the
+ * default list only holds companies still being worked on.
  *
  * The search is applied when the form is submitted rather than on every
  * keystroke: a query per letter would put a read on the wire for every
@@ -48,6 +52,7 @@ export function PlatformCompaniesPage() {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("all");
+  const [archived, setArchived] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -59,6 +64,7 @@ export function PlatformCompaniesPage() {
       const result = await fetchPlatformCompanies({
         status: status === "all" ? undefined : status,
         search: search || undefined,
+        archived,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       });
@@ -70,7 +76,7 @@ export function PlatformCompaniesPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, status, t]);
+  }, [archived, page, search, status, t]);
 
   useEffect(() => {
     void load();
@@ -87,6 +93,12 @@ export function PlatformCompaniesPage() {
   function applyStatus(next: StatusFilter) {
     setPage(1);
     setStatus(next);
+  }
+
+  /** يبدّل بين قائمة الشركات المؤرشفة وغير المؤرشفة، ويعود إلى الصفحة الأولى. */
+  function applyArchived(next: boolean) {
+    setPage(1);
+    setArchived(next);
   }
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -132,6 +144,16 @@ export function PlatformCompaniesPage() {
               <SelectItem value="suspended">{t("platformCompaniesUi.filter.suspended")}</SelectItem>
             </SelectContent>
           </Select>
+        </div>
+        <div className="flex items-center gap-2 pb-2">
+          <Switch
+            id="platform-companies-archived"
+            checked={archived}
+            onCheckedChange={applyArchived}
+          />
+          <Label htmlFor="platform-companies-archived">
+            {t("platformCompaniesUi.filter.archived")}
+          </Label>
         </div>
         <Button type="submit" variant="outline">
           {t("platformCompaniesUi.search")}

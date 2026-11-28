@@ -94,7 +94,7 @@ Rules checked by structure tests:
 2. No policy calls an auth helper outside a scalar sub-select (existing `rlsHoistedAuth.sqltest.ts`, extended).
 3. Every `security definer` function in `public` references `current_company_id` in its body, or is on the platform allow-list.
 4. No function or source file selects from `companies` with `limit 1`.
-5. No grant of `delete` on `companies`.
+5. No grant of `delete` on `companies` to any role. The only deletion path is the audited, platform-only `platform_delete_empty_company` definer function (migration 346), for empty suspended companies; SQL tests assert it is the only `public` function that deletes from `companies` and that only `service_role` can execute it.
 
 ## 6. Errors
 

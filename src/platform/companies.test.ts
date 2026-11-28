@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
@@ -27,7 +27,8 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   },
 }));
 
-import { platformCreateCompany, platformListCompanies, platformUpdateCompany } from "./companies";
+import { platformCreateCompany, platformUpdateCompany } from "./companies";
+import { platformListCompanies } from "./companyList";
 import { PLATFORM_ADMIN_REQUIRED } from "./requirePlatformAdmin.server";
 import { SLUG_IMMUTABLE, SLUG_INVALID, SLUG_RESERVED, SLUG_TAKEN } from "./slug";
 
@@ -340,7 +341,7 @@ describe("the platform company operations", () => {
   describe("platformListCompanies", () => {
     it("returns the companies with the number of accounts each one holds", async () => {
       installFakeDatabase({
-        "companies:select": { data: [COMPANY_ROW], count: 1 },
+        "companies:select": { data: [{ ...COMPANY_ROW, archived_at: null }], count: 1 },
         "profiles:select": { data: [{ company_id: COMPANY_ID }, { company_id: COMPANY_ID }] },
       });
 
@@ -353,7 +354,23 @@ describe("the platform company operations", () => {
         nameEn: "Acme",
         status: "active",
         userCount: 2,
+        archivedAt: null,
       });
+    });
+
+    it("hides archived companies by default and shows only them when asked", async () => {
+      installFakeDatabase({ "companies:select": { data: [], count: 0 } });
+
+      await platformListCompanies({});
+      const liveQuery = mocks.from.mock.results[0]?.value as Record<string, Mock>;
+      expect(liveQuery.is).toHaveBeenCalledWith("archived_at", null);
+      expect(liveQuery.not).not.toHaveBeenCalled();
+
+      mocks.from.mockClear();
+      await platformListCompanies({ archived: true });
+      const archivedQuery = mocks.from.mock.results[0]?.value as Record<string, Mock>;
+      expect(archivedQuery.not).toHaveBeenCalledWith("archived_at", "is", null);
+      expect(archivedQuery.is).not.toHaveBeenCalled();
     });
 
     it("refuses a caller that is not a platform admin", async () => {

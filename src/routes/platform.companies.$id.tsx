@@ -1,7 +1,9 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { CompanyArchiveControl } from "@/components/platform/CompanyArchiveControl";
+import { CompanyDangerZone } from "@/components/platform/CompanyDangerZone";
 import { CompanyStatusControl } from "@/components/platform/CompanyStatusControl";
 import { CompanyUsersPanel } from "@/components/platform/CompanyUsersPanel";
 import { DomainsPanel } from "@/components/platform/DomainsPanel";
@@ -47,14 +49,19 @@ function emptyToNull(value: string): string | null {
 }
 
 /**
- * صفحة شركة واحدة: بياناتها القابلة للتعديل، وحالتها، وحساباتها.
+ * صفحة شركة واحدة: بياناتها القابلة للتعديل، وحالتها وأرشفتها، وحساباتها،
+ * ومنطقة حذفها النهائي.
  *
  * The short name is shown but not edited: the database freezes it after the
- * insert, because the company's address is built on it.
+ * insert, because the company's address is built on it. An archived company
+ * hides the suspend/activate control: reactivating it without clearing the
+ * archive would break the archived-means-suspended rule, so restore is the
+ * only way back.
  */
 export function PlatformCompanyDetailPage() {
   const { t } = useI18n();
   const { id: companyId } = Route.useParams();
+  const navigate = useNavigate();
   const [company, setCompany] = useState<PlatformCompanyDetail | null>(null);
   const [form, setForm] = useState<CompanyForm | null>(null);
   const [loading, setLoading] = useState(true);
@@ -136,6 +143,11 @@ export function PlatformCompanyDetailPage() {
     void load();
   }
 
+  /** يغادر صفحة شركة حُذفت إلى قائمة الشركات. */
+  function handleDeleted() {
+    void navigate({ to: "/platform/companies" });
+  }
+
   if (loading) {
     return (
       <p className="text-sm text-muted-foreground" role="status">
@@ -169,6 +181,9 @@ export function PlatformCompanyDetailPage() {
               ? t("platformCompaniesUi.status.active")
               : t("platformCompaniesUi.status.suspended")}
           </Badge>
+          {company.archivedAt ? (
+            <Badge variant="secondary">{t("platformCompaniesUi.status.archived")}</Badge>
+          ) : null}
         </div>
         <p dir="ltr" className="font-mono text-sm text-muted-foreground">
           {company.slug}
@@ -291,11 +306,20 @@ export function PlatformCompanyDetailPage() {
 
         <aside className="space-y-3 rounded-xl border border-border bg-card p-4">
           <h2 className="text-lg font-semibold">{t("platformCompaniesUi.detail.title")}</h2>
-          <CompanyStatusControl
-            companyId={companyId}
-            status={company.status}
-            onStatusChanged={handleStatusChanged}
-          />
+          <div className="flex flex-wrap gap-2">
+            {company.archivedAt ? null : (
+              <CompanyStatusControl
+                companyId={companyId}
+                status={company.status}
+                onStatusChanged={handleStatusChanged}
+              />
+            )}
+            <CompanyArchiveControl
+              companyId={companyId}
+              archived={company.archivedAt !== null}
+              onChanged={() => void load()}
+            />
+          </div>
         </aside>
       </div>
 
@@ -305,6 +329,13 @@ export function PlatformCompanyDetailPage() {
       <DomainsPanel companyId={companyId} />
       <CompanyUsersPanel companyId={companyId} />
       <SupportSessionPanel companyId={companyId} />
+      <CompanyDangerZone
+        companyId={companyId}
+        nameAr={company.nameAr}
+        nameEn={company.nameEn}
+        refreshKey={`${company.status}:${company.archivedAt ?? ""}`}
+        onDeleted={handleDeleted}
+      />
     </section>
   );
 }

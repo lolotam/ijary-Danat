@@ -53,7 +53,7 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.create.done": "تم",
 
   "platformCompaniesUi.detail.title": "بيانات الشركة",
-  "platformCompaniesUi.detail.slugReadOnly": "لا يُغيَّر المعرّف المختصر بعد إنشاء الشركة.",
+  "platformCompaniesUi.detail.slugReadOnly": "رابط الشركة لا يتغير",
   "platformCompaniesUi.detail.suspendedAt": "وقت الإيقاف",
   "platformCompaniesUi.detail.suspendedReason": "سبب الإيقاف",
   "platformCompaniesUi.detail.error.nameRequired":
@@ -71,6 +71,34 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.status.reasonInvalid": "اكتب سبباً لا يقل عن 3 محارف.",
   "platformCompaniesUi.status.confirm": "تأكيد",
   "platformCompaniesUi.status.busy": "جارٍ التنفيذ…",
+
+  "platformCompaniesUi.filter.archived": "المؤرشفة",
+  "platformCompaniesUi.status.archived": "مؤرشفة",
+
+  "platformCompaniesUi.archive.button": "أرشفة",
+  "platformCompaniesUi.archive.title": "أرشفة الشركة",
+  "platformCompaniesUi.archive.body":
+    "تُوقَف الشركة وتختفي من قائمة الشركات، وتبقى كل بياناتها. يمكن استعادتها لاحقاً.",
+  "platformCompaniesUi.archive.reason": "سبب الأرشفة",
+  "platformCompaniesUi.archive.reasonHint": "حتى 500 محرف، ويُكتب في سجل تدقيق المنصة.",
+  "platformCompaniesUi.archive.confirm": "أرشفة",
+  "platformCompaniesUi.restore.button": "استعادة",
+  "platformCompaniesUi.restore.title": "استعادة الشركة",
+  "platformCompaniesUi.restore.body": "تعود الشركة نشطة إلى قائمة الشركات بكل بياناتها كما هي.",
+  "platformCompaniesUi.restore.confirm": "استعادة",
+  "platformCompaniesUi.archive.archivedAt": "وقت الأرشفة",
+
+  "platformCompaniesUi.delete.title": "حذف الشركة نهائياً",
+  "platformCompaniesUi.delete.body":
+    "يحذف الشركة وكل حساباتها وملفاتها ولا يمكن التراجع عنه. رابط الشركة يبقى محجوزاً.",
+  "platformCompaniesUi.delete.button": "حذف الشركة نهائياً",
+  "platformCompaniesUi.delete.blocked":
+    "لا يمكن الحذف: الحذف متاح فقط لشركة موقوفة لا تحمل عقوداً ولا فواتير ولا مدفوعات. أوقف الشركة أو أرشفها أولاً.",
+  "platformCompaniesUi.delete.contracts": "العقود",
+  "platformCompaniesUi.delete.invoices": "الفواتير",
+  "platformCompaniesUi.delete.payments": "المدفوعات",
+  "platformCompaniesUi.delete.confirmLabel": "اكتب اسم الشركة بالعربية أو الإنجليزية للتأكيد",
+  "platformCompaniesUi.delete.confirm": "حذف نهائياً",
 
   "platformCompaniesUi.users.title": "حسابات الشركة",
   "platformCompaniesUi.users.create": "حساب جديد",

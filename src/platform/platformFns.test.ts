@@ -49,10 +49,14 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 vi.mock("@/platform/companies", async (original) => ({
   ...(await original<typeof import("@/platform/companies")>()),
-  platformListCompanies: mocks.operations.platformListCompanies,
   platformGetCompany: mocks.operations.platformGetCompany,
   platformCreateCompany: mocks.operations.platformCreateCompany,
   platformUpdateCompany: mocks.operations.platformUpdateCompany,
+}));
+
+vi.mock("@/platform/companyList", async (original) => ({
+  ...(await original<typeof import("@/platform/companyList")>()),
+  platformListCompanies: mocks.operations.platformListCompanies,
 }));
 
 vi.mock("@/platform/companyStatus", async (original) => ({

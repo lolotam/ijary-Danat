@@ -53,8 +53,7 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.create.done": "Done",
 
   "platformCompaniesUi.detail.title": "Company details",
-  "platformCompaniesUi.detail.slugReadOnly":
-    "The short name cannot change after the company is created.",
+  "platformCompaniesUi.detail.slugReadOnly": "The company link does not change",
   "platformCompaniesUi.detail.suspendedAt": "Suspended at",
   "platformCompaniesUi.detail.suspendedReason": "Reason for suspension",
   "platformCompaniesUi.detail.error.nameRequired":
@@ -74,6 +73,37 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.status.reasonInvalid": "Write a reason of at least 3 characters.",
   "platformCompaniesUi.status.confirm": "Confirm",
   "platformCompaniesUi.status.busy": "Working…",
+
+  "platformCompaniesUi.filter.archived": "Archived",
+  "platformCompaniesUi.status.archived": "Archived",
+
+  "platformCompaniesUi.archive.button": "Archive",
+  "platformCompaniesUi.archive.title": "Archive the company",
+  "platformCompaniesUi.archive.body":
+    "The company is suspended and hidden from the companies list; all its data is kept. It can be restored later.",
+  "platformCompaniesUi.archive.reason": "Reason for archiving",
+  "platformCompaniesUi.archive.reasonHint":
+    "Up to 500 characters, written to the platform audit log.",
+  "platformCompaniesUi.archive.confirm": "Archive",
+  "platformCompaniesUi.restore.button": "Restore",
+  "platformCompaniesUi.restore.title": "Restore the company",
+  "platformCompaniesUi.restore.body":
+    "The company becomes active again and returns to the companies list with all its data.",
+  "platformCompaniesUi.restore.confirm": "Restore",
+  "platformCompaniesUi.archive.archivedAt": "Archived at",
+
+  "platformCompaniesUi.delete.title": "Delete the company permanently",
+  "platformCompaniesUi.delete.body":
+    "Deletes the company with all its accounts and files. This cannot be undone. The company link stays reserved.",
+  "platformCompaniesUi.delete.button": "Delete the company permanently",
+  "platformCompaniesUi.delete.blocked":
+    "Cannot delete: only a suspended company with no contracts, invoices or payments can be deleted. Suspend or archive the company first.",
+  "platformCompaniesUi.delete.contracts": "Contracts",
+  "platformCompaniesUi.delete.invoices": "Invoices",
+  "platformCompaniesUi.delete.payments": "Payments",
+  "platformCompaniesUi.delete.confirmLabel":
+    "Type the company name in Arabic or English to confirm",
+  "platformCompaniesUi.delete.confirm": "Delete permanently",
 
   "platformCompaniesUi.users.title": "Company accounts",
   "platformCompaniesUi.users.create": "New account",

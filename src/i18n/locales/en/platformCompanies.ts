@@ -22,4 +22,10 @@ export const platformCompanies: Record<string, string> = {
     "This username is already taken by another account in this company.",
   "platformCompanies.error.EMAIL_TAKEN":
     "This email address is already used by another account in this company.",
+  "platformCompanies.error.COMPANY_NOT_SUSPENDED":
+    "Suspend or archive the company before deleting it permanently.",
+  "platformCompanies.error.COMPANY_NOT_EMPTY":
+    "The company cannot be deleted: it has contracts, invoices or payments. Archive it instead.",
+  "platformCompanies.error.CONFIRM_NAME_MISMATCH":
+    "The name you typed does not match the company name.",
 };

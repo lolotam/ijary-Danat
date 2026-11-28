@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 import { companySubdomainHost } from "@/company/hostCompany.server";
-import { normalizePostgrestSearch } from "@/hooks/querySearch";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { CompanyStatus, Database } from "@/integrations/supabase/database.types";
 import { parseServerInput } from "@/lib/parseServerInput";
@@ -12,20 +11,15 @@ import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
 import { assertSlugAvailable, assertValidCompanySlug, SLUG_IMMUTABLE } from "@/platform/slug";
 
 /**
- * عمليات سوبر الأدمن على الشركات: إنشاء شركة بمديرها الأول، وسرد الشركات،
- * وتعديل بياناتها.
+ * عمليات سوبر الأدمن على الشركات: إنشاء شركة بمديرها الأول، وقراءتها،
+ * وتعديل بياناتها. سرد الشركات في `companyList.ts`، والأرشفة والحذف في
+ * `companyLifecycle.ts`.
  *
- * A company is never deleted — there is no delete grant on the table, and
- * suspension is the only way its access is withdrawn (migration 254). A
- * creation that fails halfway therefore leaves a suspended company behind,
- * not a deleted one.
+ * No role holds a delete grant on the table: the only deletion path is the
+ * platform-only `platform_delete_empty_company` function, for an empty
+ * suspended company (migration 346). A creation that fails halfway therefore
+ * leaves a suspended company behind, not a deleted one.
  */
-
-/** الحد الأقصى لعدد الشركات في صفحة واحدة. */
-const MAX_PAGE_SIZE = 200;
-
-/** حجم الصفحة الافتراضي. */
-const DEFAULT_PAGE_SIZE = 50;
 
 /** سبب الإيقاف الذي تحمله شركة فشل إنشاؤها. */
 const CREATION_FAILED_REASON = "creation failed";
@@ -45,13 +39,8 @@ export type PlatformCompanyRow = {
   createdAt: string;
 };
 
-/** صف الشركة في قائمة الشركات، بعدد حساباتها. */
-export type PlatformCompanySummary = PlatformCompanyRow & {
-  userCount: number;
-};
-
 /** صف الشركة الخام كما يقرأ من قاعدة البيانات. */
-type CompanyRowRecord = {
+export type CompanyRowRecord = {
   id: string;
   slug: string;
   name_ar: string;
@@ -66,11 +55,11 @@ type CompanyRowRecord = {
 };
 
 /** أعمدة الشركة التي تقرأها اللوحة وتكتبها عمليات التحديث. */
-const COMPANY_COLUMNS =
+export const COMPANY_COLUMNS =
   "id, slug, name_ar, name_en, status, email, phone, whatsapp, address_ar, address_en, created_at";
 
 /** يحوّل صف الشركة الخام إلى الشكل الذي تعرضه اللوحة. */
-function toCompanyRow(row: CompanyRowRecord): PlatformCompanyRow {
+export function toCompanyRow(row: CompanyRowRecord): PlatformCompanyRow {
   return {
     id: row.id,
     slug: row.slug,
@@ -322,91 +311,6 @@ export async function platformCreateCompany(input: {
   }
 }
 
-export const listCompaniesSchema = z.object({
-  status: z.enum(["active", "suspended"]).optional(),
-  search: z.string().trim().max(120).optional(),
-  limit: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
-  offset: z.number().int().min(0).optional(),
-});
-
-/**
- * يسرد شركات المنصة مع حالتها وعدد حسابات كل منها.
- *
- * The account count comes from one query over the listed companies rather than
- * one count query per company: the panel shows a whole page of companies at
- * once, and a count per row would turn one page into dozens of round trips.
- */
-export async function platformListCompanies(input: {
-  status?: CompanyStatus;
-  search?: string;
-  limit?: number;
-  offset?: number;
-}): Promise<{ rows: PlatformCompanySummary[]; count: number }> {
-  await requirePlatformAdmin();
-  const listing = parseServerInput(listCompaniesSchema, input);
-
-  let query = supabaseAdmin.from("companies").select(COMPANY_COLUMNS, { count: "exact" });
-
-  if (listing.status) {
-    query = query.eq("status", listing.status);
-  }
-
-  if (listing.search) {
-    const term = normalizePostgrestSearch(listing.search);
-    if (term) {
-      query = query.or(`name_ar.ilike.%${term}%,name_en.ilike.%${term}%,slug.ilike.%${term}%`);
-    }
-  }
-
-  const {
-    data: companies,
-    error,
-    count,
-  } = await query
-    .order("created_at", { ascending: false })
-    .range(listing.offset ?? 0, (listing.offset ?? 0) + (listing.limit ?? DEFAULT_PAGE_SIZE) - 1);
-
-  if (error) {
-    throw new Error(`companies lookup failed: ${error.message}`);
-  }
-
-  const rows = companies ?? [];
-  const userCounts = await countAccountsPerCompany(rows.map((row) => row.id));
-
-  return {
-    rows: rows.map((row) => ({
-      ...toCompanyRow(row),
-      userCount: userCounts.get(row.id) ?? 0,
-    })),
-    count: count ?? rows.length,
-  };
-}
-
-/**
- * يعدّ حسابات كل شركة في القائمة، بجملة واحدة.
- */
-async function countAccountsPerCompany(companyIds: string[]): Promise<Map<string, number>> {
-  const counts = new Map<string, number>();
-  if (companyIds.length === 0) {
-    return counts;
-  }
-
-  const { data: profiles, error } = await supabaseAdmin
-    .from("profiles")
-    .select("company_id")
-    .in("company_id", companyIds);
-
-  if (error) {
-    throw new Error(`profiles count failed: ${error.message}`);
-  }
-
-  for (const profile of profiles ?? []) {
-    if (!profile.company_id) continue;
-    counts.set(profile.company_id, (counts.get(profile.company_id) ?? 0) + 1);
-  }
-  return counts;
-}
-
 export const updateCompanySchema = z.object({
   companyId: z.string().uuid(),
   nameAr: z.string().trim().min(1).max(120).optional(),
@@ -513,19 +417,22 @@ export async function platformUpdateCompany(input: {
 
 const getCompanySchema = z.object({ companyId: z.string().uuid() });
 
-/** صف الشركة مع أعمدة الإيقاف، كما تعرضه صفحة تفاصيل الشركة. */
+/** صف الشركة مع أعمدة الإيقاف والأرشفة، كما تعرضه صفحة تفاصيل الشركة. */
 export type PlatformCompanyDetail = PlatformCompanyRow & {
   suspendedAt: string | null;
   suspendedReason: string | null;
   suspendedBy: string | null;
+  archivedAt: string | null;
+  archivedBy: string | null;
 };
 
 /**
- * يقرأ شركة واحدة بمعرّفها مع سبب إيقافها.
+ * يقرأ شركة واحدة بمعرّفها مع سبب إيقافها ووقت أرشفتها.
  *
  * The list view does not carry the suspension columns, but the detail screen
  * must show why a company was stopped — that reason is the only record of the
- * decision, and it lives on the row.
+ * decision, and it lives on the row. The archive columns decide whether the
+ * screen offers "archive" or "restore".
  */
 export async function platformGetCompany(input: {
   companyId: string;
@@ -535,7 +442,9 @@ export async function platformGetCompany(input: {
 
   const { data: company, error } = await supabaseAdmin
     .from("companies")
-    .select(`${COMPANY_COLUMNS}, suspended_at, suspended_reason, suspended_by`)
+    .select(
+      `${COMPANY_COLUMNS}, suspended_at, suspended_reason, suspended_by, archived_at, archived_by`,
+    )
     .eq("id", lookup.companyId)
     .maybeSingle();
 
@@ -551,5 +460,7 @@ export async function platformGetCompany(input: {
     suspendedAt: company.suspended_at,
     suspendedReason: company.suspended_reason,
     suspendedBy: company.suspended_by,
+    archivedAt: company.archived_at,
+    archivedBy: company.archived_by,
   };
 }

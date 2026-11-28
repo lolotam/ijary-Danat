@@ -14,8 +14,10 @@ import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
  * The reason is required in both directions, because a decision nobody can
  * explain is exactly the one a company cannot appeal afterwards.
  *
- * A company is never deleted: there is no delete grant on the table, and the
- * suspension columns are what take it out of reach (migration 254).
+ * Suspension, not deletion, is how a company with records is taken out of
+ * reach (migration 254). No role holds a delete grant on the table; an empty
+ * suspended company can only be removed through the audited
+ * `platform_delete_empty_company` function (migration 346).
  */
 
 /** أقل طول مقبول لسبب الإيقاف أو التفعيل. */

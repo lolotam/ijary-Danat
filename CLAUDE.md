@@ -15,8 +15,9 @@ super admin panel (`/platform/*`); and a background worker (BullMQ + Redis
 fronted by a Postgres transactional outbox). Bilingual Arabic (RTL) / English via
 `src/i18n/`.
 
-The repo is **Lovable-connected**: never force-push, rebase, amend, or squash
-commits already pushed to `main`.
+The repository is `lolotam/ijary-Danat` and is not connected to Lovable. Never
+force-push, rebase, amend, or squash commits already pushed to a shared branch
+(`main`, `001-multi-company-saas`).
 
 ### Terminology
 

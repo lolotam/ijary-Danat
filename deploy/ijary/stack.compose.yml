@@ -6,12 +6,16 @@
 # not change between deploys, so the database and the Supabase services keep
 # running untouched.
 #
-# No value in this file is a secret. Every service reads its secrets from a
-# host file under /etc/dokploy/ijary-env/, written once on the server by
-# `deploy/ijary/stack/generate-secrets.sh`. Those files never enter git or the
-# Dokploy database. They sit under /etc/dokploy because Dokploy runs
-# `docker compose` inside its own container, which sees only that host
-# directory; an env file anywhere else is "not found" at deploy time.
+# No value in this file is a secret. The secrets live in the compose's
+# Environment tab in Dokploy, which writes them to `.env` next to this file on
+# every deploy; `docker compose` fills each `${NAME:?}` below from it, so a
+# missing value stops the deploy instead of starting a service without it.
+# The stack needs eight names (see deploy/ijary/README.md, "Secrets"):
+# POSTGRES_PASSWORD, JWT_SECRET, ANON_KEY, SERVICE_ROLE_KEY, REDIS_PASSWORD,
+# INTEGRATIONS_MASTER_KEY, MFA_RECOVERY_CODE_PEPPER and CRON_SECRET.
+# Each service receives only the ones it uses, under the names its image
+# reads. The web app and the worker also load the whole `.env`, so a name
+# added in Dokploy reaches the application with a redeploy and no code change.
 #
 # Service names carry the `ijary-` prefix because the web app and Kong also
 # join `dokploy-network`, which is shared with other projects on the host: a
@@ -25,9 +29,10 @@ services:
   ijary-db:
     image: supabase/postgres:17.6.1.158
     restart: unless-stopped
-    env_file:
-      - /etc/dokploy/ijary-env/db.env
     environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      JWT_SECRET: ${JWT_SECRET:?}
       POSTGRES_HOST: /var/run/postgresql
       PGPORT: "5432"
       POSTGRES_PORT: "5432"
@@ -51,9 +56,9 @@ services:
     depends_on:
       ijary-db:
         condition: service_healthy
-    env_file:
-      - /etc/dokploy/ijary-env/auth.env
     environment:
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD:?}@ijary-db:5432/postgres
+      GOTRUE_JWT_SECRET: ${JWT_SECRET:?}
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: "9999"
       API_EXTERNAL_URL: https://api.ijary.app
@@ -77,9 +82,10 @@ services:
     depends_on:
       ijary-db:
         condition: service_healthy
-    env_file:
-      - /etc/dokploy/ijary-env/rest.env
     environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD:?}@ijary-db:5432/postgres
+      PGRST_JWT_SECRET: ${JWT_SECRET:?}
+      PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET:?}
       PGRST_DB_SCHEMAS: public,storage,graphql_public
       PGRST_DB_ANON_ROLE: anon
       PGRST_DB_USE_LEGACY_GUCS: "false"
@@ -93,9 +99,12 @@ services:
         condition: service_healthy
       ijary-rest:
         condition: service_started
-    env_file:
-      - /etc/dokploy/ijary-env/storage.env
     environment:
+      ANON_KEY: ${ANON_KEY:?}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY:?}
+      PGRST_JWT_SECRET: ${JWT_SECRET:?}
+      AUTH_JWT_SECRET: ${JWT_SECRET:?}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD:?}@ijary-db:5432/postgres
       POSTGREST_URL: http://ijary-rest:3000
       FILE_SIZE_LIMIT: "52428800"
       STORAGE_BACKEND: file
@@ -108,8 +117,9 @@ services:
       - ijary_storage_data:/var/lib/storage
 
   # Kong's declarative file must hold the anon and service_role keys. The
-  # template in git has placeholders; the entrypoint fills them from the env
-  # file at start, so the keys exist only inside the running container.
+  # template in git has placeholders; the entrypoint fills them from the
+  # container's environment at start, so the keys exist only inside the
+  # running container.
   ijary-kong:
     image: public.ecr.aws/supabase/kong:2.8.1
     restart: unless-stopped
@@ -117,9 +127,9 @@ services:
       - ijary-auth
       - ijary-rest
       - ijary-storage
-    env_file:
-      - /etc/dokploy/ijary-env/kong.env
     environment:
+      SUPABASE_ANON_KEY: ${ANON_KEY:?}
+      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY:?}
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
       KONG_DNS_ORDER: LAST,A,CNAME
@@ -156,8 +166,8 @@ services:
   ijary-redis:
     image: redis:7.4-alpine
     restart: unless-stopped
-    env_file:
-      - /etc/dokploy/ijary-env/redis.env
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
     command:
       - sh
       - -c
@@ -165,7 +175,7 @@ services:
     volumes:
       - ijary_redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping | grep -q PONG"]
+      test: ["CMD-SHELL", 'redis-cli -a "$${REDIS_PASSWORD}" --no-auth-warning ping | grep -q PONG']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -177,8 +187,17 @@ services:
     depends_on:
       - ijary-kong
     env_file:
-      - /etc/dokploy/ijary-env/app.env
+      - path: .env
+        required: false
     environment:
+      SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY:?}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?}
+      SUPABASE_JWT_SECRET: ${JWT_SECRET:?}
+      INTEGRATIONS_MASTER_KEY: ${INTEGRATIONS_MASTER_KEY:?}
+      MFA_RECOVERY_CODE_PEPPER: ${MFA_RECOVERY_CODE_PEPPER:?}
+      CRON_SECRET: ${CRON_SECRET:?}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@ijary-redis:6379
       NODE_ENV: production
       PORT: "3000"
       SUPABASE_URL: https://api.ijary.app
@@ -213,8 +232,17 @@ services:
       ijary-redis:
         condition: service_healthy
     env_file:
-      - /etc/dokploy/ijary-env/app.env
+      - path: .env
+        required: false
     environment:
+      SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY:?}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?}
+      SUPABASE_JWT_SECRET: ${JWT_SECRET:?}
+      INTEGRATIONS_MASTER_KEY: ${INTEGRATIONS_MASTER_KEY:?}
+      MFA_RECOVERY_CODE_PEPPER: ${MFA_RECOVERY_CODE_PEPPER:?}
+      CRON_SECRET: ${CRON_SECRET:?}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@ijary-redis:6379
       NODE_ENV: production
       SUPABASE_URL: https://api.ijary.app
       PLATFORM_ROOT_HOST: ijary.app

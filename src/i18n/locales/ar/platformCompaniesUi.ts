@@ -90,13 +90,15 @@ export const platformCompaniesUi: Record<string, string> = {
 
   "platformCompaniesUi.delete.title": "حذف الشركة نهائياً",
   "platformCompaniesUi.delete.body":
-    "يحذف الشركة وكل حساباتها وملفاتها ولا يمكن التراجع عنه. رابط الشركة يبقى محجوزاً.",
+    "يحذف الشركة وكل حساباتها وبياناتها وملفاتها ولا يمكن التراجع عنه. تُحذف الملفات العامة أولاً، وإن تعذّر حذفها لا يُحذف شيء ويمكنك المحاولة مرة أخرى. رابط الشركة يبقى محجوزاً.",
   "platformCompaniesUi.delete.button": "حذف الشركة نهائياً",
   "platformCompaniesUi.delete.blocked":
-    "لا يمكن الحذف: الحذف متاح فقط لشركة موقوفة لا تحمل عقوداً ولا فواتير ولا مدفوعات. أوقف الشركة أو أرشفها أولاً.",
+    "لا يمكن الحذف: الحذف متاح فقط لشركة موقوفة لا تحمل عقوداً ولا فواتير ولا مدفوعات ولا مصروفات ولا رواتب. أوقف الشركة أو أرشفها أولاً.",
   "platformCompaniesUi.delete.contracts": "العقود",
   "platformCompaniesUi.delete.invoices": "الفواتير",
   "platformCompaniesUi.delete.payments": "المدفوعات",
+  "platformCompaniesUi.delete.expenses": "المصروفات",
+  "platformCompaniesUi.delete.salaries": "الرواتب",
   "platformCompaniesUi.delete.confirmLabel": "اكتب اسم الشركة بالعربية أو الإنجليزية للتأكيد",
   "platformCompaniesUi.delete.confirm": "حذف نهائياً",
 

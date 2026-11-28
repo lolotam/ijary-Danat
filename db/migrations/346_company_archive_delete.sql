@@ -10,10 +10,15 @@
 --   - `archived_at` / `archived_by` join the platform-only columns guarded by
 --     `tg_companies_guard_platform_columns`: staff cannot un-archive their own
 --     company through PostgREST.
+--   - Archive and restore run as `platform_archive_company` /
+--     `platform_restore_company`: the row is locked, changed and its
+--     `company.archive` / `company.restore` audit row written in one
+--     transaction, so access never changes without its audit entry.
 --   - Hard delete is allowed only for a suspended company with no business
---     records. "Payments" covers every money record (payments, partial
---     payments, deposits, insurance payments, refunds) and finalized
---     electricity charges count as invoices, so money history is never erased.
+--     records. "Payments" covers payments, partial payments, deposits,
+--     insurance payments and refunds; expenses and salaries count on their own
+--     keys; finalized electricity charges count as invoices. Money history is
+--     never erased.
 --   - No role gets DELETE on `companies` (CLAUDE.md rule 4). The only path is
 --     this security definer function, executable by `service_role` alone.
 --   - D9: the purge uses an explicit list (`company_purge_tables()`); a SQL
@@ -34,12 +39,30 @@
 --     session cannot use the bypass.
 --   - D10: user ids are captured before the purge (platform admins excluded),
 --     and the `company.delete` audit row is written in the same transaction.
+--     Every platform function here refuses an actor that is not an active
+--     `platform_admins` row (`PLATFORM_ACTOR_REQUIRED`).
+--   - Concurrency: the delete locks the company's electricity charges before
+--     counting blockers (a concurrent draft finalization commits first and
+--     blocks, or waits and finds its row gone), and takes a per-slug advisory
+--     lock that the companies insert trigger (redefined here from 254, logic
+--     unchanged) also takes, so a retired slug cannot be claimed while the
+--     reservation is uncommitted.
+--   - Each security definer function is created and revoked inside one
+--     explicit transaction: a new function is executable by PUBLIC until the
+--     revoke, so the two commit together. psql runs with ON_ERROR_STOP=1, so a
+--     failure inside the block exits before `commit` and nothing is kept.
 --   - `storage.objects.owner` references auth.users with no action, so the
---     owner is cleared for the deleted users first; the files themselves are
---     removed best-effort by the server after commit.
+--     owner is cleared for the deleted users first. Files are removed by the
+--     server: public buckets before this function runs (a failure aborts the
+--     delete), private buckets best-effort after commit.
 --
 -- Rollback:
+--   restore tg_guard_company_slug from migration 254;
+--   drop function if exists public.platform_restore_company(uuid, uuid);
+--   drop function if exists public.platform_archive_company(uuid, text, uuid);
+--   drop function if exists public.company_lifecycle_snapshot(public.companies);
 --   drop function if exists public.platform_delete_empty_company(uuid, text, uuid);
+--   drop function if exists public.platform_require_actor(uuid);
 --   drop function if exists public.company_delete_blockers(uuid);
 --   drop function if exists public.company_purge_tables();
 --   restore tg_company_subscriptions_immutable from migration 322, then
@@ -178,11 +201,15 @@ $$;
 revoke execute on function public.company_purge_tables() from public, anon, authenticated;
 grant execute on function public.company_purge_tables() to service_role;
 
+
 ------------------------------------------------------------
 -- 5. Delete blockers
 ------------------------------------------------------------
 
--- يعدّ سجلات العمل التي تمنع حذف الشركة: العقود والفواتير وكل سجل مالي.
+-- يعدّ سجلات العمل التي تمنع حذف الشركة: العقود والفواتير وكل سجل مالي، ومنها المصروفات والرواتب.
+--
+-- Expenses and salaries are money history too, so each has its own key: the
+-- screen shows every count it blocks on, and none hides inside another.
 create or replace function public.company_delete_blockers(p_company_id uuid)
 returns jsonb
 language sql
@@ -201,7 +228,9 @@ as $$
       + (select count(*) from public.partial_payments where company_id = p_company_id)
       + (select count(*) from public.deposits where company_id = p_company_id)
       + (select count(*) from public.insurance_payments where company_id = p_company_id)
-      + (select count(*) from public.refunds where company_id = p_company_id)
+      + (select count(*) from public.refunds where company_id = p_company_id),
+    'expenses', (select count(*) from public.expenses where company_id = p_company_id),
+    'salaries', (select count(*) from public.salaries where company_id = p_company_id)
   );
 $$;
 
@@ -209,8 +238,43 @@ revoke execute on function public.company_delete_blockers(uuid) from public, ano
 grant execute on function public.company_delete_blockers(uuid) to service_role;
 
 ------------------------------------------------------------
--- 6. The single deletion path
+-- 6. Platform actor check
 ------------------------------------------------------------
+
+-- يرفض عملية المنصة ما لم يكن منفّذها مشرف منصة نشطاً، فلا يُكتب في سجل التدقيق فاعل مجهول.
+--
+-- Same row and flag `is_platform_admin()` relies on. The second factor is not
+-- re-checked here: the caller is `service_role`, reached only after the
+-- server's platform guard accepted that admin's aal2 session.
+create or replace function public.platform_require_actor(p_actor_id uuid)
+returns void
+language plpgsql
+stable
+security invoker
+set search_path = public
+as $$
+begin
+  if p_actor_id is null
+     or not exists (
+       select 1 from public.platform_admins pa where pa.user_id = p_actor_id and pa.is_active
+     )
+  then
+    raise exception 'PLATFORM_ACTOR_REQUIRED' using errcode = '42501';
+  end if;
+end;
+$$;
+
+revoke execute on function public.platform_require_actor(uuid)
+  from public, anon, authenticated, company_service;
+grant execute on function public.platform_require_actor(uuid) to service_role;
+
+------------------------------------------------------------
+-- 7. The single deletion path
+------------------------------------------------------------
+
+-- Created and locked down in one transaction: a new function is executable by
+-- PUBLIC from the moment it exists, so its revoke commits with it or not at all.
+begin;
 
 -- يحذف شركة موقوفة وفارغة نهائياً مع مستخدميها، ويحجز رابطها، ويكتب سجل التدقيق في المعاملة نفسها.
 --
@@ -218,6 +282,12 @@ grant execute on function public.company_delete_blockers(uuid) to service_role;
 -- not yet purged is retried in the next pass, and a pass that ends with rows
 -- recreated by a trigger runs again. A pass without progress is an error, so
 -- a new FK cycle fails loudly instead of leaving a half-deleted company.
+--
+-- Locks, in order: the company row; the slug, under the advisory key the
+-- companies insert trigger also takes, so a new company cannot claim the slug
+-- while this delete is uncommitted; then the company's electricity charges,
+-- so a draft finalized concurrently either commits first and blocks the
+-- delete, or waits and then finds its row gone.
 create or replace function public.platform_delete_empty_company(
   p_company_id uuid,
   p_confirm_name text,
@@ -238,17 +308,20 @@ declare
   v_has_rows boolean;
   v_pass integer := 0;
 begin
+  perform public.platform_require_actor(p_actor_id);
+
   select * into v_company from public.companies where id = p_company_id for update;
   if not found then
     raise exception 'COMPANY_NOT_FOUND' using errcode = 'P0002';
   end if;
+  perform pg_advisory_xact_lock(hashtextextended('ijary.company_slug:' || v_company.slug, 0));
   if v_company.status <> 'suspended' then
     raise exception 'COMPANY_NOT_SUSPENDED' using errcode = '55000';
   end if;
+
+  perform 1 from public.electricity_charges where company_id = p_company_id for update;
   v_blockers := public.company_delete_blockers(p_company_id);
-  if (v_blockers ->> 'contracts')::bigint > 0
-     or (v_blockers ->> 'invoices')::bigint > 0
-     or (v_blockers ->> 'payments')::bigint > 0 then
+  if exists (select 1 from jsonb_each_text(v_blockers) b where b.value::bigint > 0) then
     raise exception 'COMPANY_NOT_EMPTY' using errcode = '55000';
   end if;
   if coalesce(btrim(p_confirm_name), '') = ''
@@ -313,3 +386,186 @@ $$;
 revoke execute on function public.platform_delete_empty_company(uuid, text, uuid)
   from public, anon, authenticated, company_service;
 grant execute on function public.platform_delete_empty_company(uuid, text, uuid) to service_role;
+
+commit;
+
+------------------------------------------------------------
+-- 8. Archive and restore, each atomic with its audit row
+------------------------------------------------------------
+
+-- Same reason as section 7: each definer function commits with its revoke.
+begin;
+
+-- يبني لقطة حالة الشركة كما تُكتب في سجل تدقيق الأرشفة والاستعادة.
+create or replace function public.company_lifecycle_snapshot(p_company public.companies)
+returns jsonb
+language sql
+immutable
+security invoker
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'status', p_company.status,
+    'suspended_reason', p_company.suspended_reason,
+    'archived_at', p_company.archived_at
+  );
+$$;
+
+revoke execute on function public.company_lifecycle_snapshot(public.companies)
+  from public, anon, authenticated, company_service;
+grant execute on function public.company_lifecycle_snapshot(public.companies) to service_role;
+
+-- يؤرشف شركة: يوقفها بسبب إلزامي ويخفيها من القائمة، ويكتب سجل `company.archive` في المعاملة نفسها.
+--
+-- The suspension columns are written as a suspension writes them, because
+-- archive is a suspension. An already archived company is returned as it is,
+-- with no audit row: no decision was taken.
+create or replace function public.platform_archive_company(
+  p_company_id uuid,
+  p_reason text,
+  p_actor_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_before public.companies%rowtype;
+  v_after public.companies%rowtype;
+  v_reason text := btrim(coalesce(p_reason, ''));
+  v_now timestamptz := now();
+begin
+  perform public.platform_require_actor(p_actor_id);
+  if v_reason = '' or char_length(v_reason) > 500 then
+    raise exception 'ARCHIVE_REASON_INVALID' using errcode = '22023';
+  end if;
+
+  select * into v_before from public.companies where id = p_company_id for update;
+  if not found then
+    raise exception 'COMPANY_NOT_FOUND' using errcode = 'P0002';
+  end if;
+  if v_before.archived_at is not null then
+    return jsonb_build_object(
+      'company_id', v_before.id, 'status', v_before.status, 'archived_at', v_before.archived_at
+    );
+  end if;
+
+  update public.companies
+     set status = 'suspended',
+         suspended_at = v_now,
+         suspended_reason = v_reason,
+         suspended_by = p_actor_id,
+         archived_at = v_now,
+         archived_by = p_actor_id
+   where id = p_company_id
+  returning * into v_after;
+
+  insert into public.platform_audit_log (actor_id, company_id, action, entity, entity_id, before, after)
+  values (
+    p_actor_id, p_company_id, 'company.archive', 'company', p_company_id::text,
+    public.company_lifecycle_snapshot(v_before), public.company_lifecycle_snapshot(v_after)
+  );
+
+  return jsonb_build_object(
+    'company_id', v_after.id, 'status', v_after.status, 'archived_at', v_after.archived_at
+  );
+end;
+$$;
+
+revoke execute on function public.platform_archive_company(uuid, text, uuid)
+  from public, anon, authenticated, company_service;
+grant execute on function public.platform_archive_company(uuid, text, uuid) to service_role;
+
+-- يستعيد شركة مؤرشفة ويعيد تفعيلها، ويكتب سجل `company.restore` في المعاملة نفسها.
+--
+-- The suspension columns are cleared as a reactivation clears them. A company
+-- that is not archived is returned as it is, with no audit row.
+create or replace function public.platform_restore_company(
+  p_company_id uuid,
+  p_actor_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_before public.companies%rowtype;
+  v_after public.companies%rowtype;
+begin
+  perform public.platform_require_actor(p_actor_id);
+
+  select * into v_before from public.companies where id = p_company_id for update;
+  if not found then
+    raise exception 'COMPANY_NOT_FOUND' using errcode = 'P0002';
+  end if;
+  if v_before.archived_at is null then
+    return jsonb_build_object(
+      'company_id', v_before.id, 'status', v_before.status, 'archived_at', null
+    );
+  end if;
+
+  update public.companies
+     set status = 'active',
+         suspended_at = null,
+         suspended_reason = null,
+         suspended_by = null,
+         archived_at = null,
+         archived_by = null
+   where id = p_company_id
+  returning * into v_after;
+
+  insert into public.platform_audit_log (actor_id, company_id, action, entity, entity_id, before, after)
+  values (
+    p_actor_id, p_company_id, 'company.restore', 'company', p_company_id::text,
+    public.company_lifecycle_snapshot(v_before), public.company_lifecycle_snapshot(v_after)
+  );
+
+  return jsonb_build_object(
+    'company_id', v_after.id, 'status', v_after.status, 'archived_at', null
+  );
+end;
+$$;
+
+revoke execute on function public.platform_restore_company(uuid, uuid)
+  from public, anon, authenticated, company_service;
+grant execute on function public.platform_restore_company(uuid, uuid) to service_role;
+
+commit;
+
+------------------------------------------------------------
+-- 9. Slug reservation and company creation share one lock
+------------------------------------------------------------
+
+-- يمنع استخدام المعرّف المختصر المحجوز أو تعديله بعد إنشاء الشركة.
+--
+-- Unchanged from migration 254 except the advisory lock: an insert takes the
+-- per-slug key `platform_delete_empty_company` holds while it reserves the
+-- slug, so the reservation check runs only after a concurrent delete of a
+-- company with that slug has committed and its reservation is visible.
+create or replace function public.tg_guard_company_slug()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' then
+    perform pg_advisory_xact_lock(hashtextextended('ijary.company_slug:' || new.slug, 0));
+    if exists (select 1 from public.reserved_slugs rs where rs.slug = new.slug) then
+      raise exception 'SLUG_RESERVED: company slug "%" is reserved', new.slug
+        using errcode = '23514';
+    end if;
+  end if;
+
+  if tg_op = 'UPDATE' and new.slug is distinct from old.slug then
+    raise exception 'SLUG_IMMUTABLE: companies.slug cannot be modified after creation'
+      using errcode = '23514';
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke execute on function public.tg_guard_company_slug() from public, anon;

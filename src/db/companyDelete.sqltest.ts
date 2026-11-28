@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { PoolClient } from "pg";
 
 import { runAsCompanyService, runAsUser, seedTwoCompanies } from "@/db/isolation/twoCompanies";
+import { seedPlatformAdmin } from "@/db/platform/platformAdminFixture";
 import {
   actAs,
   actAsSuperuser,
@@ -41,7 +42,7 @@ async function deleteAsPlatform(
   client: PoolClient,
   companyId: string,
   confirmName: string,
-  actorId: string | null = null,
+  actorId: string | null,
 ): Promise<void> {
   await actAs(client, "service_role");
   await client.query(`select public.platform_delete_empty_company($1, $2, $3)`, [
@@ -90,8 +91,9 @@ describe("platform_delete_empty_company (migration 346)", () => {
         [B.id],
       );
       const userIds = Object.values(A.users).map((user) => user.id);
+      const actorId = await seedPlatformAdmin(client);
 
-      await deleteAsPlatform(client, A.id, `  ${name_en} `, B.users.admin.id);
+      await deleteAsPlatform(client, A.id, `  ${name_en} `, actorId);
       await actAsSuperuser(client);
 
       expect(await tablesStillHolding(client, A.id)).toEqual([]);
@@ -108,11 +110,14 @@ describe("platform_delete_empty_company (migration 346)", () => {
         [A.slug],
       );
       expect(slug).toHaveLength(1);
-      const { rows: audit } = await client.query<{ action: string }>(
-        `select action from public.platform_audit_log where company_id = $1 order by created_at, action`,
+      const { rows: audit } = await client.query<{ action: string; actor_id: string | null }>(
+        `select action, actor_id from public.platform_audit_log where company_id = $1 order by action`,
         [A.id],
       );
-      expect(audit.map((row) => row.action).sort()).toEqual(["company.delete", "company.suspend"]);
+      expect(audit).toEqual([
+        { action: "company.delete", actor_id: actorId },
+        { action: "company.suspend", actor_id: null },
+      ]);
       const { rows: bAfter } = await client.query<{ n: number }>(
         `select count(*)::int as n from public.profiles where company_id = $1`,
         [B.id],
@@ -135,7 +140,11 @@ describe("platform_delete_empty_company (migration 346)", () => {
         nameMode
       ];
 
-      const message = await captureRaise(client, () => deleteAsPlatform(client, target, confirm));
+      const actorId = await seedPlatformAdmin(client);
+
+      const message = await captureRaise(client, () =>
+        deleteAsPlatform(client, target, confirm, actorId),
+      );
       await actAsSuperuser(client);
       expect(message).toContain(expected);
       const { rows } = await client.query(`select 1 from public.companies where id = $1`, [A.id]);
@@ -152,8 +161,11 @@ describe("platform_delete_empty_company (migration 346)", () => {
         startDate: "2026-01-01",
         endDate: "2026-12-31",
       });
+      const actorId = await seedPlatformAdmin(client);
 
-      const message = await captureRaise(client, () => deleteAsPlatform(client, A.id, name_ar));
+      const message = await captureRaise(client, () =>
+        deleteAsPlatform(client, A.id, name_ar, actorId),
+      );
       await actAsSuperuser(client);
       expect(message).toContain("COMPANY_NOT_EMPTY");
     });

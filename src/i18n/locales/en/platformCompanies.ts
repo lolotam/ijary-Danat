@@ -25,7 +25,13 @@ export const platformCompanies: Record<string, string> = {
   "platformCompanies.error.COMPANY_NOT_SUSPENDED":
     "Suspend or archive the company before deleting it permanently.",
   "platformCompanies.error.COMPANY_NOT_EMPTY":
-    "The company cannot be deleted: it has contracts, invoices or payments. Archive it instead.",
+    "The company cannot be deleted: it has contracts, invoices, payments, expenses or salaries. Archive it instead.",
   "platformCompanies.error.CONFIRM_NAME_MISMATCH":
     "The name you typed does not match the company name.",
+  "platformCompanies.error.COMPANY_STORAGE_CLEANUP_FAILED":
+    "The company's public files could not be removed, so nothing was deleted. Try again.",
+  "platformCompanies.error.ARCHIVE_REASON_INVALID":
+    "Write a reason for archiving of up to 500 characters.",
+  "platformCompanies.error.PLATFORM_ACTOR_REQUIRED":
+    "This action requires an active platform administrator account.",
 };

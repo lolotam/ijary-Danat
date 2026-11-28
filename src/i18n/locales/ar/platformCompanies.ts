@@ -18,6 +18,10 @@ export const platformCompanies: Record<string, string> = {
   "platformCompanies.error.EMAIL_TAKEN": "البريد الإلكتروني محجوز لحساب آخر داخل الشركة نفسها.",
   "platformCompanies.error.COMPANY_NOT_SUSPENDED": "أوقف الشركة أو أرشفها قبل حذفها نهائياً.",
   "platformCompanies.error.COMPANY_NOT_EMPTY":
-    "لا يمكن حذف الشركة: فيها عقود أو فواتير أو مدفوعات. أرشفها بدلاً من ذلك.",
+    "لا يمكن حذف الشركة: فيها عقود أو فواتير أو مدفوعات أو مصروفات أو رواتب. أرشفها بدلاً من ذلك.",
   "platformCompanies.error.CONFIRM_NAME_MISMATCH": "الاسم المكتوب لا يطابق اسم الشركة.",
+  "platformCompanies.error.COMPANY_STORAGE_CLEANUP_FAILED":
+    "تعذّر حذف الملفات العامة للشركة، فلم يُحذف شيء. حاول مرة أخرى.",
+  "platformCompanies.error.ARCHIVE_REASON_INVALID": "اكتب سبباً للأرشفة لا يزيد على 500 محرف.",
+  "platformCompanies.error.PLATFORM_ACTOR_REQUIRED": "هذه العملية تتطلب حساب مشرف منصة نشطاً.",
 };

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
@@ -16,93 +16,95 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 }));
 
 import {
+  COMPANY_LIFECYCLE_FAILED,
   platformArchiveCompany,
   platformDeleteEmptyCompany,
   platformGetCompanyDeletion,
   platformRestoreCompany,
 } from "./companyLifecycle";
-import { COMPANY_STORAGE_CLEANUP_FAILED } from "./companyStorageCleanup";
+import {
+  COMPANY_STORAGE_CLEANUP_FAILED,
+  PRIVATE_COMPANY_STORAGE_BUCKETS,
+  PUBLIC_COMPANY_STORAGE_BUCKETS,
+} from "./companyStorageCleanup";
 
 const ADMIN_ID = "11111111-1111-4111-8111-111111111111";
-const COMPANY_ID = "22222222-2222-4222-8222-222222222222";
+const COMPANY_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 const NOW = "2026-02-01T00:00:00.000Z";
 
-/** كتابة واحدة سجّلها الاستعلام الوهمي. */
-interface RecordedWrite {
-  table: string;
-  method: string;
-  payload?: unknown;
+/** عدّادات شركة فارغة كما تعيدها `company_delete_blockers`. */
+const NO_BLOCKERS = { contracts: 0, invoices: 0, payments: 0, expenses: 0, salaries: 0 };
+
+/** صف شركة موقوفة اسمها «أكمي» / Acme. */
+const SUSPENDED_COMPANY = { status: "suspended", name_ar: "أكمي", name_en: "Acme" };
+
+/** نتيجة استدعاء RPC وهمي. */
+type RpcResult = { data: unknown; error: { message: string } | null };
+
+/**
+ * يثبّت RPC وهمياً يجيب كل دالة باسمها، ويسجّل ترتيب الاستدعاءات.
+ *
+ * A function with no answer fails the test loudly instead of returning
+ * `undefined`, so an unexpected database call cannot pass unnoticed.
+ */
+function installRpc(answers: Record<string, RpcResult>, order: string[] = []): void {
+  mocks.rpc.mockImplementation(async (name: string) => {
+    order.push(`rpc:${name}`);
+    const answer = answers[name];
+    if (!answer) throw new Error(`unexpected rpc ${name}`);
+    return answer;
+  });
+}
+
+/** يثبّت قراءة صف الشركة (الحالة والاسمان) كما تقرؤه فحوص الحذف. */
+function installCompanyRow(row: Record<string, unknown> | null): void {
+  mocks.from.mockImplementation(() => {
+    const chain: Record<string, unknown> = {};
+    chain.select = vi.fn(() => chain);
+    chain.eq = vi.fn(() => chain);
+    chain.maybeSingle = vi.fn(async () => ({ data: row, error: null }));
+    return chain;
+  });
+}
+
+/** عملية تخزين سجّلها التخزين الوهمي. */
+interface StorageCall {
+  bucket: string;
+  method: "list" | "remove";
+  arg: unknown;
 }
 
 /**
- * يثبّت جدول شركات وهمياً: القراءة تعيد `row`، والتحديث يعيد الصف بعد الدمج.
+ * يثبّت تخزيناً وهمياً: ملف واحد تحت مجلد الشركة بالحروف الصغيرة في كل حاوية.
  *
- * Every write is recorded, the audit insert included, so a test can say what
- * reached the database and what did not.
+ * Buckets in `failingBuckets` answer their remove with an error whose text
+ * must never reach a log. Removes are appended to `order`, beside the RPCs.
  */
-function installFakeDatabase(row: Record<string, unknown> | null): RecordedWrite[] {
-  const writes: RecordedWrite[] = [];
-  mocks.from.mockImplementation((table: string) => {
-    let patch: Record<string, unknown> | null = null;
-    const chain: Record<string, unknown> = {};
-    for (const method of ["select", "insert", "update", "eq"]) {
-      chain[method] = vi.fn((...args: unknown[]) => {
-        if (method === "insert" || method === "update") {
-          writes.push({ table, method, payload: args[0] });
-          if (method === "update") patch = args[0] as Record<string, unknown>;
-        }
-        return chain;
-      });
-    }
-    const result = () =>
-      Promise.resolve({ data: row && patch ? { ...row, ...patch } : row, error: null });
-    chain.single = vi.fn(result);
-    chain.maybeSingle = vi.fn(result);
-    chain.then = (onFulfilled: (value: unknown) => unknown) =>
-      Promise.resolve({ data: null, error: null }).then(onFulfilled);
-    return chain;
-  });
-  return writes;
-}
-
-/** يثبّت تخزيناً وهمياً: ملف واحد تحت مجلد الشركة في كل حاوية. */
-function installFakeStorage(removeError: { message: string } | null = null): void {
-  mocks.storageFrom.mockImplementation(() => ({
-    list: vi.fn(async (folder: string) => ({
-      data: folder.endsWith(COMPANY_ID) ? [{ id: "file-1", name: "logo.png" }] : [],
-      error: null,
-    })),
-    remove: vi.fn(async () => ({ data: [], error: removeError })),
+function installFakeStorage(failingBuckets: readonly string[] = [], order: string[] = []) {
+  const calls: StorageCall[] = [];
+  mocks.storageFrom.mockImplementation((bucket: string) => ({
+    list: vi.fn(async (folder: string) => {
+      calls.push({ bucket, method: "list", arg: folder });
+      return {
+        data: folder === `companies/${COMPANY_ID}` ? [{ id: "file-1", name: "logo.png" }] : [],
+        error: null,
+      };
+    }),
+    remove: vi.fn(async (paths: string[]) => {
+      calls.push({ bucket, method: "remove", arg: paths });
+      order.push(`remove:${bucket}`);
+      return {
+        data: [],
+        error: failingBuckets.includes(bucket) ? { message: "signed-url secret" } : null,
+      };
+    }),
   }));
+  return calls;
 }
-
-/** صف شركة نشطة غير مؤرشفة. */
-const ACTIVE_COMPANY = {
-  id: COMPANY_ID,
-  status: "active",
-  suspended_at: null,
-  suspended_reason: null,
-  suspended_by: null,
-  archived_at: null,
-  archived_by: null,
-};
-
-/** صف شركة مؤرشفة. */
-const ARCHIVED_COMPANY = {
-  ...ACTIVE_COMPANY,
-  status: "suspended",
-  suspended_at: NOW,
-  suspended_reason: "انتهى التعاقد",
-  suspended_by: ADMIN_ID,
-  archived_at: NOW,
-  archived_by: ADMIN_ID,
-};
 
 describe("the platform company lifecycle operations", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(NOW));
     vi.stubEnv("SUPABASE_URL", "https://supabase.example.test");
     vi.stubEnv("SUPABASE_PUBLISHABLE_KEY", "publishable-key");
 
@@ -119,150 +121,237 @@ describe("the platform company lifecycle operations", () => {
     mocks.callerRpc.mockResolvedValue({ data: true, error: null });
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   describe("platformArchiveCompany", () => {
-    it("refuses an archive without a reason and writes nothing", async () => {
-      const writes = installFakeDatabase(ACTIVE_COMPANY);
+    it("refuses an archive without a reason and calls nothing", async () => {
+      installRpc({});
 
       await expect(
         platformArchiveCompany({ companyId: COMPANY_ID, reason: "   " }),
       ).rejects.toThrow();
-      expect(writes).toEqual([]);
+      expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
-    it("suspends and archives the company and audits the change", async () => {
-      const writes = installFakeDatabase(ACTIVE_COMPANY);
-
-      await platformArchiveCompany({ companyId: COMPANY_ID, reason: " انتهى التعاقد " });
-
-      expect(writes.find((w) => w.table === "companies")?.payload).toEqual({
-        status: "suspended",
-        suspended_at: NOW,
-        suspended_reason: "انتهى التعاقد",
-        suspended_by: ADMIN_ID,
-        archived_at: NOW,
-        archived_by: ADMIN_ID,
+    it("archives through the audited database function and writes no table itself", async () => {
+      installRpc({
+        platform_archive_company: {
+          data: { company_id: COMPANY_ID, status: "suspended", archived_at: NOW },
+          error: null,
+        },
       });
-      expect(writes.find((w) => w.table === "platform_audit_log")?.payload).toMatchObject({
-        action: "company.archive",
-        before: { status: "active", archived_at: null },
-        after: { status: "suspended", archived_at: NOW },
+
+      const result = await platformArchiveCompany({
+        companyId: COMPANY_ID,
+        reason: " انتهى التعاقد ",
       });
+
+      expect(result).toEqual({ companyId: COMPANY_ID, archivedAt: NOW });
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_archive_company", {
+        p_company_id: COMPANY_ID,
+        p_reason: "انتهى التعاقد",
+        p_actor_id: ADMIN_ID,
+      });
+      expect(mocks.from).not.toHaveBeenCalled();
+    });
+
+    it("passes a known database refusal on as its code", async () => {
+      installRpc({
+        platform_archive_company: { data: null, error: { message: "PLATFORM_ACTOR_REQUIRED" } },
+      });
+
+      await expect(
+        platformArchiveCompany({ companyId: COMPANY_ID, reason: "سبب" }),
+      ).rejects.toThrow(new Error("PLATFORM_ACTOR_REQUIRED"));
+    });
+
+    it("hides the text of an unexpected database failure behind one code", async () => {
+      installRpc({
+        platform_archive_company: { data: null, error: { message: "relation x: secret detail" } },
+      });
+
+      await expect(
+        platformArchiveCompany({ companyId: COMPANY_ID, reason: "سبب" }),
+      ).rejects.toThrow(new Error(COMPANY_LIFECYCLE_FAILED));
     });
   });
 
   describe("platformRestoreCompany", () => {
-    it("clears the archive and suspension columns, reactivates, and audits", async () => {
-      const writes = installFakeDatabase(ARCHIVED_COMPANY);
+    it("restores through the audited database function and returns the new status", async () => {
+      installRpc({
+        platform_restore_company: {
+          data: { company_id: COMPANY_ID, status: "active", archived_at: null },
+          error: null,
+        },
+      });
 
-      const result = await platformRestoreCompany({ companyId: COMPANY_ID });
-
-      expect(result.status).toBe("active");
-      expect(writes.find((w) => w.table === "companies")?.payload).toEqual({
+      await expect(platformRestoreCompany({ companyId: COMPANY_ID })).resolves.toEqual({
+        companyId: COMPANY_ID,
         status: "active",
-        suspended_at: null,
-        suspended_reason: null,
-        suspended_by: null,
-        archived_at: null,
-        archived_by: null,
       });
-      expect(writes.find((w) => w.table === "platform_audit_log")?.payload).toMatchObject({
-        action: "company.restore",
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_restore_company", {
+        p_company_id: COMPANY_ID,
+        p_actor_id: ADMIN_ID,
       });
-    });
-
-    it("leaves a company that is not archived untouched", async () => {
-      const writes = installFakeDatabase(ACTIVE_COMPANY);
-
-      await platformRestoreCompany({ companyId: COMPANY_ID });
-
-      expect(writes).toEqual([]);
+      expect(mocks.from).not.toHaveBeenCalled();
     });
   });
 
   describe("platformDeleteEmptyCompany", () => {
     it.each([
-      "COMPANY_NOT_FOUND",
-      "COMPANY_NOT_SUSPENDED",
-      "COMPANY_NOT_EMPTY",
-      "CONFIRM_NAME_MISMATCH",
-    ])("turns the database refusal %s into its code and removes no file", async (code) => {
-      installFakeStorage();
-      mocks.rpc.mockResolvedValue({ data: null, error: { message: code } });
+      [
+        "an active company",
+        { ...SUSPENDED_COMPANY, status: "active" },
+        NO_BLOCKERS,
+        "أكمي",
+        "COMPANY_NOT_SUSPENDED",
+      ],
+      [
+        "a company with an expense",
+        SUSPENDED_COMPANY,
+        { ...NO_BLOCKERS, expenses: 1 },
+        "أكمي",
+        "COMPANY_NOT_EMPTY",
+      ],
+      [
+        "a company with a salary",
+        SUSPENDED_COMPANY,
+        { ...NO_BLOCKERS, salaries: 2 },
+        "أكمي",
+        "COMPANY_NOT_EMPTY",
+      ],
+      ["a wrong name", SUSPENDED_COMPANY, NO_BLOCKERS, "Acm", "CONFIRM_NAME_MISMATCH"],
+    ] as const)(
+      "refuses %s before touching storage or the delete function",
+      async (_label, row, blockers, confirmName, code) => {
+        installCompanyRow(row);
+        installRpc({ company_delete_blockers: { data: blockers, error: null } });
+        installFakeStorage();
 
-      await expect(
-        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "أكمي" }),
-      ).rejects.toThrow(new Error(code));
-      expect(mocks.storageFrom).not.toHaveBeenCalled();
-    });
+        await expect(
+          platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName }),
+        ).rejects.toThrow(new Error(code));
+        expect(mocks.storageFrom).not.toHaveBeenCalled();
+        expect(mocks.rpc).not.toHaveBeenCalledWith(
+          "platform_delete_empty_company",
+          expect.anything(),
+        );
+      },
+    );
 
-    it("calls the database with the admin as actor, then removes the company files", async () => {
-      installFakeStorage();
-      mocks.rpc.mockResolvedValue({ data: null, error: null });
-
-      await platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: " أكمي " });
-
-      expect(mocks.rpc).toHaveBeenCalledWith("platform_delete_empty_company", {
-        p_company_id: COMPANY_ID,
-        p_confirm_name: "أكمي",
-        p_actor_id: ADMIN_ID,
-      });
-      const removed = mocks.storageFrom.mock.results.flatMap(
-        (call) => (call.value as { remove: ReturnType<typeof vi.fn> }).remove.mock.calls,
-      );
-      expect(removed).toContainEqual([[`companies/${COMPANY_ID}/logo.png`]]);
-    });
-
-    it("still succeeds when the storage removal fails, and logs only the code", async () => {
-      installFakeStorage({ message: "signed-url secret" });
-      mocks.rpc.mockResolvedValue({ data: null, error: null });
+    it("aborts with a retryable code before the database when a public file cannot be removed", async () => {
+      installCompanyRow(SUSPENDED_COMPANY);
+      installRpc({ company_delete_blockers: { data: NO_BLOCKERS, error: null } });
+      const calls = installFakeStorage(["landing"]);
       const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
       await expect(
-        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "أكمي" }),
-      ).resolves.toEqual({ companyId: COMPANY_ID });
-      expect(log).toHaveBeenCalledWith(COMPANY_STORAGE_CLEANUP_FAILED, expect.any(Object));
+        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
+      ).rejects.toThrow(new Error(COMPANY_STORAGE_CLEANUP_FAILED));
+
+      expect(mocks.rpc).not.toHaveBeenCalledWith(
+        "platform_delete_empty_company",
+        expect.anything(),
+      );
+      const touched = [...new Set(calls.map((call) => call.bucket))].sort();
+      expect(touched).toEqual([...PUBLIC_COMPANY_STORAGE_BUCKETS].sort());
+      expect(log).toHaveBeenCalledWith(COMPANY_STORAGE_CLEANUP_FAILED, {
+        bucket: "landing",
+        companyId: COMPANY_ID,
+      });
       expect(JSON.stringify(log.mock.calls)).not.toContain("signed-url secret");
-      log.mockRestore();
+    });
+
+    it("removes public files, then deletes in the database, then removes private files", async () => {
+      installCompanyRow(SUSPENDED_COMPANY);
+      const order: string[] = [];
+      installRpc(
+        {
+          company_delete_blockers: { data: NO_BLOCKERS, error: null },
+          platform_delete_empty_company: { data: null, error: null },
+        },
+        order,
+      );
+      const calls = installFakeStorage([], order);
+
+      await platformDeleteEmptyCompany({
+        companyId: COMPANY_ID.toUpperCase(),
+        confirmName: " أكمي ",
+      });
+
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_delete_empty_company", {
+        p_company_id: COMPANY_ID.toUpperCase(),
+        p_confirm_name: "أكمي",
+        p_actor_id: ADMIN_ID,
+      });
+      const deleteAt = order.indexOf("rpc:platform_delete_empty_company");
+      for (const bucket of PUBLIC_COMPANY_STORAGE_BUCKETS) {
+        expect(order.indexOf(`remove:${bucket}`)).toBeGreaterThanOrEqual(0);
+        expect(order.indexOf(`remove:${bucket}`)).toBeLessThan(deleteAt);
+      }
+      for (const bucket of PRIVATE_COMPANY_STORAGE_BUCKETS) {
+        expect(order.indexOf(`remove:${bucket}`)).toBeGreaterThan(deleteAt);
+      }
+      // An upper-case id still walks the lower-case folder uploads write to.
+      expect(calls).toContainEqual({
+        bucket: "branding",
+        method: "remove",
+        arg: [`companies/${COMPANY_ID}/logo.png`],
+      });
+    });
+
+    it("still succeeds when a private file cannot be removed after the delete", async () => {
+      installCompanyRow(SUSPENDED_COMPANY);
+      installRpc({
+        company_delete_blockers: { data: NO_BLOCKERS, error: null },
+        platform_delete_empty_company: { data: null, error: null },
+      });
+      installFakeStorage(["backups"]);
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      await expect(
+        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
+      ).resolves.toEqual({ companyId: COMPANY_ID });
+      expect(log).toHaveBeenCalledWith(COMPANY_STORAGE_CLEANUP_FAILED, {
+        bucket: "backups",
+        companyId: COMPANY_ID,
+      });
+    });
+
+    it("passes a refusal of the database function on as its code", async () => {
+      installCompanyRow(SUSPENDED_COMPANY);
+      installRpc({
+        company_delete_blockers: { data: NO_BLOCKERS, error: null },
+        platform_delete_empty_company: { data: null, error: { message: "COMPANY_NOT_EMPTY" } },
+      });
+      installFakeStorage();
+
+      await expect(
+        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
+      ).rejects.toThrow(new Error("COMPANY_NOT_EMPTY"));
     });
   });
 
   describe("platformGetCompanyDeletion", () => {
-    it("allows the delete for a suspended company with no records", async () => {
-      installFakeDatabase(ARCHIVED_COMPANY);
-      mocks.rpc.mockResolvedValue({
-        data: { contracts: 0, invoices: 0, payments: 0 },
-        error: null,
-      });
+    it.each([
+      ["a suspended company with no records", SUSPENDED_COMPANY, NO_BLOCKERS, true],
+      [
+        "a suspended company with a salary",
+        SUSPENDED_COMPANY,
+        { ...NO_BLOCKERS, salaries: 1 },
+        false,
+      ],
+      ["an empty active company", { ...SUSPENDED_COMPANY, status: "active" }, NO_BLOCKERS, false],
+    ] as const)("answers %s", async (_label, row, blockers, canDelete) => {
+      installCompanyRow(row);
+      installRpc({ company_delete_blockers: { data: blockers, error: null } });
 
       await expect(platformGetCompanyDeletion({ companyId: COMPANY_ID })).resolves.toEqual({
-        canDelete: true,
-        blockers: { contracts: 0, invoices: 0, payments: 0 },
+        canDelete,
+        blockers,
       });
-    });
-
-    it("refuses the delete for a suspended company that holds records", async () => {
-      installFakeDatabase(ARCHIVED_COMPANY);
-      mocks.rpc.mockResolvedValue({
-        data: { contracts: 2, invoices: 0, payments: 1 },
-        error: null,
-      });
-
-      const state = await platformGetCompanyDeletion({ companyId: COMPANY_ID });
-
-      expect(state.canDelete).toBe(false);
-      expect(state.blockers).toEqual({ contracts: 2, invoices: 0, payments: 1 });
-    });
-
-    it("refuses the delete for an active company even when it is empty", async () => {
-      installFakeDatabase(ACTIVE_COMPANY);
-      mocks.rpc.mockResolvedValue({
-        data: { contracts: 0, invoices: 0, payments: 0 },
-        error: null,
-      });
-
-      const state = await platformGetCompanyDeletion({ companyId: COMPANY_ID });
-
-      expect(state.canDelete).toBe(false);
     });
   });
 });

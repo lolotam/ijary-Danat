@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CompaniesTable } from "@/components/platform/CompaniesTable";
 import { CompanyCreateDialog } from "@/components/platform/CompanyCreateDialog";
@@ -56,25 +56,36 @@ export function PlatformCompaniesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const loadSequence = useRef(0);
 
-  /** يقرأ صفحة الشركات بالفلاتر المطبّقة. */
+  /**
+   * يقرأ صفحة الشركات بالفلاتر المطبّقة، ولا يكتب إلا رد آخر طلب.
+   *
+   * A filter change starts a new request while the previous one may still be
+   * in flight; an older answer arriving last would show one list under the
+   * other list's filters. The status filter is not sent with the archived
+   * view: every archived company is suspended, so "active" would empty it.
+   */
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    const isLatest = () => sequence === loadSequence.current;
     setLoading(true);
     try {
       const result = await fetchPlatformCompanies({
-        status: status === "all" ? undefined : status,
+        status: archived || status === "all" ? undefined : status,
         search: search || undefined,
         archived,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       });
+      if (!isLatest()) return;
       setRows(result.rows);
       setTotal(result.count);
       setError(null);
     } catch (cause) {
-      setError(platformErrorMessage(t, cause));
+      if (isLatest()) setError(platformErrorMessage(t, cause));
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [archived, page, search, status, t]);
 
@@ -130,6 +141,7 @@ export function PlatformCompaniesPage() {
           <Label htmlFor="platform-companies-status">{t("platformCompaniesUi.filter.label")}</Label>
           <Select
             value={status}
+            disabled={archived}
             onValueChange={(value) => {
               const match = STATUS_FILTERS.find((filter) => filter === value);
               if (match) applyStatus(match);

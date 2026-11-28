@@ -102,21 +102,28 @@ describe("the company danger zone", () => {
   it("disables the delete button and shows the counts when the company holds records", async () => {
     mocks.fetchPlatformCompanyDeletion.mockResolvedValue({
       canDelete: false,
-      blockers: { contracts: 3, invoices: 0, payments: 7 },
+      blockers: { contracts: 3, invoices: 0, payments: 7, expenses: 4, salaries: 6 },
     });
     mount();
     await settle();
 
     expect(button("platformCompaniesUi.delete.button").disabled).toBe(true);
-    const blockers = document.querySelector("[data-testid=company-delete-blockers]");
-    expect(blockers?.textContent).toContain("3");
-    expect(blockers?.textContent).toContain("7");
+    const items = [...document.querySelectorAll("[data-testid=company-delete-blockers] li")].map(
+      (item) => item.textContent?.replace(/\s+/g, ""),
+    );
+    expect(items).toEqual([
+      "platformCompaniesUi.delete.contracts:3",
+      "platformCompaniesUi.delete.invoices:0",
+      "platformCompaniesUi.delete.payments:7",
+      "platformCompaniesUi.delete.expenses:4",
+      "platformCompaniesUi.delete.salaries:6",
+    ]);
   });
 
   it("keeps the confirm button disabled until the exact name is typed", async () => {
     mocks.fetchPlatformCompanyDeletion.mockResolvedValue({
       canDelete: true,
-      blockers: { contracts: 0, invoices: 0, payments: 0 },
+      blockers: { contracts: 0, invoices: 0, payments: 0, expenses: 0, salaries: 0 },
     });
     mount();
     await settle();

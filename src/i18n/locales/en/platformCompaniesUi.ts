@@ -94,13 +94,15 @@ export const platformCompaniesUi: Record<string, string> = {
 
   "platformCompaniesUi.delete.title": "Delete the company permanently",
   "platformCompaniesUi.delete.body":
-    "Deletes the company with all its accounts and files. This cannot be undone. The company link stays reserved.",
+    "Deletes the company with all its accounts, data and files. This cannot be undone. Public files are removed first: if that fails, nothing is deleted and you can try again. The company link stays reserved.",
   "platformCompaniesUi.delete.button": "Delete the company permanently",
   "platformCompaniesUi.delete.blocked":
-    "Cannot delete: only a suspended company with no contracts, invoices or payments can be deleted. Suspend or archive the company first.",
+    "Cannot delete: only a suspended company with no contracts, invoices, payments, expenses or salaries can be deleted. Suspend or archive the company first.",
   "platformCompaniesUi.delete.contracts": "Contracts",
   "platformCompaniesUi.delete.invoices": "Invoices",
   "platformCompaniesUi.delete.payments": "Payments",
+  "platformCompaniesUi.delete.expenses": "Expenses",
+  "platformCompaniesUi.delete.salaries": "Salaries",
   "platformCompaniesUi.delete.confirmLabel":
     "Type the company name in Arabic or English to confirm",
   "platformCompaniesUi.delete.confirm": "Delete permanently",

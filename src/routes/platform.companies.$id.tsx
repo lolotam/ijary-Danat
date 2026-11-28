@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CompanyArchiveControl } from "@/components/platform/CompanyArchiveControl";
 import { CompanyDangerZone } from "@/components/platform/CompanyDangerZone";
@@ -69,12 +69,22 @@ export function PlatformCompanyDetailPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const loadSequence = useRef(0);
 
-  /** يقرأ الشركة ويملأ نموذج التعديل بحالتها. */
+  /**
+   * يقرأ الشركة ويملأ نموذج التعديل بحالتها، ويتجاهل أي رد قديم.
+   *
+   * The router can keep this component mounted while the id changes, so a
+   * slow answer for the previous company could land after the new one; only
+   * the latest request may write the state.
+   */
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    const isLatest = () => sequence === loadSequence.current;
     setLoading(true);
     try {
       const loaded = await fetchPlatformCompany({ companyId });
+      if (!isLatest()) return;
       setCompany(loaded);
       setForm({
         nameAr: loaded.nameAr,
@@ -87,9 +97,9 @@ export function PlatformCompanyDetailPage() {
       });
       setError(null);
     } catch (cause) {
-      setError(platformErrorMessage(t, cause));
+      if (isLatest()) setError(platformErrorMessage(t, cause));
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [companyId, t]);
 
@@ -155,6 +165,11 @@ export function PlatformCompanyDetailPage() {
       </p>
     );
   }
+
+  // The lifecycle controls act on the route id but read the loaded row, so
+  // they render only while both name the same company.
+  const loadedIsRouteCompany =
+    company !== null && company.id.toLowerCase() === companyId.toLowerCase();
 
   if (error || !company || !form) {
     return (
@@ -306,20 +321,22 @@ export function PlatformCompanyDetailPage() {
 
         <aside className="space-y-3 rounded-xl border border-border bg-card p-4">
           <h2 className="text-lg font-semibold">{t("platformCompaniesUi.detail.title")}</h2>
-          <div className="flex flex-wrap gap-2">
-            {company.archivedAt ? null : (
-              <CompanyStatusControl
+          {loadedIsRouteCompany ? (
+            <div className="flex flex-wrap gap-2">
+              {company.archivedAt ? null : (
+                <CompanyStatusControl
+                  companyId={companyId}
+                  status={company.status}
+                  onStatusChanged={handleStatusChanged}
+                />
+              )}
+              <CompanyArchiveControl
                 companyId={companyId}
-                status={company.status}
-                onStatusChanged={handleStatusChanged}
+                archived={company.archivedAt !== null}
+                onChanged={() => void load()}
               />
-            )}
-            <CompanyArchiveControl
-              companyId={companyId}
-              archived={company.archivedAt !== null}
-              onChanged={() => void load()}
-            />
-          </div>
+            </div>
+          ) : null}
         </aside>
       </div>
 
@@ -329,13 +346,15 @@ export function PlatformCompanyDetailPage() {
       <DomainsPanel companyId={companyId} />
       <CompanyUsersPanel companyId={companyId} />
       <SupportSessionPanel companyId={companyId} />
-      <CompanyDangerZone
-        companyId={companyId}
-        nameAr={company.nameAr}
-        nameEn={company.nameEn}
-        refreshKey={`${company.status}:${company.archivedAt ?? ""}`}
-        onDeleted={handleDeleted}
-      />
+      {loadedIsRouteCompany ? (
+        <CompanyDangerZone
+          companyId={companyId}
+          nameAr={company.nameAr}
+          nameEn={company.nameEn}
+          refreshKey={`${company.status}:${company.archivedAt ?? ""}`}
+          onDeleted={handleDeleted}
+        />
+      ) : null}
     </section>
   );
 }

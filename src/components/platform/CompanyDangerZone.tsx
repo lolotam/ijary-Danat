@@ -33,7 +33,7 @@ export interface CompanyDangerZoneProps {
 }
 
 /** أنواع السجلات التي تمنع الحذف، بترتيب عرضها. */
-const BLOCKER_KINDS = ["contracts", "invoices", "payments"] as const;
+const BLOCKER_KINDS = ["contracts", "invoices", "payments", "expenses", "salaries"] as const;
 
 /**
  * هل يطابق الاسم المكتوب اسم الشركة بالعربية أو الإنجليزية بعد قص الفراغات؟

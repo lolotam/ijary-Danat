@@ -27,6 +27,17 @@ export function extractCompanyIdFromStoragePath(
 }
 
 /**
+ * يبني مجلد الشركة في التخزين `companies/<companyId>` بمعرّف صغير الحروف.
+ *
+ * Same normalization as `companyStoragePath` (uploads): a folder built from
+ * an uppercase id would name an empty prefix, and a cleanup would silently
+ * find nothing to remove.
+ */
+export function companyStorageFolder(companyId: string): string {
+  return `companies/${assertStorageCompanyId(companyId).toLowerCase()}`;
+}
+
+/**
  * يبني مسار تخزين معزولاً للشركة بصيغة `companies/<companyId>/<relativePath>`.
  *
  * Rejects missing/invalid company ids, traversal segments (`..`), and paths

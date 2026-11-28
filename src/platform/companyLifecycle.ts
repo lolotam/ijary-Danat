@@ -1,11 +1,13 @@
 import { z } from "zod";
 
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import type { CompanyStatus, Database } from "@/integrations/supabase/database.types";
+import type { CompanyStatus } from "@/integrations/supabase/database.types";
 import { parseServerInput } from "@/lib/parseServerInput";
-import { writePlatformAudit } from "@/platform/audit";
 import { COMPANY_NOT_FOUND } from "@/platform/companyStaffAccount";
-import { removeCompanyStorage } from "@/platform/companyStorageCleanup";
+import {
+  removePrivateCompanyStorage,
+  removePublicCompanyStorage,
+} from "@/platform/companyStorageCleanup";
 import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
 
 /**
@@ -13,21 +15,26 @@ import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
  * الفارغة.
  *
  * Archive is a suspension the owner also wants out of the default list; the
- * data stays and restore brings the company back as it was. Hard delete is
- * the database's job (`platform_delete_empty_company`, migration 346): it
- * re-checks every condition under a row lock and writes the `company.delete`
- * audit row in its own transaction, so this file never writes a second one.
+ * data stays and restore brings the company back as it was. Each transition is
+ * a database function (migration 346) that locks the row, changes it and
+ * writes its platform audit row in one transaction, so this file never writes
+ * an audit row itself: access cannot change without its audit entry.
  */
 
 /** أقصى طول لسبب الأرشفة، كما يقبله قرار الإيقاف. */
 const MAX_REASON_LENGTH = 500;
 
-/** رموز الرفض التي ترفعها دالة الحذف في قاعدة البيانات، كما هي. */
-export const COMPANY_DELETE_ERROR_CODES = [
+/** رمز فشل غير متوقع في عملية دورة الحياة؛ لا يحمل نص خطأ قاعدة البيانات. */
+export const COMPANY_LIFECYCLE_FAILED = "COMPANY_LIFECYCLE_FAILED";
+
+/** رموز الرفض التي ترفعها دوال دورة الحياة في قاعدة البيانات، كما هي. */
+export const COMPANY_LIFECYCLE_ERROR_CODES = [
   "COMPANY_NOT_FOUND",
   "COMPANY_NOT_SUSPENDED",
   "COMPANY_NOT_EMPTY",
   "CONFIRM_NAME_MISMATCH",
+  "ARCHIVE_REASON_INVALID",
+  "PLATFORM_ACTOR_REQUIRED",
 ] as const;
 
 /** مخطط أرشفة شركة؛ السبب إلزامي لأن الأرشفة إيقاف. */
@@ -48,60 +55,52 @@ export const deleteEmptyCompanySchema = z.object({
 /** مخطط قراءة ما يمنع حذف شركة. */
 export const companyDeletionSchema = z.object({ companyId: z.string().uuid() });
 
+/** عدد السجلات من كل نوع يمنع حذف الشركة نهائياً، كما تعدّها قاعدة البيانات. */
+export interface CompanyDeletionBlockers {
+  contracts: number;
+  invoices: number;
+  payments: number;
+  expenses: number;
+  salaries: number;
+}
+
 /** ما يمنع حذف الشركة نهائياً، وهل الحذف متاح الآن. */
 export interface CompanyDeletionState {
   canDelete: boolean;
-  blockers: { contracts: number; invoices: number; payments: number };
+  blockers: CompanyDeletionBlockers;
 }
 
-/** أعمدة الشركة التي تهم الأرشفة والاستعادة. */
-const LIFECYCLE_COLUMNS =
-  "id, status, suspended_at, suspended_reason, suspended_by, archived_at, archived_by";
-
-/** صف الشركة كما تقرأه عمليات الأرشفة والاستعادة. */
-interface CompanyLifecycleRow {
-  id: string;
+/** صف الشركة كما تقرؤه فحوص الحذف. */
+interface CompanyDeletionTarget {
   status: CompanyStatus;
-  suspended_at: string | null;
-  suspended_reason: string | null;
-  suspended_by: string | null;
-  archived_at: string | null;
-  archived_by: string | null;
+  name_ar: string;
+  name_en: string | null;
 }
-
-/** لقطة الصف كما تُكتب في سجل تدقيق المنصة. */
-type LifecycleSnapshot = {
-  status: CompanyStatus;
-  suspended_reason: string | null;
-  archived_at: string | null;
-};
 
 /**
- * يبني لقطة الأرشفة كما تُكتب في سجل التدقيق.
+ * يحوّل رسالة خطأ دالة قاعدة البيانات إلى رمز الرفض الذي تفهمه اللوحة.
  *
- * The audit records the columns in the database's own words, so a row can be
- * read without the screen that wrote it.
+ * Postgres reports `raise exception 'CODE'` with the code as the message, but
+ * a driver may decorate it; the code is matched inside the message. Any other
+ * failure becomes one fixed code, so no database text reaches the response.
  */
-function lifecycleSnapshot(row: CompanyLifecycleRow): LifecycleSnapshot {
-  return {
-    status: row.status,
-    suspended_reason: row.suspended_reason,
-    archived_at: row.archived_at,
-  };
+function lifecycleErrorCode(message: string | undefined): string {
+  const code = COMPANY_LIFECYCLE_ERROR_CODES.find((candidate) => message?.includes(candidate));
+  return code ?? COMPANY_LIFECYCLE_FAILED;
 }
 
 /**
- * يقرأ صف الشركة الذي يحمل حالتها وأرشفتها.
+ * يقرأ حالة الشركة واسميها كما تحتاجها فحوص الحذف.
  */
-async function readLifecycleRow(companyId: string): Promise<CompanyLifecycleRow> {
+async function readDeletionTarget(companyId: string): Promise<CompanyDeletionTarget> {
   const { data, error } = await supabaseAdmin
     .from("companies")
-    .select(LIFECYCLE_COLUMNS)
+    .select("status, name_ar, name_en")
     .eq("id", companyId)
     .maybeSingle();
 
   if (error) {
-    throw new Error(`company lookup failed: ${error.message}`);
+    throw new Error(COMPANY_LIFECYCLE_FAILED);
   }
   if (!data) {
     throw new Error(COMPANY_NOT_FOUND);
@@ -110,33 +109,52 @@ async function readLifecycleRow(companyId: string): Promise<CompanyLifecycleRow>
 }
 
 /**
- * يكتب تغيير الأرشفة على صف الشركة ويعيد ما استقر عليه.
+ * يقرأ عدد السجلات التي تمنع حذف الشركة، من دالة قاعدة البيانات التي يحكم بها الحذف نفسه.
  */
-async function writeLifecycleRow(
-  companyId: string,
-  patch: Database["public"]["Tables"]["companies"]["Update"],
-): Promise<CompanyLifecycleRow> {
-  const { data, error } = await supabaseAdmin
-    .from("companies")
-    .update(patch)
-    .eq("id", companyId)
-    .select(LIFECYCLE_COLUMNS)
-    .single();
-
+async function readDeletionBlockers(companyId: string): Promise<CompanyDeletionBlockers> {
+  const { data, error } = await supabaseAdmin.rpc("company_delete_blockers", {
+    p_company_id: companyId,
+  });
   if (error || !data) {
-    throw new Error(`company archive update failed: ${error?.message ?? "no row returned"}`);
+    throw new Error(COMPANY_LIFECYCLE_FAILED);
   }
-  return data;
+  return {
+    contracts: Number(data.contracts),
+    invoices: Number(data.invoices),
+    payments: Number(data.payments),
+    expenses: Number(data.expenses),
+    salaries: Number(data.salaries),
+  };
+}
+
+/**
+ * هل الشركة خالية من كل سجل يمنع حذفها؟
+ */
+function hasNoBlockers(blockers: CompanyDeletionBlockers): boolean {
+  return Object.values(blockers).every((count) => count === 0);
+}
+
+/**
+ * هل يطابق الاسم المكتوب اسم الشركة بالعربية أو الإنجليزية بعد قص الفراغات؟
+ *
+ * The same rule as the database function (`btrim` on both sides), so the
+ * pre-check refuses exactly what the delete itself would refuse.
+ */
+function confirmNameMatches(typed: string, target: CompanyDeletionTarget): boolean {
+  const trimmed = typed.trim();
+  return (
+    trimmed !== "" &&
+    (trimmed === target.name_ar.trim() || trimmed === (target.name_en ?? "").trim())
+  );
 }
 
 /**
  * يؤرشف شركة: يوقفها بسبب إلزامي ويخفيها من القائمة الافتراضية، وبياناتها باقية.
  *
- * The suspension columns are written exactly as a suspension writes them,
- * because archive is a suspension: the company's staff and renters lose
- * access the same way, and the reason is the one the owner gave here. An
- * already archived company is returned as it is with nothing audited — no
- * decision was taken.
+ * `platform_archive_company` locks the row, writes the suspension and archive
+ * columns and the `company.archive` audit row in one transaction. An already
+ * archived company comes back as it is with nothing audited — no decision was
+ * taken.
  */
 export async function platformArchiveCompany(input: {
   companyId: string;
@@ -145,40 +163,26 @@ export async function platformArchiveCompany(input: {
   const admin = await requirePlatformAdmin();
   const archive = parseServerInput(archiveCompanySchema, input);
 
-  const company = await readLifecycleRow(archive.companyId);
-  if (company.archived_at) {
-    return { companyId: archive.companyId, archivedAt: company.archived_at };
+  const { data, error } = await supabaseAdmin.rpc("platform_archive_company", {
+    p_company_id: archive.companyId,
+    p_reason: archive.reason,
+    p_actor_id: admin.userId,
+  });
+  if (error) {
+    throw new Error(lifecycleErrorCode(error.message));
   }
-
-  const now = new Date().toISOString();
-  const updated = await writeLifecycleRow(archive.companyId, {
-    status: "suspended",
-    suspended_at: now,
-    suspended_reason: archive.reason,
-    suspended_by: admin.userId,
-    archived_at: now,
-    archived_by: admin.userId,
-  });
-
-  await writePlatformAudit({
-    action: "company.archive",
-    entity: "company",
-    entityId: archive.companyId,
-    companyId: archive.companyId,
-    actorId: admin.userId,
-    before: lifecycleSnapshot(company),
-    after: lifecycleSnapshot(updated),
-  });
-
-  return { companyId: archive.companyId, archivedAt: updated.archived_at ?? now };
+  if (!data?.archived_at) {
+    throw new Error(COMPANY_LIFECYCLE_FAILED);
+  }
+  return { companyId: archive.companyId, archivedAt: data.archived_at };
 }
 
 /**
  * يستعيد شركة مؤرشفة ويعيد تفعيلها ببياناتها كما هي.
  *
- * The suspension columns are cleared as a reactivation clears them, so a live
- * company never shows the reason that once took it out of reach. A company
- * that is not archived is returned as it is with nothing audited.
+ * `platform_restore_company` clears the suspension and archive columns and
+ * writes the `company.restore` audit row in one transaction. A company that is
+ * not archived comes back as it is with nothing audited.
  */
 export async function platformRestoreCompany(input: {
   companyId: string;
@@ -186,53 +190,36 @@ export async function platformRestoreCompany(input: {
   const admin = await requirePlatformAdmin();
   const restore = parseServerInput(restoreCompanySchema, input);
 
-  const company = await readLifecycleRow(restore.companyId);
-  if (!company.archived_at) {
-    return { companyId: restore.companyId, status: company.status };
+  const { data, error } = await supabaseAdmin.rpc("platform_restore_company", {
+    p_company_id: restore.companyId,
+    p_actor_id: admin.userId,
+  });
+  if (error) {
+    throw new Error(lifecycleErrorCode(error.message));
   }
-
-  const updated = await writeLifecycleRow(restore.companyId, {
-    status: "active",
-    suspended_at: null,
-    suspended_reason: null,
-    suspended_by: null,
-    archived_at: null,
-    archived_by: null,
-  });
-
-  await writePlatformAudit({
-    action: "company.restore",
-    entity: "company",
-    entityId: restore.companyId,
-    companyId: restore.companyId,
-    actorId: admin.userId,
-    before: lifecycleSnapshot(company),
-    after: lifecycleSnapshot(updated),
-  });
-
-  return { companyId: restore.companyId, status: updated.status };
+  if (!data) {
+    throw new Error(COMPANY_LIFECYCLE_FAILED);
+  }
+  return { companyId: restore.companyId, status: data.status };
 }
 
 /**
- * يحوّل رسالة خطأ دالة الحذف إلى رمز الرفض الذي تفهمه اللوحة.
+ * يحذف شركة موقوفة فارغة نهائياً بعد أن يكتب المشرف اسمها، مع ملفاتها.
  *
- * Postgres reports `raise exception 'CODE'` with the code as the message, but
- * a driver may decorate it; the code is matched inside the message, and any
- * other failure keeps its message so it is not mistaken for a refusal.
- */
-function deleteErrorCode(message: string): string {
-  const code = COMPANY_DELETE_ERROR_CODES.find((candidate) => message.includes(candidate));
-  return code ?? `company delete failed: ${message}`;
-}
-
-/**
- * يحذف شركة موقوفة فارغة نهائياً بعد أن يكتب المشرف اسمها، ثم ملفاتها.
+ * Order matters because storage is outside the database transaction:
  *
- * The database function is the only judge of whether the delete may happen:
- * it locks the row, re-checks suspended, empty and name, purges the rows,
- * reserves the slug and writes the audit row in one transaction. The files
- * are removed after it commits, best-effort, because storage is outside that
- * transaction and a leftover file of a deleted company is unreachable.
+ * 1. Pre-check suspended, empty and name, so a refused delete removes no file.
+ * 2. Remove the public-bucket files. A failure aborts with
+ *    `COMPANY_STORAGE_CLEANUP_FAILED` before the database is touched, so the
+ *    super admin can retry, and no public URL outlives a deleted company.
+ * 3. `platform_delete_empty_company` re-checks everything under its locks,
+ *    then purges, reserves the slug and audits in one transaction.
+ * 4. Remove the private-bucket files, best-effort.
+ *
+ * A suspended company's staff have no company context and cannot upload, so
+ * no public file appears between steps 2 and 3. If step 3 still refuses, the
+ * company keeps its data but not its public images: the safe side, since the
+ * other order could leave a deleted company's files on public URLs.
  */
 export async function platformDeleteEmptyCompany(input: {
   companyId: string;
@@ -241,16 +228,29 @@ export async function platformDeleteEmptyCompany(input: {
   const admin = await requirePlatformAdmin();
   const deletion = parseServerInput(deleteEmptyCompanySchema, input);
 
+  const target = await readDeletionTarget(deletion.companyId);
+  if (target.status !== "suspended") {
+    throw new Error("COMPANY_NOT_SUSPENDED");
+  }
+  if (!hasNoBlockers(await readDeletionBlockers(deletion.companyId))) {
+    throw new Error("COMPANY_NOT_EMPTY");
+  }
+  if (!confirmNameMatches(deletion.confirmName, target)) {
+    throw new Error("CONFIRM_NAME_MISMATCH");
+  }
+
+  await removePublicCompanyStorage(deletion.companyId);
+
   const { error } = await supabaseAdmin.rpc("platform_delete_empty_company", {
     p_company_id: deletion.companyId,
     p_confirm_name: deletion.confirmName,
     p_actor_id: admin.userId,
   });
   if (error) {
-    throw new Error(deleteErrorCode(error.message));
+    throw new Error(lifecycleErrorCode(error.message));
   }
 
-  await removeCompanyStorage(deletion.companyId);
+  await removePrivateCompanyStorage(deletion.companyId);
   return { companyId: deletion.companyId };
 }
 
@@ -267,21 +267,8 @@ export async function platformGetCompanyDeletion(input: {
   await requirePlatformAdmin();
   const lookup = parseServerInput(companyDeletionSchema, input);
 
-  const company = await readLifecycleRow(lookup.companyId);
+  const target = await readDeletionTarget(lookup.companyId);
+  const blockers = await readDeletionBlockers(lookup.companyId);
 
-  const { data, error } = await supabaseAdmin.rpc("company_delete_blockers", {
-    p_company_id: lookup.companyId,
-  });
-  if (error || !data) {
-    throw new Error(`company delete blockers failed: ${error?.message ?? "no result"}`);
-  }
-
-  const blockers = {
-    contracts: Number(data.contracts),
-    invoices: Number(data.invoices),
-    payments: Number(data.payments),
-  };
-  const empty = blockers.contracts === 0 && blockers.invoices === 0 && blockers.payments === 0;
-
-  return { canDelete: company.status === "suspended" && empty, blockers };
+  return { canDelete: target.status === "suspended" && hasNoBlockers(blockers), blockers };
 }

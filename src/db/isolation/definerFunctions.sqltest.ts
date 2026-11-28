@@ -41,6 +41,10 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // The single deletion path for an empty suspended company: it names the
   // company it deletes and is executable by service_role only (migration 346).
   "platform_delete_empty_company",
+  // Archive and restore of one named company, each with its audit row in the
+  // same transaction; executable by service_role only (migration 346).
+  "platform_archive_company",
+  "platform_restore_company",
 ]);
 
 interface DefinerRow {

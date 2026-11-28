@@ -2602,15 +2602,31 @@ export interface Database {
         Args: Record<PropertyKey, never>;
         Returns: string[];
       };
-      /** Migration 346 — عدد العقود والفواتير والمدفوعات التي تمنع حذف الشركة نهائياً. */
+      /** Migration 346 — عدد العقود والفواتير والمدفوعات والمصروفات والرواتب التي تمنع حذف الشركة نهائياً. */
       company_delete_blockers: {
         Args: { p_company_id: string };
-        Returns: { contracts: number; invoices: number; payments: number };
+        Returns: {
+          contracts: number;
+          invoices: number;
+          payments: number;
+          expenses: number;
+          salaries: number;
+        };
       };
       /** Migration 346 — يحذف شركة موقوفة فارغة بعد تأكيد اسمها؛ لـ service_role فقط. */
       platform_delete_empty_company: {
-        Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string | null };
+        Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string };
         Returns: undefined;
+      };
+      /** Migration 346 — يؤرشف شركة ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
+      platform_archive_company: {
+        Args: { p_company_id: string; p_reason: string; p_actor_id: string };
+        Returns: { company_id: string; status: CompanyStatus; archived_at: string | null };
+      };
+      /** Migration 346 — يستعيد شركة مؤرشفة ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
+      platform_restore_company: {
+        Args: { p_company_id: string; p_actor_id: string };
+        Returns: { company_id: string; status: CompanyStatus; archived_at: string | null };
       };
       platform_overview_totals: {
         Args: Record<PropertyKey, never>;

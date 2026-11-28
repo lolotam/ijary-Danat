@@ -12,6 +12,8 @@ export const NON_COMPANY_TABLES = new Set([
   "platform_admins",
   "platform_audit_log",
   "platform_mfa_recovery_codes",
+  "platform_password_reset_codes",
+  "platform_password_reset_events",
   "platform_gateway_launch",
   "impersonation_sessions",
 ]);

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { buildGatewayMatrixTargets } from "@/db/isolation/gatewayMatrixTargets";
 import { buildLimitsMatrixTargets } from "@/db/isolation/limitsMatrixTargets";
 import { buildModuleMatrixTargets } from "@/db/isolation/moduleMatrixTargets";
+import { buildPasswordResetMatrixTargets } from "@/db/isolation/passwordResetMatrixTargets";
 import { buildSubscriptionMatrixTargets } from "@/db/isolation/subscriptionMatrixTargets";
 import { buildWhatsappConnectionMatrixTargets } from "@/db/isolation/whatsappConnectionMatrixTargets";
 import {
@@ -508,6 +509,7 @@ export function buildCompanyMatrixTargets(
 
   targets.push(...buildGatewayMatrixTargets(cid, colMap));
   targets.push(...buildLimitsMatrixTargets(cid, colMap));
+  targets.push(...buildPasswordResetMatrixTargets(cid, adminId, colMap));
   targets.push(...buildModuleMatrixTargets(cid, colMap));
   targets.push(...buildSubscriptionMatrixTargets(cid, colMap));
 

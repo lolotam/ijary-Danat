@@ -4,14 +4,23 @@
 
 ## Stack
 
-IJARY runs on the owner's Contabo server under Dokploy and Traefik, behind Cloudflare:
+IJARY runs on the owner's Abdulaziz server (82.29.164.194) under Dokploy and Traefik, behind Cloudflare. The whole stack is one Dokploy compose service built from [`stack.compose.yml`](stack.compose.yml); Dokploy redeploys it on every push to `main`. The earlier Contabo deployment, made of separate Dokploy applications, is being retired.
 
-- **Web** — the TanStack Start / Nitro application built from the repository `Dockerfile`; the final `runtime` stage is the image Dokploy builds.
-- **Supabase** — self-hosted PostgreSQL, GoTrue, PostgREST, Storage, Realtime and Kong, deployed separately from the web app. `supabase.env.example` here is its placeholder environment template.
-- **Redis and worker** — the two services in [`docker-compose.yml`](docker-compose.yml). Redis holds BullMQ queue state; the worker runs the outbox relay, job handlers and schedules. The `job_requests` table in Postgres is the source of truth.
+- **Web** — the TanStack Start / Nitro application built from the repository `Dockerfile`; the final `runtime` stage is the image the `ijary-web` service builds.
+- **Supabase** — self-hosted PostgreSQL, GoTrue, PostgREST, Storage and Kong (`ijary-db`, `ijary-auth`, `ijary-rest`, `ijary-storage`, `ijary-kong`). Realtime is not deployed. `supabase.env.example` here is the placeholder template for a Supabase stack deployed some other way.
+- **Redis and worker** — `ijary-redis` holds BullMQ queue state; `ijary-worker` runs the outbox relay, job handlers and schedules. The `job_requests` table in Postgres is the source of truth. [`docker-compose.yml`](docker-compose.yml) runs only these two, for a host where the rest is deployed separately.
 - **Evolution** — one platform WhatsApp QR server, configured through the platform environment. Companies reach it through per-company connections.
 
-The compose file publishes no ports and adds no Traefik labels: the web app and Supabase are routed separately.
+Only `ijary-web` and `ijary-kong` join Traefik's `dokploy-network`. No service publishes a host port.
+
+## Server setup (stack.compose.yml)
+
+1. On the server, as root, run [`stack/generate-secrets.sh`](stack/generate-secrets.sh) once. It writes `/etc/ijary/{db,auth,rest,storage,kong,redis,app}.env` (mode 600), prints only the file names, and refuses to run again over existing files. Optional integration names from the tables below go into `/etc/ijary/app.env` by hand.
+2. In Dokploy, create a compose service from this repository, branch `main`, compose path `./deploy/ijary/stack.compose.yml`, with auto-deploy on. Add the domains `ijary.app` and `admin.ijary.app` on `ijary-web` port 3000, and `api.ijary.app` on `ijary-kong` port 8000, all with Let's Encrypt. Company hosts `<slug>.ijary.app` are matched by the `ijary-companies` regexp router declared in the compose labels.
+3. Deploy once so GoTrue and Storage create the `auth` and `storage` schemas, then build the database with `bash deploy/ijary/stack/apply-migrations.sh --fresh` from the Dokploy checkout of the repository.
+4. Create the first super admin with `scripts/create-platform-admin.ts`, then check the hosts as described under "Kong" below.
+
+Kong reads [`stack/kong.yml.template`](stack/kong.yml.template); its entrypoint fills the two API keys from `/etc/ijary/kong.env` at start.
 
 ## Environment
 

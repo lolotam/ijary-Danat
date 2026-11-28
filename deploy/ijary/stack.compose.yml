@@ -1,0 +1,218 @@
+# IJARY full stack for one Dokploy "compose" service: Postgres, GoTrue,
+# PostgREST, Storage, Kong, Redis, the web app and the worker.
+#
+# Dokploy clones the repository on every push to `main` and runs this file, so
+# a merge to `main` redeploys the web app and the worker. The pinned images do
+# not change between deploys, so the database and the Supabase services keep
+# running untouched.
+#
+# No value in this file is a secret. Every service reads its secrets from a
+# host file under /etc/ijary/, written once on the server by
+# `deploy/ijary/stack/generate-secrets.sh`. Those files never enter git or the
+# Dokploy database.
+#
+# Service names carry the `ijary-` prefix because the web app and Kong also
+# join `dokploy-network`, which is shared with other projects on the host: a
+# bare `db` or `redis` name could resolve to another project's container there.
+#
+# Schema is never applied by a deploy. After the first start, and before any
+# release that ships a migration, run `deploy/ijary/stack/apply-migrations.sh`
+# on the server (see deploy/ijary/README.md).
+
+services:
+  ijary-db:
+    image: supabase/postgres:17.6.1.158
+    restart: unless-stopped
+    env_file:
+      - /etc/ijary/db.env
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: "5432"
+      POSTGRES_PORT: "5432"
+      PGDATABASE: postgres
+      POSTGRES_DB: postgres
+      JWT_EXP: "3600"
+    volumes:
+      - ijary_db_data:/var/lib/postgresql/data
+      - ./stack/db-init/99-roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+      - ./stack/db-init/99-jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro
+      - ./stack/db-init/99-realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ijary-auth:
+    image: public.ecr.aws/supabase/gotrue:v2.198.0
+    restart: unless-stopped
+    depends_on:
+      ijary-db:
+        condition: service_healthy
+    env_file:
+      - /etc/ijary/auth.env
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: https://api.ijary.app
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_SITE_URL: https://ijary.app
+      GOTRUE_URI_ALLOW_LIST: https://ijary.app/**,https://admin.ijary.app/**,https://*.ijary.app/**
+      GOTRUE_DISABLE_SIGNUP: "true"
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_MFA_TOTP_ENROLL_ENABLED: "true"
+      GOTRUE_MFA_TOTP_VERIFY_ENABLED: "true"
+
+  ijary-rest:
+    image: public.ecr.aws/supabase/postgrest:v16.6
+    restart: unless-stopped
+    depends_on:
+      ijary-db:
+        condition: service_healthy
+    env_file:
+      - /etc/ijary/rest.env
+    environment:
+      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_EXP: "3600"
+
+  ijary-storage:
+    image: ghcr.io/supabase/storage-api:v1.98.8
+    restart: unless-stopped
+    depends_on:
+      ijary-db:
+        condition: service_healthy
+      ijary-rest:
+        condition: service_started
+    env_file:
+      - /etc/ijary/storage.env
+    environment:
+      POSTGREST_URL: http://ijary-rest:3000
+      FILE_SIZE_LIMIT: "52428800"
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      GLOBAL_S3_BUCKET: stub
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      - ijary_storage_data:/var/lib/storage
+
+  # Kong's declarative file must hold the anon and service_role keys. The
+  # template in git has placeholders; the entrypoint fills them from the env
+  # file at start, so the keys exist only inside the running container.
+  ijary-kong:
+    image: public.ecr.aws/supabase/kong:2.8.1
+    restart: unless-stopped
+    depends_on:
+      - ijary-auth
+      - ijary-rest
+      - ijary-storage
+    env_file:
+      - /etc/ijary/kong.env
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,request-termination
+      KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
+      KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
+    volumes:
+      - ./stack/kong.yml.template:/home/kong/kong.yml.template:ro
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        sed -e "s|__SUPABASE_ANON_KEY__|$${SUPABASE_ANON_KEY}|"
+        -e "s|__SUPABASE_SERVICE_KEY__|$${SUPABASE_SERVICE_KEY}|"
+        /home/kong/kong.yml.template > /home/kong/kong.yml
+        && exec /docker-entrypoint.sh kong docker-start
+    networks:
+      - default
+      - dokploy-network
+
+  ijary-redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    env_file:
+      - /etc/ijary/redis.env
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"
+    volumes:
+      - ijary_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ijary-web:
+    build:
+      context: ../..
+    restart: unless-stopped
+    depends_on:
+      - ijary-kong
+    env_file:
+      - /etc/ijary/app.env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      SUPABASE_URL: https://api.ijary.app
+      PLATFORM_ROOT_HOST: ijary.app
+      PLATFORM_ADMIN_HOST: admin.ijary.app
+      TRUST_FORWARDED_HOST: "false"
+      APP_BASE_URL: https://ijary.app
+      PUBLIC_APP_URL: https://ijary.app
+    # The root and admin hosts are Dokploy domains (Let's Encrypt). Company
+    # hosts `<slug>.ijary.app` are matched here by one regexp router at a
+    # lower priority; Cloudflare proxies them, so Traefik's default
+    # certificate is enough on the origin until the wildcard certificate is
+    # set up (see deploy/ijary/README.md, "Wildcard address and certificate").
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.ijary-companies.rule=HostRegexp(`^[a-z0-9-]+\.ijary\.app$`)
+      - traefik.http.routers.ijary-companies.entrypoints=websecure
+      - traefik.http.routers.ijary-companies.tls=true
+      - traefik.http.routers.ijary-companies.priority=1
+      - traefik.http.routers.ijary-companies.service=ijary-companies
+      - traefik.http.services.ijary-companies.loadbalancer.server.port=3000
+    networks:
+      - default
+      - dokploy-network
+
+  ijary-worker:
+    build:
+      context: ../..
+      target: worker
+    restart: unless-stopped
+    depends_on:
+      ijary-redis:
+        condition: service_healthy
+    env_file:
+      - /etc/ijary/app.env
+    environment:
+      NODE_ENV: production
+      SUPABASE_URL: https://api.ijary.app
+      PLATFORM_ROOT_HOST: ijary.app
+      PLATFORM_ADMIN_HOST: admin.ijary.app
+      TRUST_FORWARDED_HOST: "false"
+      APP_BASE_URL: https://ijary.app
+      PUBLIC_APP_URL: https://ijary.app
+
+volumes:
+  ijary_db_data:
+  ijary_storage_data:
+  ijary_redis_data:
+
+networks:
+  dokploy-network:
+    external: true

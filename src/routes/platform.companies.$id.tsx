@@ -49,6 +49,21 @@ function emptyToNull(value: string): string | null {
 }
 
 /**
+ * يبني نموذج التعديل من بيانات الشركة كما حُفظت.
+ */
+function formFromCompany(company: PlatformCompanyDetail): CompanyForm {
+  return {
+    nameAr: company.nameAr,
+    nameEn: company.nameEn,
+    email: company.email ?? "",
+    phone: company.phone ?? "",
+    whatsapp: company.whatsapp ?? "",
+    addressAr: company.addressAr ?? "",
+    addressEn: company.addressEn ?? "",
+  };
+}
+
+/**
  * هل يشير المعرّفان إلى الشركة نفسها؟ المعرّف UUID، فلا يفرق حالة الأحرف.
  */
 function sameCompanyId(a: string, b: string): boolean {
@@ -63,8 +78,16 @@ function sameCompanyId(a: string, b: string): boolean {
  * insert, because the company's address is built on it. An archived company
  * hides the suspend/activate control: reactivating it without clearing the
  * archive would break the archived-means-suspended rule, so restore is the
- * only way back. While a deletion is in progress neither control shows: the
- * database refuses both until the deletion is retried or cancelled.
+ * only way back. While a deletion is in progress neither control shows and
+ * saving is disabled: the database refuses them, and a rename, until the
+ * deletion is retried or cancelled.
+ *
+ * Every mutation is bound to the company it started for: the router keeps
+ * this component mounted while the id changes, so a late save, status
+ * change, lifecycle change or delete for one company must not touch the page
+ * of the next. A refresh of the same company keeps a draft the admin is
+ * still editing; the draft is rebuilt only for another company, or once it
+ * holds nothing unsaved.
  */
 export function PlatformCompanyDetailPage() {
   const { t } = useI18n();
@@ -80,6 +103,14 @@ export function PlatformCompanyDetailPage() {
   const loadSequence = useRef(0);
   const routeCompanyId = useRef(companyId);
   routeCompanyId.current = companyId;
+  // The draft's owner and its unsaved edits: `draftEdits` counts edits and
+  // `savedEdits` is the count the stored row already reflects.
+  const draftCompanyId = useRef<string | null>(null);
+  const draftEdits = useRef(0);
+  const savedEdits = useRef(0);
+
+  /** هل ما زالت شركة الرابط هي الشركة التي بدأت لها العملية؟ */
+  const isRouteCompany = useCallback((id: string) => sameCompanyId(id, routeCompanyId.current), []);
 
   /**
    * يقرأ شركة بمعرّفها ويملأ نموذج التعديل بحالتها، ويتجاهل أي رد قديم أو لشركة غير شركة الرابط الحالي.
@@ -88,27 +119,26 @@ export function PlatformCompanyDetailPage() {
    * slow answer, or a lifecycle callback started for the previous company,
    * could land after the new one. A load is bound to the id it was called
    * with, and its answer is written only while that id is still the route's
-   * and it is the latest request.
+   * and it is the latest request. The draft is replaced only when it belongs
+   * to another company or holds no unsaved edit, checked when the answer
+   * lands, so edits typed while the request was in flight survive too.
    */
   const load = useCallback(
     async (id: string) => {
       const sequence = ++loadSequence.current;
-      const isCurrent = () =>
-        sequence === loadSequence.current && sameCompanyId(id, routeCompanyId.current);
+      const isCurrent = () => sequence === loadSequence.current && isRouteCompany(id);
       setLoading(true);
       try {
         const loaded = await fetchPlatformCompany({ companyId: id });
         if (!isCurrent()) return;
         setCompany(loaded);
-        setForm({
-          nameAr: loaded.nameAr,
-          nameEn: loaded.nameEn,
-          email: loaded.email ?? "",
-          phone: loaded.phone ?? "",
-          whatsapp: loaded.whatsapp ?? "",
-          addressAr: loaded.addressAr ?? "",
-          addressEn: loaded.addressEn ?? "",
-        });
+        const draftIsOwn =
+          draftCompanyId.current !== null && sameCompanyId(draftCompanyId.current, loaded.id);
+        if (!draftIsOwn || draftEdits.current === savedEdits.current) {
+          draftCompanyId.current = loaded.id;
+          savedEdits.current = draftEdits.current;
+          setForm(formFromCompany(loaded));
+        }
         setError(null);
       } catch (cause) {
         if (isCurrent()) setError(platformErrorMessage(t, cause));
@@ -116,20 +146,29 @@ export function PlatformCompanyDetailPage() {
         if (isCurrent()) setLoading(false);
       }
     },
-    [t],
+    [t, isRouteCompany],
   );
 
-  /** يعيد قراءة شركة الرابط الحالي، أياً كانت الشركة التي بدأ لها الطلب الذي استدعاه. */
-  const reloadRouteCompany = useCallback(() => {
-    void load(routeCompanyId.current);
-  }, [load]);
+  /**
+   * يعيد قراءة الشركة بعد عملية بدأت لها، ويتجاهل الطلب إن تغيّرت شركة الرابط منذ بدايتها.
+   */
+  const reloadAfterMutation = useCallback(
+    (startedFor: string) => {
+      if (isRouteCompany(startedFor)) void load(startedFor);
+    },
+    [isRouteCompany, load],
+  );
 
   useEffect(() => {
+    setBusy(false);
+    setSaveError(null);
+    setSaved(false);
     void load(companyId);
   }, [companyId, load]);
 
-  /** يضع قيمة حقل واحد من نموذج التعديل. */
+  /** يضع قيمة حقل واحد من نموذج التعديل ويعدّه تعديلاً لم يُحفظ. */
   function setField(field: keyof CompanyForm, value: string) {
+    draftEdits.current += 1;
     setForm((current) => (current ? { ...current, [field]: value } : current));
     setSaved(false);
   }
@@ -138,11 +177,14 @@ export function PlatformCompanyDetailPage() {
    * يحفظ بيانات الشركة القابلة للتعديل، ويرفض إن لم تكن الشركة المحمّلة شركة الرابط الحالي.
    *
    * The form holds the loaded company's values; saving them under another
-   * route id would write one company's details onto another.
+   * route id would write one company's details onto another. The answer is
+   * applied only while the route still names the company it was sent for.
    */
   async function handleSave(event: React.FormEvent) {
     event.preventDefault();
-    if (!form || !company || !sameCompanyId(company.id, routeCompanyId.current)) return;
+    if (!form || !company || !isRouteCompany(company.id) || company.deletionStartedAt) return;
+    const startedFor = companyId;
+    const editsSent = draftEdits.current;
 
     setSaveError(null);
     if (!form.nameAr.trim() || !form.nameEn.trim()) {
@@ -162,28 +204,29 @@ export function PlatformCompanyDetailPage() {
         addressAr: emptyToNull(form.addressAr),
         addressEn: emptyToNull(form.addressEn),
       });
+      if (!isRouteCompany(startedFor)) return;
+      savedEdits.current = editsSent;
       setCompany((current) => (current ? { ...current, ...updated } : current));
       setSaved(true);
     } catch (cause) {
-      setSaveError(platformErrorMessage(t, cause));
+      if (isRouteCompany(startedFor)) setSaveError(platformErrorMessage(t, cause));
     } finally {
-      setBusy(false);
+      if (isRouteCompany(startedFor)) setBusy(false);
     }
   }
 
-  /** يحدّث حالة الشركة بعد قرار الإيقاف أو إعادة التفعيل، ثم يعيد قراءة شركة الرابط الحالي. */
-  function handleStatusChanged(next: CompanyStatus) {
-    reloadRouteCompany();
+  /** يحدّث حالة الشركة التي تغيّرت حالتها ويعيد قراءتها، ما دامت هي شركة الرابط. */
+  function handleStatusChanged(startedFor: string, next: CompanyStatus) {
+    if (!isRouteCompany(startedFor)) return;
+    reloadAfterMutation(startedFor);
     setCompany((current) =>
-      current && sameCompanyId(current.id, routeCompanyId.current)
-        ? { ...current, status: next }
-        : current,
+      current && sameCompanyId(current.id, startedFor) ? { ...current, status: next } : current,
     );
   }
 
-  /** يغادر صفحة شركة حُذفت إلى قائمة الشركات. */
-  function handleDeleted() {
-    void navigate({ to: "/platform/companies" });
+  /** يغادر صفحة شركة حُذفت إلى قائمة الشركات، ما دامت هي شركة الرابط. */
+  function handleDeleted(startedFor: string) {
+    if (isRouteCompany(startedFor)) void navigate({ to: "/platform/companies" });
   }
 
   // Everything below acts on the route id but reads the loaded row, so the
@@ -339,9 +382,14 @@ export function PlatformCompanyDetailPage() {
               {t("common.saved")}
             </p>
           ) : null}
+          {company.deletionStartedAt ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t("platformCompaniesUi.detail.saveLockedDuringDeletion")}
+            </p>
+          ) : null}
 
           <div>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || Boolean(company.deletionStartedAt)}>
               {t("common.save")}
             </Button>
           </div>
@@ -359,13 +407,13 @@ export function PlatformCompanyDetailPage() {
                 <CompanyStatusControl
                   companyId={companyId}
                   status={company.status}
-                  onStatusChanged={handleStatusChanged}
+                  onStatusChanged={(next) => handleStatusChanged(companyId, next)}
                 />
               )}
               <CompanyArchiveControl
                 companyId={companyId}
                 archived={company.archivedAt !== null}
-                onChanged={reloadRouteCompany}
+                onChanged={() => reloadAfterMutation(companyId)}
               />
             </div>
           )}
@@ -383,8 +431,8 @@ export function PlatformCompanyDetailPage() {
         nameAr={company.nameAr}
         nameEn={company.nameEn}
         refreshKey={`${company.status}:${company.archivedAt ?? ""}:${company.deletionStartedAt ?? ""}`}
-        onDeleted={handleDeleted}
-        onChanged={reloadRouteCompany}
+        onDeleted={() => handleDeleted(companyId)}
+        onChanged={() => reloadAfterMutation(companyId)}
       />
     </section>
   );

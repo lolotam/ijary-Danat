@@ -26,6 +26,10 @@ export const platformCompanies: Record<string, string> = {
     "بدأ حذف هذه الشركة ولم يكتمل. أعد محاولة الحذف أو ألغه قبل أي تغيير آخر.",
   "platformCompanies.error.COMPANY_DELETION_NOT_STARTED":
     "لم يبدأ حذف هذه الشركة بعد. ابدأ الحذف من جديد.",
+  "platformCompanies.error.COMPANY_DELETION_BUSY":
+    "حذف هذه الشركة جارٍ الآن وقد يكون ما زال يحذف ملفاتها، فلا يمكن إلغاؤه بعد. حاول الإلغاء مرة أخرى بعد بضع دقائق (حتى 15 دقيقة من آخر محاولة حذف).",
+  "platformCompanies.error.COMPANY_DELETION_ATTEMPT_EXPIRED":
+    "استغرقت محاولة الحذف وقتاً أطول من المسموح فتوقفت، والشركة لم تُحذف وحذفها ما زال جارياً. أعد محاولة الحذف.",
   "platformCompanies.error.ARCHIVE_REASON_INVALID": "اكتب سبباً للأرشفة لا يزيد على 500 محرف.",
   "platformCompanies.error.PLATFORM_ACTOR_REQUIRED": "هذه العملية تتطلب حساب مشرف منصة نشطاً.",
 };

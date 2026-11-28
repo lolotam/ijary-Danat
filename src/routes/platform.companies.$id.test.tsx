@@ -2,11 +2,12 @@
  * @vitest-environment jsdom
  *
  * يثبّت أن صفحة الشركة لا تعرض شركة غير شركة الرابط الحالي، حتى حين يصل رد
- * عملية بدأت لشركة سابقة بعد تغيّر الرابط.
+ * عملية بدأت لشركة سابقة بعد تغيّر الرابط، وأن تحديث الشركة نفسها لا يمسح
+ * تعديلاً لم يُحفظ.
  *
- * The router stays mounted while the route id changes, so a lifecycle
- * callback started for one company can finish after the page moved to
- * another. Only the browser transports and the router are replaced; the page
+ * The router stays mounted while the route id changes, so a save, status
+ * change or lifecycle callback started for one company can finish after the
+ * page moved to another. Only the browser transports and the router are replaced; the page
  * and every panel on it are the real components.
  */
 import { act } from "react";
@@ -23,6 +24,9 @@ const state = vi.hoisted(() => ({
   fetchPlatformCompany: vi.fn(),
   fetchPlatformCompanyDeletion: vi.fn(),
   deletePlatformCompany: vi.fn(),
+  updatePlatformCompany: vi.fn(),
+  setPlatformCompanyStatus: vi.fn(),
+  navigate: vi.fn(),
 }));
 
 /**
@@ -59,7 +63,7 @@ vi.mock("@tanstack/react-router", () => ({
     useParams: () => state.params,
   }),
   Link: ({ children }: { children: unknown }) => children,
-  useNavigate: () => vi.fn(),
+  useNavigate: () => state.navigate,
 }));
 
 vi.mock("@/i18n/provider", () => {
@@ -76,6 +80,8 @@ vi.mock("@/i18n/provider", () => {
 vi.mock("@/platform/platformFns", () =>
   transport({
     fetchPlatformCompany: state.fetchPlatformCompany,
+    updatePlatformCompany: state.updatePlatformCompany,
+    setPlatformCompanyStatus: state.setPlatformCompanyStatus,
     platformErrorMessage: (_t: unknown, cause: unknown) =>
       cause instanceof Error ? cause.message : "error",
   }),
@@ -153,8 +159,12 @@ function button(text: string): HTMLButtonElement {
 
 /** يضع قيمة في حقل تحكمه React ويطلق حدث الإدخال. */
 function typeInto(selector: string, value: string): void {
-  const input = document.querySelector(selector) as HTMLInputElement;
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  const input = document.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement;
+  const prototype =
+    input instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(prototype, "value")!.set!;
   act(() => {
     setter.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -179,6 +189,9 @@ describe("the platform company page", () => {
       deletionStartedAt: null,
     });
     state.deletePlatformCompany.mockReset();
+    state.updatePlatformCompany.mockReset();
+    state.setPlatformCompanyStatus.mockReset();
+    state.navigate.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -213,6 +226,107 @@ describe("the platform company page", () => {
 
     expect(state.fetchPlatformCompany).toHaveBeenLastCalledWith({ companyId: COMPANY_B });
     expect(document.querySelector("h1")?.textContent).toBe(companyB.nameAr);
+  });
+
+  /** يعرض الشركة A، ثم يجعل كل قراءة تعيد A أو B بحسب المعرّف. */
+  async function showCompanyA() {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    const companyB = suspendedCompany(COMPANY_B, "Beta");
+    state.fetchPlatformCompany.mockImplementation(async ({ companyId }: { companyId: string }) =>
+      companyId === COMPANY_A ? companyA : companyB,
+    );
+    showRoute(COMPANY_A);
+    await settle();
+    return { companyA, companyB };
+  }
+
+  it("drops a save started for the previous company that succeeds after the route changed", async () => {
+    const { companyA, companyB } = await showCompanyA();
+    const pendingSave = deferred<typeof companyA>();
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+
+    typeInto("#platform-company-name-en", "Acme Holding");
+    await act(async () => button("common.save").click());
+    showRoute(COMPANY_B);
+    await settle();
+    await act(async () => pendingSave.resolve({ ...companyA, nameEn: "Acme Holding" }));
+    await settle();
+
+    expect(document.querySelector("h1")?.textContent).toBe(companyB.nameAr);
+    const nameEn = document.querySelector("#platform-company-name-en") as HTMLInputElement;
+    expect(nameEn.value).toBe(companyB.nameEn);
+    expect(document.body.textContent).not.toContain("common.saved");
+    expect(button("common.save").disabled).toBe(false);
+  });
+
+  it("drops a status change started for the previous company that succeeds after the route changed", async () => {
+    const { companyB } = await showCompanyA();
+    const pendingStatus = deferred<{ companyId: string; status: "active" }>();
+    state.setPlatformCompanyStatus.mockReturnValue(pendingStatus.promise);
+
+    await act(async () => button("platformCompaniesUi.status.activate").click());
+    await settle();
+    typeInto("#platform-company-status-reason", "paid again");
+    await act(async () => button("platformCompaniesUi.status.confirm").click());
+    showRoute(COMPANY_B);
+    await settle();
+    const readsBefore = state.fetchPlatformCompany.mock.calls.length;
+    await act(async () => pendingStatus.resolve({ companyId: COMPANY_A, status: "active" }));
+    await settle();
+
+    expect(document.querySelector("h1")?.textContent).toBe(companyB.nameAr);
+    expect(document.body.textContent).toContain("platformCompaniesUi.status.suspended");
+    expect(document.body.textContent).not.toContain("platformCompaniesUi.status.active");
+    expect(state.fetchPlatformCompany.mock.calls.length).toBe(readsBefore);
+  });
+
+  it("stays on the route's company when a delete started for the previous one succeeds after the route changed", async () => {
+    await showCompanyA();
+    const pendingDelete = deferred<{ companyId: string }>();
+    state.deletePlatformCompany.mockReturnValue(pendingDelete.promise);
+
+    await act(async () => button("platformCompaniesUi.delete.button").click());
+    await settle();
+    typeInto("#platform-company-delete-name", "Acme");
+    await act(async () => button("platformCompaniesUi.delete.confirm").click());
+    showRoute(COMPANY_B);
+    await settle();
+    await act(async () => pendingDelete.resolve({ companyId: COMPANY_A }));
+    await settle();
+
+    expect(state.navigate).not.toHaveBeenCalled();
+  });
+
+  it("keeps unsaved edits when a failed delete refreshes the same company", async () => {
+    const { companyA } = await showCompanyA();
+    state.deletePlatformCompany.mockRejectedValue(new Error("COMPANY_STORAGE_CLEANUP_FAILED"));
+
+    typeInto("#platform-company-name-en", "Acme Holding");
+    await act(async () => button("platformCompaniesUi.delete.button").click());
+    await settle();
+    typeInto("#platform-company-delete-name", "Acme");
+    await act(async () => button("platformCompaniesUi.delete.confirm").click());
+    await settle();
+
+    expect(state.fetchPlatformCompany).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("h1")?.textContent).toBe(companyA.nameAr);
+    const nameEn = document.querySelector("#platform-company-name-en") as HTMLInputElement;
+    expect(nameEn.value).toBe("Acme Holding");
+  });
+
+  it("disables saving while the company's deletion is in progress", async () => {
+    state.fetchPlatformCompany.mockResolvedValue({
+      ...suspendedCompany(COMPANY_A, "Acme"),
+      deletionStartedAt: "2026-02-01T00:00:00.000Z",
+    });
+
+    showRoute(COMPANY_A);
+    await settle();
+
+    expect(button("common.save").disabled).toBe(true);
+    expect(document.body.textContent).toContain(
+      "platformCompaniesUi.detail.saveLockedDuringDeletion",
+    );
   });
 
   it("ignores a slow answer for the previous company that lands after the new one", async () => {

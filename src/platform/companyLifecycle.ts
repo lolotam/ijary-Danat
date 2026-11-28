@@ -3,6 +3,10 @@ import { z } from "zod";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { CompanyStatus } from "@/integrations/supabase/database.types";
 import { parseServerInput } from "@/lib/parseServerInput";
+import {
+  COMPANY_DELETION_ATTEMPT_EXPIRED,
+  COMPANY_DELETION_CLEANUP_BUDGET_MS,
+} from "@/platform/companyDeletionLease";
 import { COMPANY_NOT_FOUND } from "@/platform/companyStaffAccount";
 import {
   removePrivateCompanyStorage,
@@ -37,6 +41,8 @@ export const COMPANY_LIFECYCLE_ERROR_CODES = [
   "PLATFORM_ACTOR_REQUIRED",
   "COMPANY_DELETION_IN_PROGRESS",
   "COMPANY_DELETION_NOT_STARTED",
+  "COMPANY_DELETION_BUSY",
+  COMPANY_DELETION_ATTEMPT_EXPIRED,
 ] as const;
 
 /** مخطط أرشفة شركة؛ السبب إلزامي لأن الأرشفة إيقاف. */
@@ -211,13 +217,17 @@ export async function platformRestoreCompany(input: {
  *    blockers and the typed name under the row lock, then marks the company
  *    as being deleted. From here it cannot be restored, archived or
  *    activated. A refusal here removes no file.
- * 2. Remove the public-bucket files. A failure stops with
- *    `COMPANY_STORAGE_CLEANUP_FAILED`; the marker stays, so the super admin
- *    can retry (step 1 is idempotent) or cancel. Some public files may already
- *    be gone by then.
- * 3. `platform_delete_empty_company` requires the marker, re-checks
- *    everything under its locks, then purges, reserves the slug and audits in
- *    one transaction.
+ *    Each begin, a retry too, renews the attempt lease and returns its time.
+ * 2. Remove the public-bucket files within `COMPANY_DELETION_CLEANUP_BUDGET_MS`
+ *    of calling begin (measured from before the call, so it ends before the
+ *    database's lease does). A failure stops with
+ *    `COMPANY_STORAGE_CLEANUP_FAILED`, a spent budget with
+ *    `COMPANY_DELETION_ATTEMPT_EXPIRED`; the marker stays, so the super admin
+ *    can retry (step 1 is idempotent) or, once the lease is over, cancel.
+ *    Some public files may already be gone by then.
+ * 3. `platform_delete_empty_company` requires the marker and this attempt's
+ *    lease, re-checks everything under its locks, then purges, reserves the
+ *    slug and audits in one transaction.
  * 4. Remove the private-bucket files, best-effort.
  *
  * The typed name is passed as typed: only the database compares it.
@@ -229,6 +239,7 @@ export async function platformDeleteEmptyCompany(input: {
   const admin = await requirePlatformAdmin();
   const deletion = parseServerInput(deleteEmptyCompanySchema, input);
 
+  const deadline = Date.now() + COMPANY_DELETION_CLEANUP_BUDGET_MS;
   const begun = await supabaseAdmin.rpc("platform_begin_company_deletion", {
     p_company_id: deletion.companyId,
     p_confirm_name: deletion.confirmName,
@@ -237,13 +248,18 @@ export async function platformDeleteEmptyCompany(input: {
   if (begun.error) {
     throw new Error(lifecycleErrorCode(begun.error.message));
   }
+  const attemptAt = begun.data?.deletion_attempt_at;
+  if (!attemptAt) {
+    throw new Error(COMPANY_LIFECYCLE_FAILED);
+  }
 
-  await removePublicCompanyStorage(deletion.companyId);
+  await removePublicCompanyStorage(deletion.companyId, deadline);
 
   const { error } = await supabaseAdmin.rpc("platform_delete_empty_company", {
     p_company_id: deletion.companyId,
     p_confirm_name: deletion.confirmName,
     p_actor_id: admin.userId,
+    p_attempt_at: attemptAt,
   });
   if (error) {
     throw new Error(lifecycleErrorCode(error.message));
@@ -258,7 +274,9 @@ export async function platformDeleteEmptyCompany(input: {
  *
  * `platform_cancel_company_deletion` clears the marker and writes the
  * `company.delete_cancelled` audit row in one transaction. Public files that
- * were already removed are not brought back.
+ * were already removed are not brought back. Inside the latest attempt's
+ * lease it refuses with `COMPANY_DELETION_BUSY`: that attempt may still be
+ * removing files.
  */
 export async function platformCancelCompanyDeletion(input: {
   companyId: string;

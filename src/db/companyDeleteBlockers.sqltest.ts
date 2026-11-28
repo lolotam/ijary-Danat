@@ -383,7 +383,11 @@ async function suspendAndDelete(
     await actAs(client, "service_role");
     const args = [company.id, company.nameAr, actorId];
     await client.query(`select public.platform_begin_company_deletion($1, $2, $3)`, args);
-    await client.query(`select public.platform_delete_empty_company($1, $2, $3)`, args);
+    await client.query(
+      `select public.platform_delete_empty_company($1, $2, $3,
+         (select deletion_attempt_at from public.companies where id = $1))`,
+      args,
+    );
   });
   await actAsSuperuser(client);
   return message;

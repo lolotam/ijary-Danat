@@ -1,5 +1,6 @@
 import { companyStorageFolder } from "@/company/storagePath";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { COMPANY_DELETION_ATTEMPT_EXPIRED } from "@/platform/companyDeletionLease";
 
 /**
  * حذف ملفات شركة تُحذف نهائياً من التخزين، على مرحلتين حول حذف قاعدة البيانات.
@@ -52,14 +53,32 @@ export const COMPANY_STORAGE_CLEANUP_FAILED = "COMPANY_STORAGE_CLEANUP_FAILED";
 const STORAGE_PAGE_SIZE = 1000;
 
 /**
+ * يرمي `COMPANY_DELETION_ATTEMPT_EXPIRED` إن انقضت ميزانية المحاولة، قبل أي طلب تخزين جديد.
+ *
+ * Checked before every storage call, so an attempt whose lease may run out
+ * stops removing files instead of racing a cancel. No deadline means no limit
+ * (the private cleanup, after the company is gone).
+ */
+function assertWithinBudget(deadline: number | undefined): void {
+  if (deadline !== undefined && Date.now() >= deadline) {
+    throw new Error(COMPANY_DELETION_ATTEMPT_EXPIRED);
+  }
+}
+
+/**
  * يجمع مسارات كل الملفات تحت مجلد في حاوية، بما فيها المجلدات الفرعية.
  *
  * Storage lists one folder level at a time, and a folder comes back as an
  * entry with no `id`; the walk descends into each one.
  */
-async function collectFilePaths(bucket: string, folder: string): Promise<string[]> {
+async function collectFilePaths(
+  bucket: string,
+  folder: string,
+  deadline: number | undefined,
+): Promise<string[]> {
   const paths: string[] = [];
   for (let offset = 0; ; offset += STORAGE_PAGE_SIZE) {
+    assertWithinBudget(deadline);
     const { data, error } = await supabaseAdmin.storage
       .from(bucket)
       .list(folder, { limit: STORAGE_PAGE_SIZE, offset });
@@ -70,7 +89,7 @@ async function collectFilePaths(bucket: string, folder: string): Promise<string[
     for (const entry of entries) {
       const path = `${folder}/${entry.name}`;
       if (entry.id === null) {
-        paths.push(...(await collectFilePaths(bucket, path)));
+        paths.push(...(await collectFilePaths(bucket, path, deadline)));
       } else {
         paths.push(path);
       }
@@ -84,9 +103,14 @@ async function collectFilePaths(bucket: string, folder: string): Promise<string[
 /**
  * يحذف ملفات الشركة من حاوية واحدة على دفعات.
  */
-async function removeCompanyFilesFromBucket(bucket: string, companyId: string): Promise<void> {
-  const paths = await collectFilePaths(bucket, companyStorageFolder(companyId));
+async function removeCompanyFilesFromBucket(
+  bucket: string,
+  companyId: string,
+  deadline: number | undefined,
+): Promise<void> {
+  const paths = await collectFilePaths(bucket, companyStorageFolder(companyId), deadline);
   for (let start = 0; start < paths.length; start += STORAGE_PAGE_SIZE) {
+    assertWithinBudget(deadline);
     const { error } = await supabaseAdmin.storage
       .from(bucket)
       .remove(paths.slice(start, start + STORAGE_PAGE_SIZE));
@@ -100,16 +124,24 @@ async function removeCompanyFilesFromBucket(bucket: string, companyId: string): 
  * يحاول حذف ملفات الشركة من كل حاوية في القائمة، ويعيد عدد الحاويات التي تعذّر حذفها.
  *
  * Each bucket is tried on its own, so one failing bucket does not keep the
- * others' files. A failure is logged with the code and the bucket name only:
+ * others' files. A spent budget is not a bucket failure: it stops the whole
+ * run at once. A failure is logged with the code and the bucket name only:
  * a storage error message can carry a signed path or a key, and the log must
  * never hold either.
  */
-async function removeFromBuckets(buckets: readonly string[], companyId: string): Promise<number> {
+async function removeFromBuckets(
+  buckets: readonly string[],
+  companyId: string,
+  deadline?: number,
+): Promise<number> {
   let failures = 0;
   for (const bucket of buckets) {
     try {
-      await removeCompanyFilesFromBucket(bucket, companyId);
-    } catch {
+      await removeCompanyFilesFromBucket(bucket, companyId, deadline);
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === COMPANY_DELETION_ATTEMPT_EXPIRED) {
+        throw cause;
+      }
       console.error(COMPANY_STORAGE_CLEANUP_FAILED, { bucket, companyId });
       failures += 1;
     }
@@ -118,14 +150,19 @@ async function removeFromBuckets(buckets: readonly string[], companyId: string):
 }
 
 /**
- * يحذف ملفات الشركة من الحاويات العامة، ويرمي `COMPANY_STORAGE_CLEANUP_FAILED` إن تعذّر شيء منها.
+ * يحذف ملفات الشركة من الحاويات العامة قبل `deadline`، ويرمي `COMPANY_STORAGE_CLEANUP_FAILED` إن تعذّر شيء منها.
  *
  * Runs before the database delete, so a failure leaves the company in place
  * and the super admin can retry. Deleting the company while one of its public
  * files still answers its URL is the outcome this order exists to avoid.
+ * `deadline` (epoch ms) ends the attempt's cleanup budget: past it no storage
+ * call is issued and `COMPANY_DELETION_ATTEMPT_EXPIRED` is thrown.
  */
-export async function removePublicCompanyStorage(companyId: string): Promise<void> {
-  if ((await removeFromBuckets(PUBLIC_COMPANY_STORAGE_BUCKETS, companyId)) > 0) {
+export async function removePublicCompanyStorage(
+  companyId: string,
+  deadline: number,
+): Promise<void> {
+  if ((await removeFromBuckets(PUBLIC_COMPANY_STORAGE_BUCKETS, companyId, deadline)) > 0) {
     throw new Error(COMPANY_STORAGE_CLEANUP_FAILED);
   }
 }

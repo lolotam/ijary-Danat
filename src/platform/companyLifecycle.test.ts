@@ -16,6 +16,10 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 }));
 
 import {
+  COMPANY_DELETION_ATTEMPT_EXPIRED,
+  COMPANY_DELETION_CLEANUP_BUDGET_MS,
+} from "./companyDeletionLease";
+import {
   COMPANY_LIFECYCLE_FAILED,
   platformArchiveCompany,
   platformCancelCompanyDeletion,
@@ -49,7 +53,10 @@ const SQL_NO_BLOCKERS = {
 const SUSPENDED_COMPANY = { status: "suspended", deletion_started_at: null };
 
 /** ردّ دالة بدء الحذف أو إلغائه حين تنجح. */
-const BEGUN = { data: { company_id: COMPANY_ID, deletion_started_at: NOW }, error: null };
+const BEGUN = {
+  data: { company_id: COMPANY_ID, deletion_started_at: NOW, deletion_attempt_at: NOW },
+  error: null,
+};
 
 /** نتيجة استدعاء RPC وهمي. */
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -290,7 +297,10 @@ describe("the platform company lifecycle operations", () => {
         p_actor_id: ADMIN_ID,
       };
       expect(mocks.rpc).toHaveBeenCalledWith("platform_begin_company_deletion", expectedArgs);
-      expect(mocks.rpc).toHaveBeenCalledWith("platform_delete_empty_company", expectedArgs);
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_delete_empty_company", {
+        ...expectedArgs,
+        p_attempt_at: NOW,
+      });
       expect(mocks.from).not.toHaveBeenCalled();
       const beginAt = order.indexOf("rpc:platform_begin_company_deletion");
       const deleteAt = order.indexOf("rpc:platform_delete_empty_company");
@@ -308,6 +318,36 @@ describe("the platform company lifecycle operations", () => {
         method: "remove",
         arg: [`companies/${COMPANY_ID}/logo.png`],
       });
+    });
+
+    it("stops issuing storage calls once the attempt's cleanup budget is spent, and skips the delete", async () => {
+      const order: string[] = [];
+      installRpc({ platform_begin_company_deletion: BEGUN }, order);
+      const calls = installFakeStorage([], order);
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValueOnce(0).mockReturnValue(COMPANY_DELETION_CLEANUP_BUDGET_MS);
+
+      await expect(
+        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
+      ).rejects.toThrow(new Error(COMPANY_DELETION_ATTEMPT_EXPIRED));
+      expect(calls).toEqual([]);
+      expect(order).toEqual(["rpc:platform_begin_company_deletion"]);
+      now.mockRestore();
+    });
+
+    it("touches no file when begin returns no attempt time", async () => {
+      installRpc({
+        platform_begin_company_deletion: {
+          data: { company_id: COMPANY_ID, deletion_started_at: NOW, deletion_attempt_at: null },
+          error: null,
+        },
+      });
+      installFakeStorage();
+
+      await expect(
+        platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
+      ).rejects.toThrow(new Error(COMPANY_LIFECYCLE_FAILED));
+      expect(mocks.storageFrom).not.toHaveBeenCalled();
     });
 
     it("still succeeds when a private file cannot be removed after the delete", async () => {
@@ -361,6 +401,19 @@ describe("the platform company lifecycle operations", () => {
         p_company_id: COMPANY_ID,
         p_actor_id: ADMIN_ID,
       });
+    });
+
+    it("passes the refusal of a cancel inside an attempt's lease on as its code", async () => {
+      installRpc({
+        platform_cancel_company_deletion: {
+          data: null,
+          error: { message: "COMPANY_DELETION_BUSY" },
+        },
+      });
+
+      await expect(platformCancelCompanyDeletion({ companyId: COMPANY_ID })).rejects.toThrow(
+        new Error("COMPANY_DELETION_BUSY"),
+      );
     });
 
     it("hides the text of an unexpected failure behind one code", async () => {

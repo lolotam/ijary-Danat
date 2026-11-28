@@ -429,5 +429,22 @@ describe("the platform company operations", () => {
         platformUpdateCompany({ companyId: COMPANY_ID, slug: "another-name" }),
       ).rejects.toThrow(SLUG_IMMUTABLE);
     });
+
+    it("refuses a rename while the company's deletion runs, without database text, and audits nothing", async () => {
+      const { writes } = installFakeDatabase({
+        "companies:select": { data: COMPANY_ROW },
+        "companies:update": {
+          error: {
+            message:
+              "COMPANY_DELETION_IN_PROGRESS: the company name and link are locked while its deletion runs",
+          },
+        },
+      });
+
+      await expect(
+        platformUpdateCompany({ companyId: COMPANY_ID, nameEn: "Acme Holding" }),
+      ).rejects.toThrow(new Error("COMPANY_DELETION_IN_PROGRESS"));
+      expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
+    });
   });
 });

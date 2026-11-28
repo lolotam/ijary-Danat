@@ -1730,6 +1730,8 @@ export interface Database {
           /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
           deletion_started_at: string | null;
           deletion_started_by: string | null;
+          /** Migration 346 — the latest deletion attempt's lease start; set and cleared with the marker. */
+          deletion_attempt_at: string | null;
           backup_daily_enabled: boolean;
           backup_weekly_enabled: boolean;
           /** Migration 242 — null keeps everything; change via `set_log_retention`. */
@@ -1782,6 +1784,8 @@ export interface Database {
           /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
           deletion_started_at?: string | null;
           deletion_started_by?: string | null;
+          /** Migration 346 — the latest deletion attempt's lease start; set and cleared with the marker. */
+          deletion_attempt_at?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -1833,6 +1837,8 @@ export interface Database {
           /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
           deletion_started_at?: string | null;
           deletion_started_by?: string | null;
+          /** Migration 346 — the latest deletion attempt's lease start; set and cleared with the marker. */
+          deletion_attempt_at?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -2625,10 +2631,19 @@ export interface Database {
           renter_history: number;
         };
       };
+      /** Migration 347 — مدة عقد محاولة الحذف (15 دقيقة)؛ لـ service_role فقط. */
+      company_deletion_attempt_lease: {
+        Args: Record<PropertyKey, never>;
+        Returns: string;
+      };
       /** Migration 347 — يبدأ حذف شركة بعد فحص شروطه ويضع علامة "الحذف جارٍ"؛ لـ service_role فقط. */
       platform_begin_company_deletion: {
         Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string };
-        Returns: { company_id: string; deletion_started_at: string | null };
+        Returns: {
+          company_id: string;
+          deletion_started_at: string | null;
+          deletion_attempt_at: string | null;
+        };
       };
       /** Migration 347 — يلغي حذف شركة بدأ ولم يكتمل؛ لـ service_role فقط. */
       platform_cancel_company_deletion: {
@@ -2637,7 +2652,13 @@ export interface Database {
       };
       /** Migration 347 — يحذف شركة بدأ حذفها، موقوفة وفارغة، بعد تأكيد اسمها؛ لـ service_role فقط. */
       platform_delete_empty_company: {
-        Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string };
+        Args: {
+          p_company_id: string;
+          p_confirm_name: string;
+          p_actor_id: string;
+          /** `deletion_attempt_at` as this attempt's begin returned it. */
+          p_attempt_at: string;
+        };
         Returns: undefined;
       };
       /** Migration 346 — يؤرشف شركة ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */

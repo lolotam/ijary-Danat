@@ -268,7 +268,7 @@ Allowed only when **all** hold:
    compares it, after trimming spaces from both ends (`btrim`).
 
 Implementation: `public.platform_delete_empty_company(p_company_id uuid,
-p_confirm_name text, p_actor_id uuid)` — `security definer`, owned by the migration owner,
+p_confirm_name text, p_actor_id uuid, p_attempt_at timestamptz)` — `security definer`, owned by the migration owner,
 `execute` granted to `service_role` only, revoked from everyone else. In one
 transaction it re-checks the three conditions (locking the company row),
 deletes every company-scoped row (all `public` tables with a `company_id`
@@ -276,8 +276,8 @@ column, in an order that satisfies FKs), deletes the company's auth users
 (profiles of that company — staff and renters; never a platform admin), adds the
 slug to `reserved_slugs` so the URL is never reused, and deletes the
 `companies` row. Errors: `PLATFORM_ACTOR_REQUIRED`, `COMPANY_NOT_FOUND`,
-`COMPANY_DELETION_NOT_STARTED`, `COMPANY_NOT_SUSPENDED`, `COMPANY_NOT_EMPTY`,
-`CONFIRM_NAME_MISMATCH`.
+`COMPANY_DELETION_NOT_STARTED`, `COMPANY_DELETION_ATTEMPT_EXPIRED`,
+`COMPANY_NOT_SUSPENDED`, `COMPANY_NOT_EMPTY`, `CONFIRM_NAME_MISMATCH`.
 
 Storage is outside that transaction, so deletion has two phases
 (migration 347):
@@ -285,25 +285,46 @@ Storage is outside that transaction, so deletion has two phases
 1. `public.platform_begin_company_deletion(p_company_id, p_confirm_name,
 p_actor_id)` runs the same checks under the row lock, then sets
    `companies.deletion_started_at` / `deletion_started_by` and audits
-   `company.delete_started`. Calling it again on a marked company re-checks and
-   changes nothing. While the mark is set the company cannot be restored or
+   `company.delete_started`. It also stamps `deletion_attempt_at = now()`, the
+   start of this attempt's lease, and returns it. Calling it again on a marked
+   company re-checks, renews the lease and changes nothing else (no second
+   audit row). While the mark is set the company cannot be restored or
    archived (both refuse with `COMPANY_DELETION_IN_PROGRESS`) or activated
-   (check constraint `companies_deletion_requires_suspended`, which the server
-   reports as `COMPANY_DELETION_IN_PROGRESS`).
+   (check constraints `companies_deletion_requires_suspended` and, for an
+   archived company, `companies_archived_requires_suspended`; the server reads
+   the mark again and reports `COMPANY_DELETION_IN_PROGRESS`). Its `id`,
+   `slug`, `name_ar` and `name_en` cannot change for any role, the platform
+   included (guard trigger, `COMPANY_DELETION_IN_PROGRESS`; the edit form's
+   save is disabled): the final delete compares the typed name again after
+   public files are gone, so a rename must not be able to make it refuse.
 2. The server function removes the public-bucket files under
-   `companies/<company_id>/`. If any removal fails it stops with
+   `companies/<company_id>/`, issuing no storage call later than 10 minutes
+   after it called begin (`COMPANY_DELETION_CLEANUP_BUDGET_MS`; past it,
+   `COMPANY_DELETION_ATTEMPT_EXPIRED`). If any removal fails it stops with
    `COMPANY_STORAGE_CLEANUP_FAILED`: the company is not deleted and the mark
-   stays, so the super admin can retry or cancel. Some public files may already
-   be gone.
+   stays, so the super admin can retry or, after the lease, cancel. Some
+   public files may already be gone.
 3. `platform_delete_empty_company` refuses an unmarked company
-   (`COMPANY_DELETION_NOT_STARTED`), re-checks everything, and deletes as above,
-   writing the `company.delete` audit row in the same transaction.
+   (`COMPANY_DELETION_NOT_STARTED`) and an attempt time (`p_attempt_at`, as
+   begin returned it) that is missing, newer than the row's latest attempt or
+   older than the lease (`COMPANY_DELETION_ATTEMPT_EXPIRED`), re-checks
+   everything, and deletes as above, writing the `company.delete` audit row in
+   the same transaction.
 4. The private-bucket files are removed best-effort after commit; failures are
    logged.
 
 `public.platform_cancel_company_deletion(p_company_id, p_actor_id)` clears the
-mark and audits `company.delete_cancelled`; removed public files are not
-restored.
+mark and the lease and audits `company.delete_cancelled`; removed public files
+are not restored. It refuses with `COMPANY_DELETION_BUSY` while the latest
+attempt is younger than `public.company_deletion_attempt_lease()` (15 minutes):
+the row lock does not cover storage calls, so that attempt may still be
+removing public files, and clearing the mark would let the company be restored
+or activated under it. The lease is 15 minutes because the server stops its
+storage calls at 10; the 5 minutes left cover a call already in flight. The
+screen says the deletion is still running and to try cancelling again in a few
+minutes. Because a cancel needs every attempt to be past its lease, an attempt
+still inside its lease knows no cancel or restore happened since its begin;
+that is why the final delete refuses an expired attempt.
 
 Audit survival: `platform_audit_log.company_id` keeps the id but its FK to
 `companies` is dropped, because `on delete set null` fires the
@@ -374,10 +395,12 @@ tests assert that this function is the only `public` function that deletes from
 - **D10 (C3).** The function captures the company's profile user ids first
   (excluding any `platform_admins` user), and writes the `company.delete`
   platform audit row (actor id passed in as `p_actor_id`) inside the same
-  transaction. Storage cleanup follows C3: a begin-deletion mark first;
-  public-bucket files removed before the database delete, aborting on failure
-  with the mark kept (retry or cancel); private-bucket files best-effort after
-  commit, failures logged.
+  transaction. Storage cleanup follows C3: a begin-deletion mark first, with a
+  15-minute attempt lease renewed on each retry; public-bucket files removed
+  before the database delete within a 10-minute budget, aborting on failure
+  with the mark kept (retry, or cancel once the lease is over); the company's
+  names and slug locked while the mark is set; private-bucket files
+  best-effort after commit, failures logged.
 - **D11 (A3).** Migration 344 backfills existing companies: an enabled resend
   or smtp row with `secrets_version > 0` sets the option (the `is_primary` row
   wins; Resend on a tie); everything else stays `platform`.

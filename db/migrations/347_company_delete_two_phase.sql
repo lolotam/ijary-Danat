@@ -12,8 +12,22 @@
 --     blockers and the typed name under the row lock, then sets
 --     `deletion_started_at` and writes `company.delete_started`. Only then does
 --     the server remove the public files. While the marker is set the company
---     cannot be restored, archived or activated (migration 346), so no other
---     admin can bring back a company whose public files are half removed.
+--     cannot be restored, archived, activated or renamed (migration 346), so
+--     no other admin can bring back a company whose public files are half
+--     removed, nor change the name the final delete checks again.
+--   - Attempt lease: begin, and every retry, stamps `deletion_attempt_at`.
+--     Cancel refuses with `COMPANY_DELETION_BUSY` while the latest attempt is
+--     younger than `company_deletion_attempt_lease()` (15 minutes), because
+--     the row lock does not cover the storage calls and that attempt may
+--     still be removing files. The server stops issuing storage calls 10
+--     minutes after it called begin (`COMPANY_DELETION_CLEANUP_BUDGET_MS`),
+--     so the 5 minutes between are for a call already in flight. The final
+--     delete takes the attempt time its begin returned and refuses it once
+--     older than the lease (`COMPANY_DELETION_ATTEMPT_EXPIRED`). A cancel
+--     needs the latest attempt, and so every earlier one, to be past its
+--     lease; an attempt still inside its lease therefore knows no cancel (and
+--     no restore) has happened since its begin. A retry redoes the cleanup
+--     under a new lease.
 --   - `platform_delete_empty_company` refuses a company without the marker
 --     (`COMPANY_DELETION_NOT_STARTED`) and re-checks everything under its own
 --     locks. A storage failure leaves the marker set: the super admin retries
@@ -41,7 +55,8 @@
 --
 -- Rollback:
 --   restore tg_guard_company_slug from migration 254;
---   drop function if exists public.platform_delete_empty_company(uuid, text, uuid);
+--   drop function if exists public.platform_delete_empty_company(uuid, text, uuid, timestamptz);
+--   drop function if exists public.company_deletion_attempt_lease();
 --   drop function if exists public.platform_cancel_company_deletion(uuid, uuid);
 --   drop function if exists public.platform_begin_company_deletion(uuid, text, uuid);
 --   drop function if exists public.company_check_deletable(public.companies, text);
@@ -147,15 +162,36 @@ revoke execute on function public.company_check_deletable(public.companies, text
   from public, anon, authenticated, company_service;
 grant execute on function public.company_check_deletable(public.companies, text) to service_role;
 
+-- يعيد مدة عقد محاولة الحذف: لا يُلغى حذف قبل مرورها على آخر محاولة، ولا تكتمل محاولة بعدها.
+--
+-- 15 minutes. The server's storage cleanup stops issuing calls 10 minutes
+-- after begin (`COMPANY_DELETION_CLEANUP_BUDGET_MS` in
+-- `src/platform/companyDeletionLease.ts`, which a SQL test keeps below this
+-- value); the rest is room for one storage call already in flight.
+create or replace function public.company_deletion_attempt_lease()
+returns interval
+language sql
+immutable
+security invoker
+set search_path = public
+as $$
+  select interval '15 minutes';
+$$;
+
+revoke execute on function public.company_deletion_attempt_lease()
+  from public, anon, authenticated, company_service;
+grant execute on function public.company_deletion_attempt_lease() to service_role;
+
 ------------------------------------------------------------
 -- 3. Begin and cancel
 ------------------------------------------------------------
 
--- يبدأ حذف شركة: يفحص كل شروط الحذف تحت قفل الصف، ثم يضع علامة "الحذف جارٍ" ويكتب `company.delete_started`.
+-- يبدأ حذف شركة أو يعيد محاولته: يفحص كل شروط الحذف تحت قفل الصف، ويضع علامة "الحذف جارٍ"، ويجدّد عقد المحاولة.
 --
--- Idempotent: a company already marked is checked again and returned with
--- its marker unchanged and no second audit row, so a retry after a storage
--- failure goes through the same checks and nothing else.
+-- Idempotent: a company already marked is checked again, its marker and
+-- audit trail are unchanged (no second `company.delete_started`), and only
+-- the attempt lease is renewed, because a retry is a new attempt that will
+-- remove files again.
 create or replace function public.platform_begin_company_deletion(
   p_company_id uuid,
   p_confirm_name text,
@@ -179,14 +215,20 @@ begin
   perform public.company_check_deletable(v_before, p_confirm_name);
 
   if v_before.deletion_started_at is not null then
+    update public.companies
+       set deletion_attempt_at = now()
+     where id = p_company_id
+    returning * into v_after;
     return jsonb_build_object(
-      'company_id', v_before.id, 'deletion_started_at', v_before.deletion_started_at
+      'company_id', v_after.id, 'deletion_started_at', v_after.deletion_started_at,
+      'deletion_attempt_at', v_after.deletion_attempt_at
     );
   end if;
 
   update public.companies
      set deletion_started_at = now(),
-         deletion_started_by = p_actor_id
+         deletion_started_by = p_actor_id,
+         deletion_attempt_at = now()
    where id = p_company_id
   returning * into v_after;
 
@@ -197,7 +239,8 @@ begin
   );
 
   return jsonb_build_object(
-    'company_id', v_after.id, 'deletion_started_at', v_after.deletion_started_at
+    'company_id', v_after.id, 'deletion_started_at', v_after.deletion_started_at,
+    'deletion_attempt_at', v_after.deletion_attempt_at
   );
 end;
 $$;
@@ -206,10 +249,13 @@ revoke execute on function public.platform_begin_company_deletion(uuid, text, uu
   from public, anon, authenticated, company_service;
 grant execute on function public.platform_begin_company_deletion(uuid, text, uuid) to service_role;
 
--- يلغي حذف شركة بدأ ولم يكتمل: يمسح علامة "الحذف جارٍ" ويكتب `company.delete_cancelled`.
+-- يلغي حذف شركة بدأ ولم يكتمل: يمسح علامة "الحذف جارٍ" ويكتب `company.delete_cancelled`، ويرفض ما دامت محاولة قد تكون جارية.
 --
 -- A company that is not marked is returned as it is, with no audit row. The
--- company stays suspended; files already removed are not brought back.
+-- company stays suspended; files already removed are not brought back. While
+-- the latest attempt is inside its lease the cancel is refused with
+-- `COMPANY_DELETION_BUSY`: that attempt may still be removing public files,
+-- and clearing the marker would let the company be restored under it.
 create or replace function public.platform_cancel_company_deletion(
   p_company_id uuid,
   p_actor_id uuid
@@ -232,10 +278,14 @@ begin
   if v_before.deletion_started_at is null then
     return jsonb_build_object('company_id', v_before.id, 'deletion_started_at', null);
   end if;
+  if v_before.deletion_attempt_at > now() - public.company_deletion_attempt_lease() then
+    raise exception 'COMPANY_DELETION_BUSY' using errcode = '55006';
+  end if;
 
   update public.companies
      set deletion_started_at = null,
-         deletion_started_by = null
+         deletion_started_by = null,
+         deletion_attempt_at = null
    where id = p_company_id
   returning * into v_after;
 
@@ -264,6 +314,13 @@ grant execute on function public.platform_cancel_company_deletion(uuid, uuid) to
 -- recreated by a trigger runs again. A pass without progress is an error, so
 -- a new FK cycle fails loudly instead of leaving a half-deleted company.
 --
+-- `p_attempt_at` is the `deletion_attempt_at` this attempt's begin returned.
+-- It is refused (`COMPANY_DELETION_ATTEMPT_EXPIRED`) when missing, newer than
+-- the company's latest attempt, or older than the lease: past its lease a
+-- cancel, a restore and new files may have happened after its cleanup. Inside
+-- the lease no cancel can have run since its begin. A retry renews the lease
+-- and redoes the cleanup.
+--
 -- Locks, in order: the company row; the slug, under the advisory key the
 -- companies insert trigger also takes, so a new company cannot claim the slug
 -- while this delete is uncommitted; then the company's electricity charges
@@ -271,7 +328,8 @@ grant execute on function public.platform_cancel_company_deletion(uuid, uuid) to
 create or replace function public.platform_delete_empty_company(
   p_company_id uuid,
   p_confirm_name text,
-  p_actor_id uuid
+  p_actor_id uuid,
+  p_attempt_at timestamptz
 )
 returns void
 language plpgsql
@@ -296,6 +354,12 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('ijary.company_slug:' || v_company.slug, 0));
   if v_company.deletion_started_at is null then
     raise exception 'COMPANY_DELETION_NOT_STARTED' using errcode = '55000';
+  end if;
+  if p_attempt_at is null
+     or p_attempt_at > v_company.deletion_attempt_at
+     or p_attempt_at <= now() - public.company_deletion_attempt_lease()
+  then
+    raise exception 'COMPANY_DELETION_ATTEMPT_EXPIRED' using errcode = '55000';
   end if;
   perform public.company_check_deletable(v_company, p_confirm_name);
 
@@ -352,8 +416,8 @@ begin
 end;
 $$;
 
-revoke execute on function public.platform_delete_empty_company(uuid, text, uuid)
+revoke execute on function public.platform_delete_empty_company(uuid, text, uuid, timestamptz)
   from public, anon, authenticated, company_service;
-grant execute on function public.platform_delete_empty_company(uuid, text, uuid) to service_role;
+grant execute on function public.platform_delete_empty_company(uuid, text, uuid, timestamptz) to service_role;
 
 commit;

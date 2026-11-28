@@ -32,6 +32,7 @@ function company(overrides: Partial<Company> = {}): Company {
     archived_by: null,
     deletion_started_at: null,
     deletion_started_by: null,
+    deletion_attempt_at: null,
     audit_log_retention_days: null,
     notification_log_retention_days: null,
     bank_logo_url: null,

@@ -54,6 +54,9 @@ export type CompanyRowRecord = {
   created_at: string;
 };
 
+/** رمز رفض تعديل اسم شركة أو رابطها بعد بدء حذفها، كما ترفعه قاعدة البيانات. */
+const COMPANY_DELETION_IN_PROGRESS = "COMPANY_DELETION_IN_PROGRESS";
+
 /** أعمدة الشركة التي تقرأها اللوحة وتكتبها عمليات التحديث. */
 export const COMPANY_COLUMNS =
   "id, slug, name_ar, name_en, status, email, phone, whatsapp, address_ar, address_en, created_at";
@@ -349,7 +352,9 @@ function companyPatchFromInput(
  * The short name is not editable: the database freezes `companies.slug` after
  * the insert (migration 254), because the company's address is built on it.
  * A request that carries one is refused rather than ignored, so the panel
- * never reports a change that did not happen.
+ * never reports a change that did not happen. While a deletion is in
+ * progress the database refuses a rename (migration 346), and the refusal
+ * becomes `COMPANY_DELETION_IN_PROGRESS`.
  */
 export async function platformUpdateCompany(input: {
   companyId: string;
@@ -396,6 +401,9 @@ export async function platformUpdateCompany(input: {
     .select(COMPANY_COLUMNS)
     .single();
 
+  if (updated.error?.message.includes(COMPANY_DELETION_IN_PROGRESS)) {
+    throw new Error(COMPANY_DELETION_IN_PROGRESS);
+  }
   if (updated.error || !updated.data) {
     throw new Error(
       `company update failed: ${updated.error?.message ?? "the update returned no row"}`,

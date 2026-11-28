@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 const COMPANY_ID = "22222222-2222-4222-8222-222222222222";
 
 const mocks = vi.hoisted(() => {
-  const t = (key: string) => key;
+  const t = vi.fn((key: string) => key);
   return {
     t,
     fetchPlatformCompanyDeletion: vi.fn(),
@@ -110,6 +110,7 @@ describe("the company danger zone", () => {
   beforeEach(() => {
     onDeleted = vi.fn<() => void>();
     onChanged = vi.fn<() => void>();
+    mocks.t.mockReset().mockImplementation((key: string) => key);
     mocks.fetchPlatformCompanyDeletion.mockReset();
     mocks.deletePlatformCompany.mockReset().mockResolvedValue({ companyId: COMPANY_ID });
     mocks.cancelPlatformCompanyDeletion.mockReset().mockResolvedValue({ companyId: COMPANY_ID });
@@ -231,5 +232,29 @@ describe("the company danger zone", () => {
     expect(onChanged).toHaveBeenCalledOnce();
     expect(document.querySelector("[data-testid=company-delete-in-progress]")).toBeNull();
     expect(button("platformCompaniesUi.delete.button").disabled).toBe(false);
+  });
+
+  it("keeps the deletion in progress and says to try later when a cancel is refused as busy", async () => {
+    const { platformCompanies: ar } = await import("@/i18n/locales/ar/platformCompanies");
+    const { platformCompanies: en } = await import("@/i18n/locales/en/platformCompanies");
+    const busyKey = "platformCompanies.error.COMPANY_DELETION_BUSY";
+    expect(ar[busyKey]).toBeTruthy();
+    expect(en[busyKey]).toMatch(/try cancelling again in a few minutes/i);
+    mocks.t.mockImplementation((key: string) => (key === busyKey ? en[busyKey] : key));
+    mocks.fetchPlatformCompanyDeletion.mockResolvedValue({
+      canDelete: true,
+      blockers: NO_BLOCKERS,
+      deletionStartedAt: "2026-11-29T10:00:00Z",
+    });
+    mocks.cancelPlatformCompanyDeletion.mockRejectedValue(new Error("COMPANY_DELETION_BUSY"));
+    mount();
+    await settle();
+
+    await act(async () => button("platformCompaniesUi.delete.cancelDeletion").click());
+    await settle();
+
+    expect(document.querySelector("[role=alert]")?.textContent).toBe(en[busyKey]);
+    expect(document.querySelector("[data-testid=company-delete-in-progress]")).not.toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 });

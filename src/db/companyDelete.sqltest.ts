@@ -91,11 +91,13 @@ async function deletionTrail(
 }
 
 /**
- * يستدعي دالة الحذف بدور `service_role` كما يفعل خادم المنصة.
+ * يستدعي دالة الحذف بدور `service_role` كما يفعل خادم المنصة، بوقت آخر محاولة حذف للشركة.
  *
- * The caller restores the identity with `actAsSuperuser`: after a raise the
- * transaction is aborted until `captureRaise` rolls back its savepoint, so a
- * reset here would replace the real error with "transaction is aborted".
+ * The server passes the attempt time its begin returned; the latest one on
+ * the row is that value here. The caller restores the identity with
+ * `actAsSuperuser`: after a raise the transaction is aborted until
+ * `captureRaise` rolls back its savepoint, so a reset here would replace the
+ * real error with "transaction is aborted".
  */
 async function deleteAsPlatform(
   client: PoolClient,
@@ -104,11 +106,11 @@ async function deleteAsPlatform(
   actorId: string | null,
 ): Promise<void> {
   await actAs(client, "service_role");
-  await client.query(`select public.platform_delete_empty_company($1, $2, $3)`, [
-    companyId,
-    confirmName,
-    actorId,
-  ]);
+  await client.query(
+    `select public.platform_delete_empty_company($1, $2, $3,
+       (select deletion_attempt_at from public.companies where id = $1))`,
+    [companyId, confirmName, actorId],
+  );
 }
 
 /**
@@ -287,6 +289,14 @@ describe("two-phase company deletion (migrations 346, 347)", () => {
       const { name_ar } = await companyNames(client, A.id);
       const actorId = await seedPlatformAdmin(client);
       await beginAsPlatform(client, A.id, name_ar, actorId);
+      await actAsSuperuser(client);
+      // Cancel waits out the attempt lease (migration 347); age the attempt past it.
+      await client.query(
+        `update public.companies
+            set deletion_attempt_at = now() - public.company_deletion_attempt_lease() - interval '1 minute'
+          where id = $1`,
+        [A.id],
+      );
 
       await cancelAsPlatform(client, A.id, actorId);
       await cancelAsPlatform(client, A.id, actorId);
@@ -326,7 +336,8 @@ describe("two-phase company deletion (migrations 346, 347)", () => {
   test.each([
     "public.platform_begin_company_deletion(uuid, text, uuid)",
     "public.platform_cancel_company_deletion(uuid, uuid)",
-    "public.platform_delete_empty_company(uuid, text, uuid)",
+    "public.platform_delete_empty_company(uuid, text, uuid, timestamptz)",
+    "public.company_deletion_attempt_lease()",
   ])("only service_role can execute %s", async (signature) => {
     await withRollback(async (client) => {
       const { rows } = await client.query<{ role: string; allowed: boolean }>(

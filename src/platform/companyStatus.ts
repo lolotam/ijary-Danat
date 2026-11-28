@@ -112,15 +112,35 @@ async function readCompanyStatusRow(companyId: string): Promise<CompanyStatusRow
   return data;
 }
 
-/** قيد قاعدة البيانات الذي يُبقي شركة بدأ حذفها موقوفة (migration 346). */
-const DELETION_REQUIRES_SUSPENDED = "companies_deletion_requires_suspended";
+/**
+ * قيود قاعدة البيانات التي تُبقي الشركة موقوفة: المؤرشفة، والتي بدأ حذفها (migration 346).
+ *
+ * An archived company whose deletion has started breaks both on activation,
+ * and Postgres names only one of them, so the name alone cannot say which.
+ */
+const REQUIRES_SUSPENDED_CONSTRAINT = /companies_(archived|deletion)_requires_suspended/;
+
+/**
+ * هل بدأ حذف الشركة الآن؟ يُقرأ من الصف بعد أن رفضت قاعدة البيانات تفعيلها.
+ */
+async function deletionHasStarted(companyId: string): Promise<boolean> {
+  const { data } = await supabaseAdmin
+    .from("companies")
+    .select("deletion_started_at")
+    .eq("id", companyId)
+    .maybeSingle();
+  return Boolean(data?.deletion_started_at);
+}
 
 /**
  * يكتب الحالة الجديدة على صف الشركة، ويعيد ما استقر عليه.
  *
  * Activating a company whose deletion has started is refused by a check
  * constraint, not by a read here, so a deletion begun between the read and
- * the write is refused too; the refusal becomes `COMPANY_DELETION_IN_PROGRESS`.
+ * the write is refused too. When either suspension constraint refuses, the
+ * row is read again and the refusal becomes `COMPANY_DELETION_IN_PROGRESS`
+ * only if the deletion marker is set; a plain archived company is not a
+ * deletion in progress.
  */
 async function writeCompanyStatus(
   companyId: string,
@@ -133,7 +153,11 @@ async function writeCompanyStatus(
     .select(STATUS_COLUMNS)
     .single();
 
-  if (error?.message.includes(DELETION_REQUIRES_SUSPENDED)) {
+  if (
+    error &&
+    REQUIRES_SUSPENDED_CONSTRAINT.test(error.message) &&
+    (await deletionHasStarted(companyId))
+  ) {
     throw new Error("COMPANY_DELETION_IN_PROGRESS");
   }
   if (error || !data) {

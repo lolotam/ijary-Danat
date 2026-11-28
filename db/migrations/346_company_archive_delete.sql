@@ -18,6 +18,15 @@
 --     (check constraint, so even a plain status update is refused), and
 --     archive and restore refuse with `COMPANY_DELETION_IN_PROGRESS`; only
 --     cancel or the delete itself ends it.
+--   - `deletion_attempt_at` is the lease of the latest deletion attempt
+--     (migration 347): set with the marker and on every retry, cleared with
+--     it (check constraint), so cancel can tell an attempt that may still be
+--     removing files from one that has stopped.
+--   - While the marker is set, the columns the typed-name check reads (`id`,
+--     `slug`, `name_ar`, `name_en`) cannot change for any role, the platform
+--     included (`COMPANY_DELETION_IN_PROGRESS`): a rename after begin would
+--     make the final delete refuse the very name that started it, after
+--     public files were already removed.
 --   - Archive and restore run as `platform_archive_company` /
 --     `platform_restore_company`: the row is locked, changed and its
 --     `company.archive` / `company.restore` audit row written in one
@@ -64,8 +73,9 @@
 --   restore tg_company_subscriptions_immutable from migration 322, then
 --   drop function if exists public.is_deleting_company(uuid);
 --   restore tg_companies_guard_platform_columns from migration 256;
+--   alter table public.companies drop constraint if exists companies_deletion_attempt_matches_marker;
 --   alter table public.companies drop constraint if exists companies_deletion_requires_suspended;
---   alter table public.companies drop column if exists deletion_started_by, drop column if exists deletion_started_at;
+--   alter table public.companies drop column if exists deletion_attempt_at, drop column if exists deletion_started_by, drop column if exists deletion_started_at;
 --   alter table public.companies drop constraint if exists companies_archived_requires_suspended;
 --   alter table public.companies drop column if exists archived_by, drop column if exists archived_at;
 --   (re-create the platform_audit_log FKs only if no deleted company ids remain in it)
@@ -78,7 +88,8 @@ alter table public.companies
   add column if not exists archived_at timestamptz,
   add column if not exists archived_by uuid references auth.users(id) on delete set null,
   add column if not exists deletion_started_at timestamptz,
-  add column if not exists deletion_started_by uuid references auth.users(id) on delete set null;
+  add column if not exists deletion_started_by uuid references auth.users(id) on delete set null,
+  add column if not exists deletion_attempt_at timestamptz;
 
 alter table public.companies drop constraint if exists companies_archived_requires_suspended;
 alter table public.companies
@@ -90,11 +101,20 @@ alter table public.companies
   add constraint companies_deletion_requires_suspended
   check (deletion_started_at is null or status = 'suspended');
 
--- يرفض أي تعديل من أدوار API على أعمدة المنصة: المعرّف والرابط والإيقاف والأرشفة وعلامة الحذف.
+alter table public.companies drop constraint if exists companies_deletion_attempt_matches_marker;
+alter table public.companies
+  add constraint companies_deletion_attempt_matches_marker
+  check ((deletion_started_at is null) = (deletion_attempt_at is null));
+
+-- يرفض أي تعديل من أدوار API على أعمدة المنصة، ويمنع أي دور من تغيير اسم شركة أو رابطها بعد بدء حذفها.
 --
 -- Allow-list, not deny-list: any API role (anon, authenticated,
 -- company_service, or one added later) is refused; only the platform and
--- migrations pass.
+-- migrations pass. The identity lock holds for every role, the platform
+-- included: the final delete compares the typed name with `name_ar` /
+-- `name_en` again, after public files are gone, so those columns (and `id`
+-- and `slug`, which locate the company and its files) must stay as begin saw
+-- them until the deletion is cancelled or done.
 create or replace function public.tg_companies_guard_platform_columns()
 returns trigger
 language plpgsql
@@ -116,10 +136,20 @@ begin
           or new.archived_at is distinct from old.archived_at
           or new.archived_by is distinct from old.archived_by
           or new.deletion_started_at is distinct from old.deletion_started_at
-          or new.deletion_started_by is distinct from old.deletion_started_by)
+          or new.deletion_started_by is distinct from old.deletion_started_by
+          or new.deletion_attempt_at is distinct from old.deletion_attempt_at)
   then
     raise exception 'PLATFORM_COLUMNS_READ_ONLY: id, slug, suspension, archive and deletion are set by the platform'
       using errcode = '42501';
+  end if;
+  if (old.deletion_started_at is not null or new.deletion_started_at is not null)
+     and (new.id is distinct from old.id
+          or new.slug is distinct from old.slug
+          or new.name_ar is distinct from old.name_ar
+          or new.name_en is distinct from old.name_en)
+  then
+    raise exception 'COMPANY_DELETION_IN_PROGRESS: the company name and link are locked while its deletion runs'
+      using errcode = '55000';
   end if;
   return new;
 end;

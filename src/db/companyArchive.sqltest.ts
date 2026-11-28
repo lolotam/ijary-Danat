@@ -224,7 +224,7 @@ describe("the lifecycle functions require an active platform admin actor (migrat
     delete: async (client: PoolClient, companyId: string, actorId: string | null) => {
       await actAs(client, "service_role");
       await client.query(
-        `select public.platform_delete_empty_company($1, (select name_ar from public.companies where id = $1), $2)`,
+        `select public.platform_delete_empty_company($1, (select name_ar from public.companies where id = $1), $2, now())`,
         [companyId, actorId],
       );
     },

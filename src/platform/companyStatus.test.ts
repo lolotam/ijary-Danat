@@ -266,25 +266,49 @@ describe("the platform company status operation", () => {
     expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
   });
 
-  it("refuses to activate a company whose deletion has started, and audits nothing", async () => {
-    const { writes } = installFakeDatabase({
-      "companies:select": { data: SUSPENDED_COMPANY },
+  it.each(["companies_deletion_requires_suspended", "companies_archived_requires_suspended"])(
+    "refuses to activate a company whose deletion has started when %s refuses, and audits nothing",
+    async (constraint) => {
+      const { writes } = installFakeDatabase({
+        "companies:select": {
+          data: { ...SUSPENDED_COMPANY, deletion_started_at: "2026-11-29T10:00:00Z" },
+        },
+        "companies:update": {
+          error: {
+            message: `new row for relation "companies" violates check constraint "${constraint}"`,
+          },
+        },
+      });
+
+      await expect(
+        platformSetCompanyStatus({
+          companyId: COMPANY_ID,
+          status: "active",
+          reason: "سُددت الاشتراك",
+        }),
+      ).rejects.toThrow(new Error("COMPANY_DELETION_IN_PROGRESS"));
+      expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
+    },
+  );
+
+  it("does not report an archived company without a deletion marker as a deletion in progress", async () => {
+    installFakeDatabase({
+      "companies:select": { data: { ...SUSPENDED_COMPANY, deletion_started_at: null } },
       "companies:update": {
         error: {
           message:
-            'new row for relation "companies" violates check constraint "companies_deletion_requires_suspended"',
+            'new row for relation "companies" violates check constraint "companies_archived_requires_suspended"',
         },
       },
     });
 
-    await expect(
-      platformSetCompanyStatus({
-        companyId: COMPANY_ID,
-        status: "active",
-        reason: "سُددت الاشتراك",
-      }),
-    ).rejects.toThrow(new Error("COMPANY_DELETION_IN_PROGRESS"));
-    expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
+    const refusal = platformSetCompanyStatus({
+      companyId: COMPANY_ID,
+      status: "active",
+      reason: "سُددت الاشتراك",
+    });
+    await expect(refusal).rejects.toThrow(/company status update failed/);
+    await expect(refusal).rejects.not.toThrow("COMPANY_DELETION_IN_PROGRESS");
   });
 
   it.each([

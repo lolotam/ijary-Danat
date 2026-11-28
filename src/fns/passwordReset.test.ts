@@ -246,7 +246,7 @@ describe("confirming a password reset", () => {
     });
   });
 
-  it("revokes other open reset tokens for the same user in the company", async () => {
+  it("invalidates every other open reset link of the same user (D6)", async () => {
     stageToken();
     stageToken({
       id: "55555555-5555-4555-8555-555555555555",
@@ -256,9 +256,40 @@ describe("confirming a password reset", () => {
 
     await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
 
-    const secondToken = resetState.tokens[1];
-    expect(secondToken.used_at).toBeNull();
-    expect(new Date(secondToken.expires_at).getTime()).toBeLessThanOrEqual(Date.now());
+    expect(resetState.tokens[1].used_at).not.toBeNull();
+    expect(resetState.succeeded).toEqual([RESET_USER.id]);
+  });
+
+  it("answers RESET_HELD while an earlier reset of the user is unresolved (D7)", async () => {
+    stageToken();
+    resetState.heldUsers.add(RESET_USER.id);
+
+    const result = await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
+
+    expect(result).toEqual({ ok: false, error: "RESET_HELD" });
+    expect(resetState.tokens[0].used_at).toBeNull();
+    expect(resetBoundary.updateAuthUserById).not.toHaveBeenCalled();
+  });
+
+  it("holds the user and audits an ambiguous GoTrue answer instead of reporting success", async () => {
+    stageToken();
+    resetBoundary.updateAuthUserById.mockResolvedValue({
+      data: { user: null },
+      error: { message: "upstream timeout", status: 504 },
+    });
+
+    await expect(confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD })).rejects.toThrow(
+      /ambiguous/,
+    );
+
+    expect(resetState.heldUsers.has(RESET_USER.id)).toBe(true);
+    expect(resetState.audits).toContainEqual({
+      action: "auth.password_reset.ambiguous",
+      entity_id: RESET_USER.id,
+      result: "failure",
+    });
+    expect(resetState.succeeded).toEqual([]);
+    expect(resetBoundary.signOutAuthUser).not.toHaveBeenCalled();
   });
 
   it("refuses a second confirm with the same token and updates the password once", async () => {

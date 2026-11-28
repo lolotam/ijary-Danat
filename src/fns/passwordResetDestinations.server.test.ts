@@ -1,0 +1,204 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  resolveEmailSender: vi.fn(),
+  loadQrConnection: vi.fn(),
+  resolveAccountId: vi.fn(),
+}));
+
+vi.mock("@/fns/emailSender.server", () => ({ resolveEmailSender: mocks.resolveEmailSender }));
+vi.mock("@/fns/evolutionSession.server", () => ({ loadQrConnection: mocks.loadQrConnection }));
+vi.mock("@/fns/passwordResetAccount.server", () => ({
+  resolveAccountId: mocks.resolveAccountId,
+}));
+
+const { accountDestinations, enabledResetChannels, loadCompanyResetChannels, loadResetAccount } =
+  await import("@/fns/passwordResetDestinations.server");
+
+const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
+const USER_ID = "33333333-3333-4333-8333-333333333333";
+
+/** بيانات الجداول التي يقرؤها اكتشاف الوجهات، كما تراها شركة واحدة. */
+let tables: {
+  profiles: Array<Record<string, unknown>>;
+  provider_configs: Array<Record<string, unknown>>;
+  notification_templates: Array<Record<string, unknown>>;
+};
+let whatsappModule: boolean;
+
+/**
+ * يبني عميل شركة وهمياً يدعم select/eq/in/maybeSingle على الجداول أعلاه.
+ */
+function fakeDb() {
+  return {
+    rpc: async () => ({ data: whatsappModule, error: null }),
+    from(table: keyof typeof tables) {
+      let rows = [...tables[table]];
+      const chain = {
+        select: () => chain,
+        eq(key: string, value: unknown) {
+          rows = rows.filter((row) => row[key] === value);
+          return chain;
+        },
+        in(key: string, values: unknown[]) {
+          rows = rows.filter((row) => values.includes(row[key]));
+          return chain;
+        },
+        maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
+        then: (resolve: (result: { data: unknown[]; error: null }) => void) =>
+          resolve({ data: rows, error: null }),
+      };
+      return chain;
+    },
+  } as never;
+}
+
+/**
+ * يبني صف ملف حساب نشط لموظف.
+ */
+function profile(overrides: Record<string, unknown> = {}) {
+  return {
+    id: USER_ID,
+    email: "owner@danat.com",
+    phone: "51234567",
+    tenant_id: null,
+    is_active: true,
+    preferred_locale: "ar",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  tables = { profiles: [profile()], provider_configs: [], notification_templates: [] };
+  whatsappModule = true;
+  mocks.resolveAccountId.mockResolvedValue(USER_ID);
+  mocks.resolveEmailSender.mockResolvedValue({ providers: [{ provider: "resend" }] });
+  mocks.loadQrConnection.mockResolvedValue({ status: "connected", instance_name: "inst-1" });
+});
+
+describe("loadResetAccount", () => {
+  it("finds an active staff account on the staff page", async () => {
+    await expect(loadResetAccount(fakeDb(), "owner", "staff")).resolves.toEqual({
+      id: USER_ID,
+      email: "owner@danat.com",
+      phone: "51234567",
+      locale: "ar",
+    });
+  });
+
+  it("does not find a renter on the staff page, nor staff on the portal", async () => {
+    tables.profiles = [profile({ tenant_id: "renter-1" })];
+    await expect(loadResetAccount(fakeDb(), "owner", "staff")).resolves.toBeNull();
+
+    tables.profiles = [profile()];
+    await expect(loadResetAccount(fakeDb(), "owner", "renter")).resolves.toBeNull();
+  });
+
+  it("does not find a deactivated account", async () => {
+    tables.profiles = [profile({ is_active: false })];
+
+    await expect(loadResetAccount(fakeDb(), "owner", "staff")).resolves.toBeNull();
+  });
+
+  it("does not find an identifier that resolves to nobody", async () => {
+    mocks.resolveAccountId.mockResolvedValue(null);
+
+    await expect(loadResetAccount(fakeDb(), "ghost", "staff")).resolves.toBeNull();
+  });
+});
+
+describe("loadCompanyResetChannels", () => {
+  it("offers email when the company has a sender", async () => {
+    const channels = await loadCompanyResetChannels(fakeDb(), COMPANY_ID);
+
+    expect(channels).toEqual({ email: true, whatsapp: null });
+  });
+
+  it("hides email when sender resolution fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.resolveEmailSender.mockRejectedValue(new Error("db down"));
+
+    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
+      email: false,
+    });
+  });
+
+  it("offers WhatsApp through a connected Evolution session", async () => {
+    tables.provider_configs = [
+      { provider: "evolution_api", is_enabled: true, config: {}, from_whatsapp: null },
+    ];
+
+    const { whatsapp } = await loadCompanyResetChannels(fakeDb(), COMPANY_ID);
+
+    expect(whatsapp).toMatchObject({ provider: "evolution_api", instanceName: "inst-1" });
+  });
+
+  it("hides WhatsApp when the Evolution session is not connected", async () => {
+    tables.provider_configs = [
+      { provider: "evolution_api", is_enabled: true, config: {}, from_whatsapp: null },
+    ];
+    mocks.loadQrConnection.mockResolvedValue({ status: "disconnected", instance_name: "inst-1" });
+
+    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
+      whatsapp: null,
+    });
+  });
+
+  it("offers the Cloud API only with a mapped reset template", async () => {
+    tables.provider_configs = [
+      { provider: "whatsapp_cloud_api", is_enabled: true, config: {}, from_whatsapp: null },
+    ];
+    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
+      whatsapp: null,
+    });
+
+    tables.notification_templates = [
+      { code: "password-reset-code", provider_template_name: "reset_code_v1" },
+    ];
+    const { whatsapp } = await loadCompanyResetChannels(fakeDb(), COMPANY_ID);
+
+    expect(whatsapp).toMatchObject({ provider: "whatsapp_cloud_api" });
+  });
+
+  it("hides WhatsApp when the module is off for the company", async () => {
+    whatsappModule = false;
+    tables.provider_configs = [
+      { provider: "evolution_api", is_enabled: true, config: {}, from_whatsapp: null },
+    ];
+
+    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
+      whatsapp: null,
+    });
+  });
+});
+
+describe("accountDestinations", () => {
+  const account = {
+    id: USER_ID,
+    email: "owner@danat.com",
+    phone: "51234567",
+    locale: "ar" as const,
+  };
+  const route = { provider: "evolution_api" as const, config: {}, from: null, instanceName: "i" };
+
+  it("lists each channel both sides can use, in a fixed order", () => {
+    expect(accountDestinations(account, { email: true, whatsapp: route })).toEqual([
+      { channel: "email", masked: "o***@danat.com", address: "owner@danat.com" },
+      { channel: "whatsapp", masked: "****4567", address: "51234567" },
+    ]);
+    expect(enabledResetChannels({ email: true, whatsapp: route })).toEqual(["email", "whatsapp"]);
+  });
+
+  it("never counts a synthetic sign-in address as an email", () => {
+    const synthetic = { ...account, email: "u1@auth.ijary.invalid" };
+
+    expect(accountDestinations(synthetic, { email: true, whatsapp: null })).toEqual([]);
+  });
+
+  it("drops a channel the company cannot send on", () => {
+    expect(
+      accountDestinations(account, { email: false, whatsapp: null }).map((d) => d.channel),
+    ).toEqual([]);
+  });
+});

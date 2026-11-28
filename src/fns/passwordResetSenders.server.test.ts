@@ -1,0 +1,123 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  resolveEmailSender: vi.fn(),
+  sendWithResend: vi.fn(),
+  sendWithSmtp: vi.fn(),
+  sendWithEvolution: vi.fn(),
+  sendWithWhatsApp: vi.fn(),
+}));
+
+vi.mock("@/fns/emailSender.server", () => ({ resolveEmailSender: mocks.resolveEmailSender }));
+vi.mock("@/fns/publicBranding.server", () => ({
+  readPublicBranding: async () => ({ nameAr: "دانات", nameEn: "Danat", logoUrl: null }),
+}));
+vi.mock("@/lib/providers/resend", () => ({ sendWithResend: mocks.sendWithResend }));
+vi.mock("@/lib/providers/smtp", () => ({ sendWithSmtp: mocks.sendWithSmtp }));
+vi.mock("@/lib/providers/evolution", () => ({ sendWithEvolution: mocks.sendWithEvolution }));
+vi.mock("@/lib/providers/whatsapp", () => ({ sendWithWhatsApp: mocks.sendWithWhatsApp }));
+
+const { redactResetCode, sendResetCodeEmail, sendResetCodeWhatsApp } =
+  await import("@/fns/passwordResetSenders.server");
+
+const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
+const DELIVERY = { to: "owner@danat.com", locale: "ar" as const, code: "042913" };
+const RESEND = { provider: "resend", config: { k: 1 }, from: "no-reply@danat.com" };
+const SMTP = { provider: "smtp", config: { k: 2 }, from: "mail@danat.com" };
+
+/**
+ * يبني عميل قاعدة وهمياً يجيب على حجز حصة واتساب بالقيمة المعطاة.
+ */
+function quotaDb(allowed: boolean) {
+  return { rpc: vi.fn(async () => ({ data: allowed, error: null })) } as never;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("redactResetCode", () => {
+  it("replaces every occurrence of the code", () => {
+    expect(redactResetCode("rejected 042913 / 042913", "042913")).toBe("rejected [code] / [code]");
+  });
+});
+
+describe("sendResetCodeEmail", () => {
+  it("sends the code through the company's first provider", async () => {
+    mocks.resolveEmailSender.mockResolvedValue({ providers: [RESEND], replyTo: "help@danat.com" });
+
+    await sendResetCodeEmail(COMPANY_ID, DELIVERY);
+
+    expect(mocks.resolveEmailSender).toHaveBeenCalledWith({ companyId: COMPANY_ID, locale: "ar" });
+    const request = mocks.sendWithResend.mock.calls[0][0];
+    expect(request).toMatchObject({
+      to: ["owner@danat.com"],
+      from: "no-reply@danat.com",
+      replyTo: "help@danat.com",
+    });
+    expect(request.body).toContain("042913");
+  });
+
+  it("falls back to the next provider when the first one fails", async () => {
+    mocks.resolveEmailSender.mockResolvedValue({ providers: [RESEND, SMTP] });
+    mocks.sendWithResend.mockRejectedValue(new Error("resend down"));
+
+    await sendResetCodeEmail(COMPANY_ID, DELIVERY);
+
+    expect(mocks.sendWithSmtp).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws with the code scrubbed when every provider fails", async () => {
+    mocks.resolveEmailSender.mockResolvedValue({ providers: [SMTP] });
+    mocks.sendWithSmtp.mockRejectedValue(new Error("550 rejected: your code is 042913"));
+
+    await expect(sendResetCodeEmail(COMPANY_ID, DELIVERY)).rejects.toThrow(
+      "550 rejected: your code is [code]",
+    );
+  });
+
+  it("refuses when the company has no sender", async () => {
+    mocks.resolveEmailSender.mockResolvedValue({ providers: [] });
+
+    await expect(sendResetCodeEmail(COMPANY_ID, DELIVERY)).rejects.toThrow(/No email sender/);
+  });
+});
+
+describe("sendResetCodeWhatsApp", () => {
+  const evolution = {
+    provider: "evolution_api" as const,
+    config: {},
+    from: null,
+    instanceName: "inst-1",
+  };
+  const whatsapp = { ...DELIVERY, to: "51234567", senderName: "دانات" };
+
+  it("sends the spec text through the connected Evolution session", async () => {
+    await sendResetCodeWhatsApp(quotaDb(true), evolution, whatsapp);
+
+    expect(mocks.sendWithEvolution).toHaveBeenCalledWith(
+      {
+        config: {},
+        from: null,
+        to: "51234567",
+        body: "رمز إعادة تعيين كلمة المرور في دانات: 042913. صالح لمدة 10 دقائق. لا تشاركه مع أحد.",
+      },
+      "inst-1",
+    );
+  });
+
+  it("refuses before the provider call once the monthly quota is spent", async () => {
+    await expect(sendResetCodeWhatsApp(quotaDb(false), evolution, whatsapp)).rejects.toThrow(
+      /quota/,
+    );
+    expect(mocks.sendWithEvolution).not.toHaveBeenCalled();
+  });
+
+  it("scrubs the code from a provider error", async () => {
+    mocks.sendWithEvolution.mockRejectedValue(new Error("bad body 042913"));
+
+    await expect(sendResetCodeWhatsApp(quotaDb(true), evolution, whatsapp)).rejects.toThrow(
+      "bad body [code]",
+    );
+  });
+});

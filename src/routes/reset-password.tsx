@@ -113,7 +113,9 @@ function ResetPasswordPage() {
         setChanged(true);
         return null;
       }
-      return t("passwordReset.invalidToken");
+      return t(
+        result.error === "RESET_HELD" ? "forgotPassword.error.held" : "passwordReset.invalidToken",
+      );
     } catch (error) {
       console.error("[password-reset] confirming the reset token failed:", error);
       return t("passwordReset.failed");

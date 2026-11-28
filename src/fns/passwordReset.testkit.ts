@@ -90,6 +90,10 @@ export const resetState = {
   templates: [] as TemplateRow[],
   jobs: [] as Array<{ kind: string; payload: unknown; dedupe_key: string | null }>,
   audits: [] as Array<{ action: string; entity_id: string | null; result: string | null }>,
+  /** مستخدمون في مهلة انتظار بعد نتيجة غير محسومة (D7). */
+  heldUsers: new Set<string>(),
+  /** مستخدمون سُجِّل لهم نجاح إعادة التعيين. */
+  succeeded: [] as string[],
 };
 
 /** الوظائف الوهمية عند الحدود. */
@@ -277,6 +281,33 @@ function fakeTable(table: string, companyId: string) {
 }
 
 /**
+ * يحاكي `consume_password_reset_token` (migration 345): حالة واحدة، وإبطال كل روابط المستخدم.
+ */
+function consumeToken(
+  companyId: string,
+  tokenHash: string,
+): Array<{ status: string; user_id: string | null; token_id: string | null }> {
+  const token = resetState.tokens.find(
+    (row) => row.company_id === companyId && row.token_hash === tokenHash,
+  );
+  if (!token) return [{ status: "invalid", user_id: null, token_id: null }];
+  if (resetState.heldUsers.has(token.user_id)) {
+    return [{ status: "held", user_id: null, token_id: null }];
+  }
+  if (token.used_at) return [{ status: "consumed", user_id: null, token_id: null }];
+  if (token.expires_at <= new Date().toISOString()) {
+    return [{ status: "expired", user_id: null, token_id: null }];
+  }
+  const now = new Date().toISOString();
+  for (const row of resetState.tokens) {
+    if (row.company_id === companyId && row.user_id === token.user_id && !row.used_at) {
+      row.used_at = now;
+    }
+  }
+  return [{ status: "ok", user_id: token.user_id, token_id: token.id }];
+}
+
+/**
  * عميل Supabase وهمي مقيّد بشركة واحدة.
  */
 function fakeClient(companyId: string) {
@@ -301,6 +332,17 @@ function fakeClient(companyId: string) {
           dedupe_key: (args._dedupe_key as string | null) ?? null,
         });
         return { data: crypto.randomUUID(), error: null };
+      }
+      if (name === "consume_password_reset_token") {
+        return { data: consumeToken(companyId, String(args.p_token_hash)), error: null };
+      }
+      if (name === "record_password_reset_success") {
+        resetState.succeeded.push(String(args.p_user_id));
+        return { data: null, error: null };
+      }
+      if (name === "record_password_reset_ambiguous") {
+        resetState.heldUsers.add(String(args.p_user_id));
+        return { data: null, error: null };
       }
       if (name === "write_audit") {
         resetState.audits.push({
@@ -418,6 +460,8 @@ export function resetFixtures() {
   resetState.templates = [];
   resetState.jobs = [];
   resetState.audits = [];
+  resetState.heldUsers = new Set();
+  resetState.succeeded = [];
   process.env.SUPABASE_URL = "http://localhost:54321";
   process.env.SUPABASE_ANON_KEY = "anon-test-key";
   resetBoundary.updateAuthUserById.mockReset().mockResolvedValue({

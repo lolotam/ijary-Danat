@@ -383,6 +383,18 @@ describe("platform sign-in", () => {
   });
 });
 
+describe("platform forgot password page", () => {
+  it("opens without a session and is never redirected to sign-in", async () => {
+    state.pathname = "/platform/forgot-password";
+
+    mount(<PlatformLayout />);
+    await settle();
+
+    expect(container.querySelector("[data-testid=outlet]")).not.toBeNull();
+    expect(state.navigate).not.toHaveBeenCalledWith({ to: "/platform/login" });
+  });
+});
+
 describe("platform second factor", () => {
   it("renders the second-factor page instead of a loading screen", async () => {
     state.auth.user = { id: "admin-1" };

@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { KeyRound, Lock } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
@@ -153,6 +153,12 @@ export function PlatformLoginPage() {
           <Button type="submit" disabled={submitting} className="py-6">
             {submitting ? t("platform.login.submitting") : t("platform.login.submit")}
           </Button>
+          <Link
+            to="/platform/forgot-password"
+            className="text-center text-xs text-muted-foreground underline hover:text-accent"
+          >
+            {t("forgotPassword.link")}
+          </Link>
         </form>
         <p className="mt-5 flex items-start gap-2 text-[11px] leading-5 text-muted-foreground">
           <Lock className="mt-1 size-3.5 shrink-0" />

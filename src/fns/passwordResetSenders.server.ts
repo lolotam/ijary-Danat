@@ -1,0 +1,146 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { resolveEmailSender } from "@/fns/emailSender.server";
+import type { WhatsAppResetRoute } from "@/fns/passwordResetDestinations.server";
+import { brandNameFor, emailLogoFor } from "@/fns/publicBranding";
+import { readPublicBranding } from "@/fns/publicBranding.server";
+import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
+import { applyEmailLogo } from "@/lib/emailLogo";
+import {
+  passwordResetCodeEmail,
+  passwordResetCodeWhatsApp,
+  RESET_CODE_TTL_MINUTES,
+} from "@/lib/passwordResetCodeTemplates";
+import { sendWithEvolution } from "@/lib/providers/evolution";
+import { sendWithResend } from "@/lib/providers/resend";
+import { sendWithSmtp } from "@/lib/providers/smtp";
+import { resolveMetaBinding } from "@/lib/providers/whatsappTemplateBinding";
+import { sendWithWhatsApp } from "@/lib/providers/whatsapp";
+
+/**
+ * إرسال رمز الاستعادة مباشرةً وبشكل متزامن عبر مُرسِل الشركة، دون صفّ إشعار (spec B6).
+ *
+ * The outbox would persist the message body, and with it the code, in
+ * `notifications.body`. These senders build the message in memory, hand it to
+ * the provider and drop it, so the plaintext code lives only for the length of
+ * one request. Errors they throw have the code scrubbed (`redactResetCode`)
+ * because a provider error can echo the request it rejected.
+ */
+
+/** ما يحلّ محل الرمز في أي رسالة خطأ قبل تسجيلها. */
+const REDACTED_CODE = "[code]";
+
+/** مدخلات إرسال الرمز. */
+export interface ResetCodeDelivery {
+  to: string;
+  locale: LocaleCode;
+  code: string;
+}
+
+/**
+ * يزيل الرمز من نص رسالة خطأ قبل تسجيلها أو إعادة رميها.
+ */
+export function redactResetCode(message: string, code: string): string {
+  return code ? message.split(code).join(REDACTED_CODE) : message;
+}
+
+/**
+ * يعيد رمي خطأ الإرسال بعد حجب الرمز من رسالته.
+ */
+function scrubbed(error: unknown, code: string): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(redactResetCode(message, code));
+}
+
+/**
+ * يرسل بريد رمز الاستعادة عبر مُرسِل الشركة المحسوم، مع شعارها واسمها.
+ *
+ * Tries the resolved providers in order, like the notification dispatcher's
+ * fallback, so a company whose primary provider is down still reaches its
+ * user through the secondary one.
+ */
+export async function sendResetCodeEmail(
+  companyId: string,
+  delivery: ResetCodeDelivery,
+): Promise<void> {
+  const locale = delivery.locale === "en" ? "en" : "ar";
+  const sender = await resolveEmailSender({ companyId, locale });
+  if (!sender.providers.length) throw new Error("No email sender is available.");
+
+  const branding = await readPublicBranding();
+  const senderName = brandNameFor(branding, locale);
+  const message = passwordResetCodeEmail({ locale, senderName, code: delivery.code });
+  const body = applyEmailLogo(message.html, emailLogoFor(branding), senderName);
+
+  let lastError: unknown = null;
+  for (const provider of sender.providers) {
+    const request = {
+      config: provider.config,
+      from: provider.from,
+      to: [delivery.to],
+      subject: message.subject,
+      body,
+      text: message.text,
+      ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
+    };
+    try {
+      if (provider.provider === "resend") await sendWithResend(request);
+      else await sendWithSmtp(request);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw scrubbed(lastError, delivery.code);
+}
+
+/**
+ * يرسل رمز الاستعادة على واتساب عبر مزوّد الشركة المفعّل بعد حجز حصة الشهر.
+ *
+ * The quota is reserved right before the provider call, like every other
+ * WhatsApp send: a send that fails after the reservation stays counted
+ * because the provider may have delivered it.
+ */
+export async function sendResetCodeWhatsApp(
+  db: SupabaseClient<Database>,
+  route: WhatsAppResetRoute,
+  delivery: ResetCodeDelivery & { senderName: string },
+): Promise<void> {
+  const locale = delivery.locale === "en" ? "en" : "ar";
+  const quota = await db.rpc("consume_whatsapp_quota");
+  if (quota.error) throw new Error(`consume_whatsapp_quota: ${quota.error.message}`);
+  if (quota.data === false) throw new Error("WhatsApp monthly quota reached.");
+
+  try {
+    if (route.provider === "evolution_api") {
+      const body = passwordResetCodeWhatsApp({
+        locale,
+        senderName: delivery.senderName,
+        code: delivery.code,
+      });
+      await sendWithEvolution(
+        { config: route.config, from: route.from, body, to: delivery.to },
+        route.instanceName,
+      );
+      return;
+    }
+    const binding = resolveMetaBinding(
+      route.mapping,
+      {
+        code: delivery.code,
+        company_name: delivery.senderName,
+        minutes: String(RESET_CODE_TTL_MINUTES),
+      },
+      locale,
+    );
+    if (!binding.ok) throw new Error(binding.reason);
+    await sendWithWhatsApp({
+      config: route.config,
+      from: route.from,
+      template: binding.value,
+      to: delivery.to,
+    });
+  } catch (error) {
+    throw scrubbed(error, delivery.code);
+  }
+}

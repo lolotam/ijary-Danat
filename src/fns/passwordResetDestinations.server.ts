@@ -1,0 +1,220 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { maskEmail, maskPhone } from "@/auth/maskDestination";
+import {
+  isDeliverableEmail,
+  type MaskedChannel,
+  type ResetChannel,
+} from "@/auth/passwordResetCode.server";
+import { resolveEmailSender } from "@/fns/emailSender.server";
+import { loadQrConnection } from "@/fns/evolutionSession.server";
+import { resolveAccountId } from "@/fns/passwordResetAccount.server";
+import type { Database, Json, LocaleCode } from "@/integrations/supabase/database.types";
+import { WHATSAPP_PROVIDERS } from "@/lib/whatsappAvailability";
+import {
+  isMappedIdentifier,
+  type ProviderTemplateMapping,
+} from "@/lib/providers/whatsappTemplateBinding";
+
+/**
+ * اكتشاف وجهات رمز الاستعادة لحساب داخل شركة المضيف (spec B3، D3).
+ *
+ * A channel is offered only when BOTH sides can deliver it now: the account
+ * has a destination of its own (`profiles.email` / `profiles.phone` — never
+ * the renter record, D3) and the company has a working sender for it. Anything
+ * else is hidden, so the screen never offers a channel that would silently
+ * drop the code.
+ */
+
+/** جمهور صفحة الاستعادة: موظف الشركة أو المستأجر. */
+export type ResetAudience = "staff" | "renter";
+
+/** رمز قالب واتساب المعتمد لرمز الاستعادة في `notification_templates`. */
+export const RESET_CODE_TEMPLATE_CODE = "password-reset-code";
+
+/** الحساب المؤهَّل لاستلام رمز الاستعادة. */
+export interface ResetAccount {
+  id: string;
+  email: string | null;
+  phone: string | null;
+  locale: LocaleCode;
+}
+
+/** مسار إرسال واتساب جاهز لرمز الاستعادة. */
+export type WhatsAppResetRoute =
+  | { provider: "evolution_api"; config: Json; from: string | null; instanceName: string }
+  | {
+      provider: "whatsapp_cloud_api";
+      config: Json;
+      from: string | null;
+      mapping: ProviderTemplateMapping;
+    };
+
+/** القنوات التي تستطيع الشركة الإرسال عليها الآن. */
+export interface CompanyResetChannels {
+  email: boolean;
+  whatsapp: WhatsAppResetRoute | null;
+}
+
+/** وجهة حقيقية لقناة: القناة وشكلها المخفي والعنوان الفعلي (لا يغادر الخادم). */
+export interface AccountDestination extends MaskedChannel {
+  address: string;
+}
+
+/**
+ * يقرأ الحساب النشط بالمعرّف إن كان من الجمهور الصحيح، أو null.
+ *
+ * Staff pages accept only accounts without a renter link and the portal only
+ * accounts with one, so a renter's identifier on the staff page answers like
+ * an unknown account (B2) rather than revealing it exists elsewhere. The send
+ * step reloads through here too, so a profile deactivated after step 1 never
+ * receives a code.
+ */
+export async function loadResetAccountById(
+  db: SupabaseClient<Database>,
+  userId: string,
+  audience: ResetAudience,
+): Promise<ResetAccount | null> {
+  const { data, error } = await db
+    .from("profiles")
+    .select("id, email, phone, tenant_id, is_active, preferred_locale")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw new Error(`profiles read failed: ${error.message}`);
+  if (!data || !data.is_active) return null;
+  const isRenter = data.tenant_id !== null;
+  if (isRenter !== (audience === "renter")) return null;
+  return { id: data.id, email: data.email, phone: data.phone, locale: data.preferred_locale };
+}
+
+/**
+ * يحلّ المعرّف المكتوب إلى حساب نشط من الجمهور الصحيح داخل شركة المضيف، أو null.
+ */
+export async function loadResetAccount(
+  db: SupabaseClient<Database>,
+  identifier: string,
+  audience: ResetAudience,
+): Promise<ResetAccount | null> {
+  const accountId = await resolveAccountId(db, identifier);
+  return accountId ? loadResetAccountById(db, accountId, audience) : null;
+}
+
+/**
+ * يخبر هل للشركة مُرسِل بريد محسوم الآن.
+ *
+ * A resolution failure counts as "no sender": hiding the channel is safer than
+ * offering one whose send would fail after the code was issued.
+ */
+async function companyCanEmail(companyId: string): Promise<boolean> {
+  try {
+    const sender = await resolveEmailSender({ companyId, locale: "ar" });
+    return sender.providers.length > 0;
+  } catch (error) {
+    console.error("[password-reset] email sender resolution failed:", error);
+    return false;
+  }
+}
+
+/**
+ * يقرأ مزوّد واتساب المفعّل للشركة إن كان يستطيع إرسال رمز الاستعادة الآن.
+ *
+ * Only two providers qualify (B3): Evolution with a connected QR session, and
+ * the Cloud API when an approved `password-reset-code` template is mapped.
+ * Postora and Twilio cannot carry free text outside a service window and have
+ * no mapping for this template, so they hide the channel.
+ */
+async function companyWhatsAppRoute(
+  db: SupabaseClient<Database>,
+  companyId: string,
+): Promise<WhatsAppResetRoute | null> {
+  const enabled = await db.rpc("module_enabled", { _key: "whatsapp" });
+  if (enabled.error) throw new Error(`module_enabled failed: ${enabled.error.message}`);
+  if (!enabled.data) return null;
+
+  const { data: configs, error } = await db
+    .from("provider_configs")
+    .select("provider, config, from_whatsapp")
+    .eq("is_enabled", true)
+    .in("provider", [...WHATSAPP_PROVIDERS]);
+  if (error) throw new Error(`provider_configs read failed: ${error.message}`);
+  const config = WHATSAPP_PROVIDERS.map((name) =>
+    (configs ?? []).find((row) => row.provider === name),
+  ).find(Boolean);
+  if (!config) return null;
+
+  if (config.provider === "evolution_api") {
+    const connection = await loadQrConnection(db, companyId);
+    if (connection?.status !== "connected" || !connection.instance_name) return null;
+    return {
+      provider: "evolution_api",
+      config: config.config,
+      from: config.from_whatsapp,
+      instanceName: connection.instance_name,
+    };
+  }
+
+  if (config.provider === "whatsapp_cloud_api") {
+    const mapping = await db
+      .from("notification_templates")
+      .select(
+        "allow_freeform, provider_language_code, provider_param_keys, provider_template_name, twilio_content_sid, twilio_variable_keys",
+      )
+      .eq("code", RESET_CODE_TEMPLATE_CODE)
+      .maybeSingle();
+    if (mapping.error) throw new Error(`template mapping read failed: ${mapping.error.message}`);
+    if (!mapping.data || !isMappedIdentifier(mapping.data.provider_template_name)) return null;
+    return {
+      provider: "whatsapp_cloud_api",
+      config: config.config,
+      from: config.from_whatsapp,
+      mapping: mapping.data,
+    };
+  }
+  return null;
+}
+
+/**
+ * يقرأ القنوات التي تستطيع الشركة إرسال رمز الاستعادة عليها الآن.
+ */
+export async function loadCompanyResetChannels(
+  db: SupabaseClient<Database>,
+  companyId: string,
+): Promise<CompanyResetChannels> {
+  const [email, whatsapp] = await Promise.all([
+    companyCanEmail(companyId),
+    companyWhatsAppRoute(db, companyId),
+  ]);
+  return { email, whatsapp };
+}
+
+/**
+ * يعيد قائمة القنوات المفعّلة للشركة، بالترتيب الثابت بريد ثم واتساب.
+ */
+export function enabledResetChannels(company: CompanyResetChannels): ResetChannel[] {
+  const channels: ResetChannel[] = [];
+  if (company.email) channels.push("email");
+  if (company.whatsapp) channels.push("whatsapp");
+  return channels;
+}
+
+/**
+ * يبني وجهات الحساب الحقيقية المتاحة على قنوات الشركة المفعّلة.
+ *
+ * Synthetic GoTrue addresses never count as an email (B3), and a phone needs
+ * at least four digits for the mask to mean anything to its owner.
+ */
+export function accountDestinations(
+  account: ResetAccount,
+  company: CompanyResetChannels,
+): AccountDestination[] {
+  const destinations: AccountDestination[] = [];
+  if (company.email && isDeliverableEmail(account.email)) {
+    const address = account.email.trim();
+    destinations.push({ channel: "email", masked: maskEmail(address), address });
+  }
+  const phone = account.phone?.trim() ?? "";
+  if (company.whatsapp && phone.replace(/\D/g, "").length >= 4) {
+    destinations.push({ channel: "whatsapp", masked: maskPhone(phone), address: phone });
+  }
+  return destinations;
+}

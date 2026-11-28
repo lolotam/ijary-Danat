@@ -140,6 +140,59 @@ export async function getPlatformEmailConfig(): Promise<PlatformEmailConfig> {
   };
 }
 
+/** نتيجة إرسال بريد عبر مُرسِل المنصة؛ رسالة الخطأ منقّاة من الأسرار. */
+export type PlatformEmailDelivery =
+  | { ok: true }
+  | { ok: false; code: "not_configured" | "send_failed"; message: string };
+
+/**
+ * يرسل بريداً واحداً عبر مُرسِل المنصة المهيّأ في البيئة (Resend أو SMTP).
+ *
+ * Shared by the test email and the super admin password reset code, so both
+ * read the same environment and scrub the same secrets from a failure.
+ */
+export async function deliverPlatformEmail(message: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<PlatformEmailDelivery> {
+  const provider = readPlatformProvider();
+  const from = process.env.PLATFORM_EMAIL_FROM?.trim() || "";
+  if (provider === "none" || !from) {
+    return {
+      ok: false,
+      code: "not_configured",
+      message: "Platform email sender is not configured.",
+    };
+  }
+  const request = {
+    from,
+    to: [message.to],
+    subject: message.subject,
+    body: message.html,
+    text: message.text,
+  };
+  try {
+    if (provider === "resend") {
+      await sendWithResend({ ...request, config: { secret_env: "RESEND_API_KEY" } });
+    } else {
+      await sendWithSmtp({
+        ...request,
+        config: {
+          host_env: "SMTP_HOST",
+          port_env: "SMTP_PORT",
+          user_env: "SMTP_USER",
+          secret_env: "SMTP_PASS",
+        },
+      });
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, code: "send_failed", message: sanitizePlatformEmailError(error) };
+  }
+}
+
 /**
  * يرسل رسالة اختبار متزامنة عبر مُرسِل المنصة فقط، بحد 5 رسائل في الساعة لكل مشرف،
  * ويكتب سجل تدقيق في كلتا الحالتين (النجاح والفشل).
@@ -165,48 +218,10 @@ export async function sendPlatformTestEmail(
   }
 
   const provider = readPlatformProvider();
-  const from = process.env.PLATFORM_EMAIL_FROM?.trim() || "";
-
-  let ok = false;
-  let errorMessage: string | undefined;
-  let errorCode: "not_configured" | "send_failed" | undefined;
-
-  if (provider === "none" || !from) {
-    errorCode = "not_configured";
-    errorMessage = "Platform email sender is not configured.";
-  } else {
-    const content = buildPlatformTestEmail();
-    try {
-      if (provider === "resend") {
-        await sendWithResend({
-          config: { secret_env: "RESEND_API_KEY" },
-          from,
-          to: [to],
-          subject: content.subject,
-          body: content.html,
-          text: content.text,
-        });
-      } else {
-        await sendWithSmtp({
-          config: {
-            host_env: "SMTP_HOST",
-            port_env: "SMTP_PORT",
-            user_env: "SMTP_USER",
-            secret_env: "SMTP_PASS",
-          },
-          from,
-          to: [to],
-          subject: content.subject,
-          body: content.html,
-          text: content.text,
-        });
-      }
-      ok = true;
-    } catch (error) {
-      errorCode = "send_failed";
-      errorMessage = sanitizePlatformEmailError(error);
-    }
-  }
+  const delivery = await deliverPlatformEmail({ to, ...buildPlatformTestEmail() });
+  const ok = delivery.ok;
+  const errorCode = delivery.ok ? undefined : delivery.code;
+  const errorMessage = delivery.ok ? undefined : delivery.message;
 
   await writePlatformAudit({
     action: "platform.email.test",

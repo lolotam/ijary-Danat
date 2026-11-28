@@ -33,10 +33,12 @@ import { Route as AdminInvoicesRouteImport } from './routes/admin.invoices'
 import { Route as AdminPaymentsRouteImport } from './routes/admin.payments'
 import { Route as AdminReportsRouteImport } from './routes/admin.reports'
 import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
+import { Route as AuthForgotPasswordRouteImport } from './routes/auth_.forgot-password'
 import { Route as PlatformIndexRouteImport } from './routes/platform.index'
 import { Route as PlatformAccountRouteImport } from './routes/platform.account'
 import { Route as PlatformAuditRouteImport } from './routes/platform.audit'
 import { Route as PlatformEmailRouteImport } from './routes/platform.email'
+import { Route as PlatformForgotPasswordRouteImport } from './routes/platform.forgot-password'
 import { Route as PlatformGatewaysRouteImport } from './routes/platform.gateways'
 import { Route as PlatformLoginRouteImport } from './routes/platform.login'
 import { Route as PlatformMfaRouteImport } from './routes/platform.mfa'
@@ -68,6 +70,7 @@ import { Route as AdminUnitsIndexRouteImport } from './routes/admin.units.index'
 import { Route as AdminUnitsIdRouteImport } from './routes/admin.units.$id'
 import { Route as PlatformCompaniesIndexRouteImport } from './routes/platform.companies.index'
 import { Route as PlatformCompaniesIdRouteImport } from './routes/platform.companies.$id'
+import { Route as PortalAuthForgotPasswordRouteImport } from './routes/portal_.auth_.forgot-password'
 import { Route as PortalPaymentsCallbackRouteImport } from './routes/portal_.payments.callback'
 import { Route as AdminContractsIdCloseoutRouteImport } from './routes/admin.contracts_.$id.closeout'
 import { Route as AdminTenantsIdIndexRouteImport } from './routes/admin.tenants.$id.index'
@@ -200,6 +203,11 @@ const AdminSettingsRoute = AdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AdminRoute,
 } as any)
+const AuthForgotPasswordRoute = AuthForgotPasswordRouteImport.update({
+  id: '/auth_/forgot-password',
+  path: '/auth/forgot-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PlatformIndexRoute = PlatformIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -218,6 +226,11 @@ const PlatformAuditRoute = PlatformAuditRouteImport.update({
 const PlatformEmailRoute = PlatformEmailRouteImport.update({
   id: '/email',
   path: '/email',
+  getParentRoute: () => PlatformRoute,
+} as any)
+const PlatformForgotPasswordRoute = PlatformForgotPasswordRouteImport.update({
+  id: '/forgot-password',
+  path: '/forgot-password',
   getParentRoute: () => PlatformRoute,
 } as any)
 const PlatformGatewaysRoute = PlatformGatewaysRouteImport.update({
@@ -378,6 +391,12 @@ const PlatformCompaniesIdRoute = PlatformCompaniesIdRouteImport.update({
   path: '/companies/$id',
   getParentRoute: () => PlatformRoute,
 } as any)
+const PortalAuthForgotPasswordRoute =
+  PortalAuthForgotPasswordRouteImport.update({
+    id: '/portal_/auth_/forgot-password',
+    path: '/portal/auth/forgot-password',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const PortalPaymentsCallbackRoute = PortalPaymentsCallbackRouteImport.update({
   id: '/portal_/payments/callback',
   path: '/portal/payments/callback',
@@ -464,9 +483,11 @@ export interface FileRoutesByFullPath {
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRouteWithChildren
+  '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
   '/platform/email': typeof PlatformEmailRoute
+  '/platform/forgot-password': typeof PlatformForgotPasswordRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
@@ -494,6 +515,7 @@ export interface FileRoutesByFullPath {
   '/admin/tenants/$id': typeof AdminTenantsIdRouteWithChildren
   '/admin/units/$id': typeof AdminUnitsIdRoute
   '/platform/companies/$id': typeof PlatformCompaniesIdRoute
+  '/portal/auth/forgot-password': typeof PortalAuthForgotPasswordRoute
   '/portal/payments/callback': typeof PortalPaymentsCallbackRoute
   '/admin/maintenance/': typeof AdminMaintenanceIndexRoute
   '/admin/properties/': typeof AdminPropertiesIndexRoute
@@ -532,9 +554,11 @@ export interface FileRoutesByTo {
   '/admin/invoices': typeof AdminInvoicesRoute
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
+  '/auth/forgot-password': typeof AuthForgotPasswordRoute
   '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
   '/platform/email': typeof PlatformEmailRoute
+  '/platform/forgot-password': typeof PlatformForgotPasswordRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
@@ -561,6 +585,7 @@ export interface FileRoutesByTo {
   '/admin/settings/users': typeof AdminSettingsUsersRoute
   '/admin/units/$id': typeof AdminUnitsIdRoute
   '/platform/companies/$id': typeof PlatformCompaniesIdRoute
+  '/portal/auth/forgot-password': typeof PortalAuthForgotPasswordRoute
   '/portal/payments/callback': typeof PortalPaymentsCallbackRoute
   '/admin/maintenance': typeof AdminMaintenanceIndexRoute
   '/admin/properties': typeof AdminPropertiesIndexRoute
@@ -604,9 +629,11 @@ export interface FileRoutesById {
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRouteWithChildren
+  '/auth_/forgot-password': typeof AuthForgotPasswordRoute
   '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
   '/platform/email': typeof PlatformEmailRoute
+  '/platform/forgot-password': typeof PlatformForgotPasswordRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
@@ -634,6 +661,7 @@ export interface FileRoutesById {
   '/admin/tenants/$id': typeof AdminTenantsIdRouteWithChildren
   '/admin/units/$id': typeof AdminUnitsIdRoute
   '/platform/companies/$id': typeof PlatformCompaniesIdRoute
+  '/portal_/auth_/forgot-password': typeof PortalAuthForgotPasswordRoute
   '/portal_/payments/callback': typeof PortalPaymentsCallbackRoute
   '/admin/maintenance/': typeof AdminMaintenanceIndexRoute
   '/admin/properties/': typeof AdminPropertiesIndexRoute
@@ -678,9 +706,11 @@ export interface FileRouteTypes {
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/settings'
+    | '/auth/forgot-password'
     | '/platform/account'
     | '/platform/audit'
     | '/platform/email'
+    | '/platform/forgot-password'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
@@ -708,6 +738,7 @@ export interface FileRouteTypes {
     | '/admin/tenants/$id'
     | '/admin/units/$id'
     | '/platform/companies/$id'
+    | '/portal/auth/forgot-password'
     | '/portal/payments/callback'
     | '/admin/maintenance/'
     | '/admin/properties/'
@@ -746,9 +777,11 @@ export interface FileRouteTypes {
     | '/admin/invoices'
     | '/admin/payments'
     | '/admin/reports'
+    | '/auth/forgot-password'
     | '/platform/account'
     | '/platform/audit'
     | '/platform/email'
+    | '/platform/forgot-password'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
@@ -775,6 +808,7 @@ export interface FileRouteTypes {
     | '/admin/settings/users'
     | '/admin/units/$id'
     | '/platform/companies/$id'
+    | '/portal/auth/forgot-password'
     | '/portal/payments/callback'
     | '/admin/maintenance'
     | '/admin/properties'
@@ -817,9 +851,11 @@ export interface FileRouteTypes {
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/settings'
+    | '/auth_/forgot-password'
     | '/platform/account'
     | '/platform/audit'
     | '/platform/email'
+    | '/platform/forgot-password'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
@@ -847,6 +883,7 @@ export interface FileRouteTypes {
     | '/admin/tenants/$id'
     | '/admin/units/$id'
     | '/platform/companies/$id'
+    | '/portal_/auth_/forgot-password'
     | '/portal_/payments/callback'
     | '/admin/maintenance/'
     | '/admin/properties/'
@@ -878,7 +915,9 @@ export interface RootRouteChildren {
   SupportSessionRoute: typeof SupportSessionRoute
   SuspendedRoute: typeof SuspendedRoute
   TermsRoute: typeof TermsRoute
+  AuthForgotPasswordRoute: typeof AuthForgotPasswordRoute
   PortalAuthRoute: typeof PortalAuthRoute
+  PortalAuthForgotPasswordRoute: typeof PortalAuthForgotPasswordRoute
   PortalPaymentsCallbackRoute: typeof PortalPaymentsCallbackRoute
   ApiOauthGoogleCallbackRoute: typeof ApiOauthGoogleCallbackRoute
   ApiPublicWebhooksMetaRoute: typeof ApiPublicWebhooksMetaRoute
@@ -1059,6 +1098,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminSettingsRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/auth_/forgot-password': {
+      id: '/auth_/forgot-password'
+      path: '/auth/forgot-password'
+      fullPath: '/auth/forgot-password'
+      preLoaderRoute: typeof AuthForgotPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/platform/': {
       id: '/platform/'
       path: '/'
@@ -1085,6 +1131,13 @@ declare module '@tanstack/react-router' {
       path: '/email'
       fullPath: '/platform/email'
       preLoaderRoute: typeof PlatformEmailRouteImport
+      parentRoute: typeof PlatformRoute
+    }
+    '/platform/forgot-password': {
+      id: '/platform/forgot-password'
+      path: '/forgot-password'
+      fullPath: '/platform/forgot-password'
+      preLoaderRoute: typeof PlatformForgotPasswordRouteImport
       parentRoute: typeof PlatformRoute
     }
     '/platform/gateways': {
@@ -1304,6 +1357,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PlatformCompaniesIdRouteImport
       parentRoute: typeof PlatformRoute
     }
+    '/portal_/auth_/forgot-password': {
+      id: '/portal_/auth_/forgot-password'
+      path: '/portal/auth/forgot-password'
+      fullPath: '/portal/auth/forgot-password'
+      preLoaderRoute: typeof PortalAuthForgotPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/portal_/payments/callback': {
       id: '/portal_/payments/callback'
       path: '/portal/payments/callback'
@@ -1484,6 +1544,7 @@ interface PlatformRouteChildren {
   PlatformAccountRoute: typeof PlatformAccountRoute
   PlatformAuditRoute: typeof PlatformAuditRoute
   PlatformEmailRoute: typeof PlatformEmailRoute
+  PlatformForgotPasswordRoute: typeof PlatformForgotPasswordRoute
   PlatformGatewaysRoute: typeof PlatformGatewaysRoute
   PlatformLoginRoute: typeof PlatformLoginRoute
   PlatformMfaRoute: typeof PlatformMfaRoute
@@ -1496,6 +1557,7 @@ const PlatformRouteChildren: PlatformRouteChildren = {
   PlatformAccountRoute: PlatformAccountRoute,
   PlatformAuditRoute: PlatformAuditRoute,
   PlatformEmailRoute: PlatformEmailRoute,
+  PlatformForgotPasswordRoute: PlatformForgotPasswordRoute,
   PlatformGatewaysRoute: PlatformGatewaysRoute,
   PlatformLoginRoute: PlatformLoginRoute,
   PlatformMfaRoute: PlatformMfaRoute,
@@ -1543,7 +1605,9 @@ const rootRouteChildren: RootRouteChildren = {
   SupportSessionRoute: SupportSessionRoute,
   SuspendedRoute: SuspendedRoute,
   TermsRoute: TermsRoute,
+  AuthForgotPasswordRoute: AuthForgotPasswordRoute,
   PortalAuthRoute: PortalAuthRoute,
+  PortalAuthForgotPasswordRoute: PortalAuthForgotPasswordRoute,
   PortalPaymentsCallbackRoute: PortalPaymentsCallbackRoute,
   ApiOauthGoogleCallbackRoute: ApiOauthGoogleCallbackRoute,
   ApiPublicWebhooksMetaRoute: ApiPublicWebhooksMetaRoute,

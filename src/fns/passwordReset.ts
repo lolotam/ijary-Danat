@@ -4,18 +4,20 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-import {
-  classifyIdentifier,
-  loginIdentifierToEmail,
-  nationalPhoneDigits,
-  syntheticAuthEmail,
-} from "@/auth/loginIdentity";
+import { loginIdentifierToEmail, syntheticAuthEmail } from "@/auth/loginIdentity";
+import { updatePasswordWithOutcome } from "@/auth/passwordUpdateOutcome.server";
 import { companyClient } from "@/company/companyClient.server";
 import { companyOrigin } from "@/company/companyUrl.server";
 import { requireRequestCompany, type RequestCompany } from "@/company/requestCompany.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
 import { enqueueNotification } from "@/fns/enqueueNotification";
 import { loadTemplateCopy } from "@/fns/loadTemplateCopy";
+import {
+  clearMustChangePassword,
+  holdAmbiguousReset,
+  resolveAccountId,
+  revokeOpenTokens,
+} from "@/fns/passwordResetAccount.server";
 import { recordFailedLoginAttempt } from "@/fns/loginAudit";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
@@ -98,40 +100,6 @@ function sha256Hex(value: string): string {
 function mintResetToken(): { token: string; tokenHash: string } {
   const token = randomBytes(32).toString("base64url");
   return { token, tokenHash: sha256Hex(token) };
-}
-
-/**
- * يحدّد معرّف الحساب الذي يطابق المعرّف المكتوب داخل شركة المضيف فقط، أو null عند اللبس.
- *
- * Same contract as `findAccountEmail` in `signInWithIdentifier.ts`: a lookup
- * returning more than one row resolves to nothing, because picking one would
- * mint a reset link for an account the person may not own.
- */
-async function resolveAccountId(
-  db: SupabaseClient<Database>,
-  identifier: string,
-): Promise<string | null> {
-  const value = identifier.trim();
-  const kind = classifyIdentifier(identifier);
-
-  if (kind === "email" || kind === "username") {
-    // `username` and `email` are citext, so the match is case-insensitive in
-    // the database rather than by lowercasing here.
-    const column = kind === "email" ? "email" : "username";
-    const { data, error } = await db.from("profiles").select("id").eq(column, value).limit(2);
-    if (error) throw new Error(`profiles lookup failed: ${error.message}`);
-    return data?.length === 1 ? data[0].id : null;
-  }
-
-  const digits = nationalPhoneDigits(value);
-  if (!digits) return null;
-
-  // `phone` is free text, so the suffix comparison happens in SQL over a
-  // digits-only projection (`find_profiles_by_phone_digits`).
-  const { data, error } = await db.rpc("find_profiles_by_phone_digits", { _digits: digits });
-  if (error) throw new Error(`find_profiles_by_phone_digits failed: ${error.message}`);
-  const matches = (data ?? []) as Array<{ id: string }>;
-  return matches.length === 1 ? matches[0].id : null;
 }
 
 /**
@@ -223,54 +191,6 @@ async function sendResetEmail(
     templateCode: copy.channel ? RESET_TEMPLATE_CODE : null,
     payload: { user_id: account.id },
   });
-}
-
-/**
- * يعلن الرموز المفتوحة الأخرى لهذا المستخدم في هذه الشركة منتهية.
- *
- * Open reset links die the moment a password actually changes, whichever flow
- * changed it: a link mailed before a forced first-sign-in change must not still
- * be able to set the password afterwards.
- */
-async function revokeOpenTokens(
-  db: SupabaseClient<Database>,
-  companyId: string,
-  userId: string,
-  keepTokenId: string | null,
-): Promise<void> {
-  const revokedAt = new Date().toISOString();
-  let query = db
-    .from("password_reset_tokens")
-    .update({ expires_at: revokedAt })
-    .eq("company_id", companyId)
-    .eq("user_id", userId)
-    .is("used_at", null)
-    .gt("expires_at", revokedAt);
-  if (keepTokenId) query = query.neq("id", keepTokenId);
-  const { error } = await query;
-  if (error) throw new Error(`password_reset_tokens revoke failed: ${error.message}`);
-}
-
-/**
- * يزيل وسم «يجب تغيير كلمة المرور» عن ملف المستخدم.
- *
- * Runs as `company_service`, where `auth.uid()` is null — the only path
- * migration 316's self-update guard leaves open, so a signed-in user can never
- * clear the flag themselves. Returns the tenant link so callers can route the
- * person to the right sign-in page afterwards.
- */
-async function clearMustChangePassword(
-  db: SupabaseClient<Database>,
-  userId: string,
-): Promise<{ tenantId: string | null }> {
-  const { data, error } = await db
-    .from("profiles")
-    .update({ must_change_password: false })
-    .eq("id", userId)
-    .select("tenant_id")
-    .single();
-  if (error) throw new Error(`profiles flag clear failed: ${error.message}`);
-  return { tenantId: data.tenant_id };
 }
 
 /**
@@ -441,11 +361,12 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
 /**
  * يستهلك رمز استعادة ذرياً ثم يضع كلمة مرور جديدة: رفض موحّد لكل رمز غير صالح.
  *
- * Consumes the token atomically (`used_at is null` and `expires_at > now()`)
- * before touching the password, so two concurrent requests with the same token
- * cannot both pass and set a password. Runs under the host company's client, so
- * a token minted by company A is invisible on company B's host (RLS) and fails
- * identically with `INVALID_TOKEN`.
+ * The consume is `consume_password_reset_token` (migration 345, D6/D7): it
+ * takes the same per-user lock the code flow takes, so two recoveries of one
+ * user never both reach the password update, and it invalidates the user's
+ * other open links and code requests in the same statement. Runs under the
+ * host company's client, so a token minted by company A is invisible on
+ * company B's host (RLS) and fails identically with `INVALID_TOKEN`.
  */
 export const confirmPasswordReset = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => parseServerInput(confirmSchema, data))
@@ -453,26 +374,38 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
     const company = requireRequestCompany();
     const db = companyClient(company.id);
 
-    const now = new Date().toISOString();
-    const consumed = await db
-      .from("password_reset_tokens")
-      .update({ used_at: now })
-      .eq("company_id", company.id)
-      .eq("token_hash", sha256Hex(data.token))
-      .is("used_at", null)
-      .gt("expires_at", now)
-      .select("id, user_id")
-      .maybeSingle();
-    if (consumed.error) {
-      throw new Error(`password_reset_tokens consume failed: ${consumed.error.message}`);
+    const result = await db.rpc("consume_password_reset_token", {
+      p_token_hash: sha256Hex(data.token),
+    });
+    if (result.error) {
+      throw new Error(`consume_password_reset_token failed: ${result.error.message}`);
     }
-    if (!consumed.data) return { ok: false as const, error: "INVALID_TOKEN" };
+    const row = (result.data ?? [])[0];
+    // A recovery of this user ended ambiguously moments ago (D7 hold): nothing
+    // was consumed, and the person is told to retry in a few minutes.
+    if (row?.status === "held") return { ok: false as const, error: "RESET_HELD" };
+    if (row?.status !== "ok" || !row.user_id || !row.token_id) {
+      return { ok: false as const, error: "INVALID_TOKEN" };
+    }
+    const consumed = { data: { id: row.token_id, user_id: row.user_id } };
 
-    const updated = await updateAuthUserById(consumed.data.user_id, { password: data.password });
-    if (updated.error) {
-      throw new Error(
-        `password update failed: ${authErrorMessage(updated.error, "auth service error")}`,
-      );
+    const outcome = await updatePasswordWithOutcome(() =>
+      updateAuthUserById(consumed.data.user_id, { password: data.password }),
+    );
+    if (outcome.kind === "ambiguous") {
+      await holdAmbiguousReset(db, consumed.data.user_id, "link");
+    }
+    if (outcome.kind !== "ok") {
+      throw new Error(`password update failed (${outcome.kind}): ${outcome.message}`);
+    }
+
+    // Logged before the cleanup, so a link consumed earlier cannot reopen a
+    // code request after the password has already changed (D7).
+    const recorded = await db.rpc("record_password_reset_success", {
+      p_user_id: consumed.data.user_id,
+    });
+    if (recorded.error) {
+      console.error("record_password_reset_success failed:", recorded.error.message);
     }
 
     const signedOut = await signOutAuthUser(consumed.data.user_id);

@@ -50,6 +50,29 @@ describe("company test-email reservation (migration 344)", () => {
     });
   });
 
+  test("deleting the admin who spent attempts keeps them counted against the company", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const spender = A.users.admin.id;
+
+      await runAsCompanyService(client, A.id, async () => {
+        await reserveCompany(client, spender, 2);
+        await reserveCompany(client, spender, 2);
+      });
+      await client.query(`delete from auth.users where id = $1`, [spender]);
+
+      const reservations = await client.query<{ actor_id: string | null }>(
+        `select actor_id from public.email_test_reservations where company_id = $1`,
+        [A.id],
+      );
+      expect(reservations.rows).toEqual([{ actor_id: null }, { actor_id: null }]);
+      const refusal = await runAsCompanyService(client, A.id, () =>
+        captureRaise(client, () => reserveCompany(client, A.users.accountant.id, 2)),
+      );
+      expect(refusal).toContain("EMAIL_TEST_RATE_LIMITED");
+    });
+  });
+
   test("refuses an actor who is not a profile of the current company", async () => {
     await withRollback(async (client) => {
       const { A, B } = await seedTwoCompanies(client);

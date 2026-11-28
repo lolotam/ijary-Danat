@@ -1,5 +1,6 @@
 import type { EmailProviderMessage, ProviderResult } from "@/lib/providers/types";
 import {
+  configPortValue,
   configValue,
   DELIVERY_INDETERMINATE,
   PROVIDER_TIMEOUT_MS,
@@ -39,31 +40,46 @@ function isAmbiguousTimeout(error: unknown): boolean {
   return !/connection timeout|greeting never received/i.test(error.message);
 }
 
-/** رموز أخطاء المقبس التي تعني أن الاتصال لم يُفتح أصلاً، فلا رسالة سُلّمت. */
-const PRE_GREETING_SOCKET_ERRORS =
-  /\b(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ECONNRESET|ETIMEDOUT)\b/;
+/** رموز أخطاء Node التي تعني أن الاتصال TCP لم يُفتح أصلاً، فلا رسالة سُلّمت. */
+const NEVER_CONNECTED_CODES = /\b(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b/;
 
 /**
  * هل فشل الاتصال قبل تحية الخادم، فيصحّ تجربة العنوان التالي دون خطر إرسال مكرّر؟
  *
- * nodemailer files socket failures under its own code (`ESOCKET` /
- * `ECONNECTION`) with `command: "CONN"` and keeps the Node error text
- * ("connect ECONNREFUSED …"); the connection and greeting timeouts carry
- * `ETIMEDOUT`. Anything after the greeting (auth, envelope, data) is never
- * retried on another address: the first server may already hold the message.
+ * Checked against nodemailer 9.1.1 `lib/smtp-connection/index.js`:
+ * - `command: "CONN"` proves nothing. `_onConnect` swaps the connect-phase
+ *   handler for `_onSocketError`, which also reports `ESOCKET` / `CONN`, so a
+ *   reset after DATA looks the same. `_formatError` also overwrites the Node
+ *   `code` with `ESOCKET`.
+ * - What survives is the Node error itself: `syscall: "connect"` with
+ *   ECONNREFUSED / EHOSTUNREACH / ENETUNREACH in its text is only raised by a
+ *   socket that never opened, so no byte of the message left this process.
+ * - The two connect-phase timers raise `ETIMEDOUT` with the exact texts
+ *   "Connection timeout" (`_setupConnectionHandlers`) and "Greeting never
+ *   received" (`_onConnect`, only while the greeting is still awaited). The
+ *   idle socket timer says "Timeout" and can fire mid-transaction.
+ * ECONNRESET, and anything else, may follow an accepted DATA, so it is never
+ * retried on another address.
  */
 export function isPreGreetingConnectionError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  const { code, command } = error as { code?: unknown; command?: unknown };
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
   if (code === "ETIMEDOUT")
-    return /connection timeout|greeting never received/i.test(error.message);
-  if (typeof code === "string" && PRE_GREETING_SOCKET_ERRORS.test(code)) return true;
-  return (
-    (code === "ESOCKET" || code === "ECONNECTION") &&
-    command === "CONN" &&
-    PRE_GREETING_SOCKET_ERRORS.test(error.message)
-  );
+    return /^(connection timeout|greeting never received)$/i.test(error.message);
+  return syscall === "connect" && NEVER_CONNECTED_CODES.test(`${String(code)} ${error.message}`);
 }
+
+/**
+ * المهلة الكلية لكل محاولات الاتصال بعناوين الخادم الواحد، مشتركةً بينها.
+ *
+ * Each address used to get its own fresh connection and greeting timeout, so a
+ * host with five dead addresses held a test request for about 100 s. Every
+ * attempt now caps its timers at what is left of this budget.
+ */
+export const SMTP_FAILOVER_BUDGET_MS = PROVIDER_TIMEOUT_MS;
+
+/** أقل وقت متبقٍّ يستحق فتح اتصال جديد؛ تحته يُعاد الخطأ الأخير بدل محاولة محكوم عليها. */
+const MIN_ATTEMPT_MS = 1_000;
 
 /** ما يلزم لفتح اتصال SMTP واحد إلى عنوان محدّد. */
 interface SmtpTarget {
@@ -73,6 +89,8 @@ interface SmtpTarget {
   companyTypedHost: boolean;
   user?: string;
   pass?: string;
+  /** أقصى مهلة للاتصال وللتحية في هذه المحاولة (ما تبقّى من المهلة الكلية). */
+  connectBudgetMs: number;
 }
 
 /**
@@ -83,7 +101,7 @@ async function sendOnce(
   target: SmtpTarget,
   message: EmailProviderMessage,
 ): Promise<ProviderResult> {
-  const { connectHost, host, port, companyTypedHost, user, pass } = target;
+  const { connectHost, host, port, companyTypedHost, user, pass, connectBudgetMs } = target;
   const transporter = nodemailer.createTransport({
     host: connectHost,
     port,
@@ -97,8 +115,8 @@ async function sendOnce(
     // silence, long enough to stall the whole notification drain (audit H13).
     // The socket limit is idle time, not total time, so a large PDF upload
     // that keeps sending bytes is not cut off by it.
-    connectionTimeout: PROVIDER_TIMEOUT_MS,
-    greetingTimeout: PROVIDER_TIMEOUT_MS,
+    connectionTimeout: Math.min(PROVIDER_TIMEOUT_MS, connectBudgetMs),
+    greetingTimeout: Math.min(PROVIDER_TIMEOUT_MS, connectBudgetMs),
     socketTimeout: PROVIDER_TIMEOUT_MS * 3,
   });
 
@@ -140,8 +158,9 @@ async function sendOnce(
  * written directly by the company that owns the sender or read through the
  * environment reference the platform's own rows were seeded with. The password
  * comes from the encrypted company secret when there is one, and from the
- * environment otherwise. A company-typed host is tried on each vetted address
- * in DNS order, moving on only when the connection never reached a greeting.
+ * environment otherwise. A company-typed host is tried on each distinct vetted
+ * address in DNS order, moving on only when the connection provably never
+ * opened or never got a greeting, and only while the shared budget lasts.
  */
 export async function sendWithSmtp(message: EmailProviderMessage): Promise<ProviderResult> {
   const nodemailer = (await import("nodemailer")).default;
@@ -158,7 +177,7 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
   // The port may be written directly or named through `port_env`. An unset
   // variable used to make the port NaN and the send fail loudly, and that is
   // still the safer reading than quietly defaulting to 587.
-  const portValue = configValue(message.config, "port");
+  const portValue = configPortValue(message.config);
   const portEnvName = configValue(message.config, "port_env");
   const port = portValue
     ? Number(portValue)
@@ -171,18 +190,30 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
   // A host the company typed is vetted and the socket pinned to the vetted
   // addresses (SSRF); TLS still checks the certificate against the typed name.
   const companyTypedHost = Boolean(configValue(message.config, "host"));
-  const connectHosts = companyTypedHost ? await resolveSafeSmtpAddresses(host, port) : [host];
+  const connectHosts = companyTypedHost
+    ? [...new Set(await resolveSafeSmtpAddresses(host, port))]
+    : [host];
 
+  const deadline = Date.now() + SMTP_FAILOVER_BUDGET_MS;
   for (const [index, connectHost] of connectHosts.entries()) {
     try {
       return await sendOnce(
         nodemailer,
-        { connectHost, host, port, companyTypedHost, user, pass },
+        {
+          connectHost,
+          host,
+          port,
+          companyTypedHost,
+          user,
+          pass,
+          connectBudgetMs: Math.max(deadline - Date.now(), MIN_ATTEMPT_MS),
+        },
         message,
       );
     } catch (error) {
       const isLast = index === connectHosts.length - 1;
-      if (isLast || !isPreGreetingConnectionError(error)) throw error;
+      const budgetSpent = deadline - Date.now() < MIN_ATTEMPT_MS;
+      if (isLast || budgetSpent || !isPreGreetingConnectionError(error)) throw error;
     }
   }
   throw new Error("SMTP host is not configured.");

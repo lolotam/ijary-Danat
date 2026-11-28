@@ -24,9 +24,15 @@
 --     (and the reset codes it carries) at their own server, skipping D1. A
 --     trigger refuses browser-role writes to those rows; the server saves them
 --     through `save_company_email_settings` as `company_service`.
+--   - The company Resend webhook accepts the previous signing key for a grace
+--     window after a rotation. Every save copies the unchanged key into a new
+--     secrets version, so the previous key cannot be found by walking versions;
+--     the row records the version that held it and when the key actually
+--     changed. The app decides "actually changed" by comparing decoded key
+--     bytes (a `whsec_` prefix edit is not a rotation) and passes the result.
 --
 -- Rollback:
---   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid);
+--   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean);
 --   drop function if exists public.reserve_platform_email_test(uuid, text, int);
 --   drop function if exists public.reserve_company_email_test(uuid, text, text, int);
 --   drop table if exists public.email_test_reservations;
@@ -35,6 +41,9 @@
 --   drop trigger if exists companies_guard_email_sending_option on public.companies;
 --   drop function if exists public.tg_companies_guard_email_sending_option();
 --   alter table public.companies drop column if exists email_sending_option;
+--   alter table public.provider_configs
+--     drop column if exists webhook_previous_secret_version,
+--     drop column if exists webhook_secret_rotated_at;
 
 alter table public.companies
   add column if not exists email_sending_option text not null default 'platform';
@@ -52,6 +61,13 @@ begin
   end if;
 end;
 $$;
+
+-- Written only by `save_company_email_settings`, and only when the Resend
+-- webhook signing key really changed: the secrets version that held the key
+-- before it, and the moment of that change. Null until the first rotation.
+alter table public.provider_configs
+  add column if not exists webhook_previous_secret_version int,
+  add column if not exists webhook_secret_rotated_at timestamptz;
 
 /*
  * يمنع أدوار المتصفح من تغيير طريقة إرسال البريد مباشرة؛ التغيير يمرّ فقط
@@ -148,14 +164,22 @@ update public.companies c
        and pc.secrets_version > 0
        and nullif(btrim(pc.from_email), '') is not null
        -- Company sends drop every `*_env` key, so an SMTP host or port that
-       -- lives only in the environment never reaches the transport.
+       -- lives only in the environment never reaches the transport. A value
+       -- counts as typed exactly when the resolver reads it: a nonblank JSON
+       -- string (`configValue`), and for the port also a JSON number
+       -- (`configPortValue`); a blank or non-string `port_env` is absent.
        and (
          pc.provider::text <> 'smtp'
          or (
-           nullif(btrim(pc.config->>'host'), '') is not null
+           jsonb_typeof(pc.config->'host') = 'string'
+           and btrim(pc.config->>'host') <> ''
            and (
-             nullif(btrim(pc.config->>'port'), '') is not null
-             or pc.config->>'port_env' is null
+             jsonb_typeof(pc.config->'port') = 'number'
+             or (jsonb_typeof(pc.config->'port') = 'string' and btrim(pc.config->>'port') <> '')
+             or not (
+               jsonb_typeof(pc.config->'port_env') is not distinct from 'string'
+               and btrim(coalesce(pc.config->>'port_env', '')) <> ''
+             )
            )
          )
        )
@@ -192,13 +216,21 @@ update public.companies c
  *
  * p_secrets: [{ name, ciphertext, iv, auth_tag, key_version, last4 }], bytea
  * fields as Postgres hex text (`\x…`), only for the secrets the user changed.
+ *
+ * p_webhook_rotated: the app's verdict that the supplied `webhook_secret`
+ * holds different key bytes from the stored one. Only then are
+ * `webhook_previous_secret_version` (the version being replaced) and
+ * `webhook_secret_rotated_at` moved; a re-save or a re-spelling of the same
+ * key leaves the running grace window untouched.
  */
+drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid);
 create or replace function public.save_company_email_settings(
   p_option text,
   p_from_email text,
   p_config jsonb,
   p_secrets jsonb,
-  p_actor_id uuid
+  p_actor_id uuid,
+  p_webhook_rotated boolean default false
 )
 returns jsonb
 language plpgsql
@@ -211,6 +243,7 @@ declare
   v_row public.provider_configs%rowtype;
   v_next int;
   v_secret jsonb;
+  v_rotated boolean;
 begin
   if v_company is null then
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
@@ -223,7 +256,7 @@ begin
     from public.companies where id = v_company for update;
 
   -- Own rows other than the chosen one stop sending; their secrets stay so a
-  -- later switch back (and the webhook's previous-version check) still works.
+  -- later switch back (and the webhook's previous-key check) still works.
   update public.provider_configs
      set is_enabled = false, is_primary = false, updated_at = now()
    where company_id = v_company
@@ -241,6 +274,14 @@ begin
      for update;
 
     v_next := v_row.secrets_version + 1;
+    -- A rotation needs a stored key to rotate away from and a new one supplied.
+    v_rotated := p_option = 'resend'
+      and coalesce(p_webhook_rotated, false)
+      and v_row.secrets_version > 0
+      and exists (
+        select 1 from jsonb_array_elements(coalesce(p_secrets, '[]'::jsonb)) e
+         where e ->> 'name' = 'webhook_secret'
+      );
 
     -- Changed secrets at the new version.
     for v_secret in select * from jsonb_array_elements(coalesce(p_secrets, '[]'::jsonb)) loop
@@ -281,6 +322,10 @@ begin
            config = coalesce(p_config, '{}'::jsonb),
            from_email = p_from_email,
            secrets_version = v_next,
+           webhook_previous_secret_version = case
+             when v_rotated then v_row.secrets_version else webhook_previous_secret_version end,
+           webhook_secret_rotated_at = case
+             when v_rotated then now() else webhook_secret_rotated_at end,
            updated_at = now()
      where id = v_row.id;
   end if;
@@ -304,9 +349,9 @@ begin
 end;
 $$;
 
-revoke execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid)
+revoke execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean)
   from public, anon, authenticated;
-grant execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid)
+grant execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean)
   to company_service;
 
 ------------------------------------------------------------
@@ -328,8 +373,10 @@ create table if not exists public.email_test_reservations (
   id         uuid primary key default gen_random_uuid(),
   company_id uuid not null references public.companies(id),
   -- The admin who pressed "send test": the company_service JWT has no `sub`,
-  -- so the server passes the actor explicitly.
-  actor_id   uuid not null references auth.users(id) on delete cascade,
+  -- so the server passes the actor explicitly. Deleting the user keeps the
+  -- row (actor cleared): the hourly quota counts rows, and a cascade would
+  -- hand the company back the attempts that user had spent.
+  actor_id   uuid references auth.users(id) on delete set null,
   recipient  text not null,
   option     text not null check (option in ('platform', 'resend', 'smtp')),
   created_at timestamptz not null default now()

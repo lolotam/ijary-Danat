@@ -93,10 +93,10 @@ describe("decideRootPage answers what each host shows at /", () => {
       { page: "platform" },
     ],
     [
-      "the super admin host stands on the temporary page until its panel entry exists",
+      "the super admin host goes to the panel sign-in, not the marketing page",
       ADMIN_HOST,
       false,
-      { page: "platform" },
+      { page: "platformSignIn" },
     ],
     [
       "a company root goes to sign-in while its landing section is off",
@@ -170,6 +170,13 @@ describe("getRootPageDecision reads the landing section of the host's own compan
     const decision = await runWithHostContext(PLATFORM_ROOT, () => getRootPageDecision());
 
     expect(decision).toEqual({ page: "platform" });
+    expect(mocks.moduleQueries).toEqual([]);
+  });
+
+  it("sends the super admin host to the panel sign-in without asking any company", async () => {
+    const decision = await runWithHostContext(ADMIN_HOST, () => getRootPageDecision());
+
+    expect(decision).toEqual({ page: "platformSignIn" });
     expect(mocks.moduleQueries).toEqual([]);
   });
 });

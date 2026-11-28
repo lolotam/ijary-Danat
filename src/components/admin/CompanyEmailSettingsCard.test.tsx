@@ -363,6 +363,48 @@ describe("CompanyEmailSettingsCard", () => {
     expect(onSaveEmailLogo).toHaveBeenCalledWith(saved);
   });
 
+  it("locks the option radios while a save is in flight, so the reset cannot undo a new pick", async () => {
+    let finishSave: (value: unknown) => void = () => undefined;
+    mocks.saveCompanyEmailSettings.mockReturnValue(
+      new Promise((resolve) => {
+        finishSave = resolve;
+      }),
+    );
+    mount(PLATFORM_STATUS);
+    await settle();
+
+    await click(buttonByText("emailSender.saveButton"));
+    const radios = ["platform", "resend", "smtp"].map(
+      (option) => container.querySelector(`#email-option-${option}`) as HTMLButtonElement,
+    );
+    expect(radios.map((radio) => radio.disabled)).toEqual([true, true, true]);
+
+    await act(async () => finishSave({ option: "platform", secretsVersion: 0 }));
+    await settle();
+    expect(radios.map((radio) => radio.disabled)).toEqual([false, false, false]);
+  });
+
+  it("keeps a logo URL typed while the previous logo save was still running", async () => {
+    let finishSave: () => void = () => undefined;
+    const onSaveEmailLogo = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+    mount(PLATFORM_STATUS, { emailLogoUrl: "https://cdn.company.kw/logo.png", onSaveEmailLogo });
+    await settle();
+
+    await type(inputById("email-logo-url"), "https://cdn.company.kw/first.png");
+    await click(buttonByText("emailSender.logo.save"));
+    await type(inputById("email-logo-url"), "https://cdn.company.kw/second.png");
+    await act(async () => finishSave());
+    await settle();
+
+    expect(onSaveEmailLogo).toHaveBeenCalledWith("https://cdn.company.kw/first.png");
+    expect(inputById("email-logo-url").value).toBe("https://cdn.company.kw/second.png");
+  });
+
   it("shows no logo editor without the company.update save handler", async () => {
     mount(PLATFORM_STATUS);
     await settle();

@@ -8,12 +8,13 @@ import type { HostResolution } from "@/company/requestCompany.server";
 
 /**
  * قرار الصفحة الجذرية `/`: صفحة المنصة المؤقتة، أو صفحة هبوط الشركة، أو تحويل
- * لتسجيل الدخول، أو 404.
+ * لتسجيل دخول الشركة، أو تحويل لتسجيل دخول مشرف المنصة، أو 404.
  */
 export type RootPageDecision =
   | { page: "platform" }
   | { page: "landing"; companyId: string }
   | { page: "signIn" }
+  | { page: "platformSignIn" }
   | { page: "notFound" };
 
 /** مضيف غير معروف: الحالة التي يكون فيها الطلب خارج نطاق أي شركة. */
@@ -81,10 +82,11 @@ export function clearLandingSectionCache(): void {
  * which is the state for every company until US13 (FR-027). The decision is
  * pure so the matrix is unit-testable without a request.
  *
- * `platform_admin` stands on the temporary page only because the super admin
- * panel entry does not exist yet; once `/platform/*` lands its case becomes a
- * redirect there. An `unknown` host is 404'd by the host middleware before the
- * router sees it (T081); the case exists so the function stays total.
+ * The super admin host goes to the panel's own sign-in (`/platform/login`):
+ * `/auth` is a company page and is refused there, and the marketing page's
+ * company address entry means nothing to a super admin. An `unknown` host is
+ * 404'd by the host middleware before the router sees it (T081); the case
+ * exists so the function stays total.
  */
 export function decideRootPage(
   resolution: HostResolution,
@@ -96,8 +98,9 @@ export function decideRootPage(
         ? { page: "landing", companyId: resolution.company.id }
         : { page: "signIn" };
     case "platform_root":
-    case "platform_admin":
       return { page: "platform" };
+    case "platform_admin":
+      return { page: "platformSignIn" };
     case "unknown":
       return { page: "notFound" };
   }

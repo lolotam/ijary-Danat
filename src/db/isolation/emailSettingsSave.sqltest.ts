@@ -1,0 +1,154 @@
+import { readFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "vitest";
+import type { PoolClient } from "pg";
+
+import { runAsCompanyService, seedTwoCompanies } from "@/db/isolation/twoCompanies";
+import { closePool, withRollback } from "@/db/testDb";
+
+afterAll(closePool);
+
+/*
+ * الترحيل 344: ترحيل خيار SMTP القائم يطابق قاعدة المُرسِل، وحفظ الإعدادات يسجّل
+ * الإصدار السابق لمفتاح الويب هوك فقط عند تدوير حقيقي.
+ */
+
+const MIGRATION = readFileSync("db/migrations/344_company_email_sending_option.sql", "utf8");
+
+/** يعيد طريقة إرسال البريد المخزّنة لشركة. */
+async function storedOption(client: PoolClient, companyId: string): Promise<string> {
+  const { rows } = await client.query<{ email_sending_option: string }>(
+    `select email_sending_option from public.companies where id = $1`,
+    [companyId],
+  );
+  return rows[0].email_sending_option;
+}
+
+/**
+ * يُنشئ صف SMTP مفعّلاً بكلمة مرور خاصة عند الإصدار 1 والإعداد المعطى، كما تتركه
+ * الإعدادات القديمة قبل الترحيل.
+ */
+async function seedLegacySmtp(client: PoolClient, companyId: string, config: object) {
+  const { rows } = await client.query<{ id: string }>(
+    `insert into public.provider_configs
+       (company_id, provider, is_enabled, is_primary, secrets_version, from_email, config)
+     values ($1, 'smtp', true, true, 1, 'billing@bayt.test', $2::jsonb) returning id`,
+    [companyId, JSON.stringify(config)],
+  );
+  await client.query(
+    `insert into public.company_secrets
+       (company_id, owner_kind, owner_id, name, ciphertext, iv, auth_tag, key_version, version)
+     values ($1, 'email', $2, 'password', '\\x01', $3, $4, 1, 1)`,
+    [companyId, rows[0].id, Buffer.alloc(12), Buffer.alloc(16)],
+  );
+}
+
+describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () => {
+  test.each([
+    [
+      "a JSON number port beside port_env",
+      { host: "smtp.bayt.test", port: 587, port_env: "SMTP_PORT" },
+      "smtp",
+    ],
+    // `provider_configs_secret_references_only` refuses a blank `port_env` on
+    // insert, so a JSON null stands in for "not a nonblank string".
+    ["a null port_env and no port", { host: "smtp.bayt.test", port_env: null }, "smtp"],
+    ["a port only in port_env", { host: "smtp.bayt.test", port_env: "SMTP_PORT" }, "platform"],
+    [
+      "a blank port beside port_env",
+      { host: "smtp.bayt.test", port: " ", port_env: "SMTP_PORT" },
+      "platform",
+    ],
+    ["a non-string host", { host: 1234, port: "587" }, "platform"],
+  ])("%s backfills to %s", async (_label, config, expected) => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await seedLegacySmtp(client, A.id, config);
+      await client.query(MIGRATION);
+      expect(await storedOption(client, A.id)).toBe(expected);
+    });
+  });
+});
+
+/** يبني عنصر سرّ مشفّر شكلياً بالصيغة التي ترسلها دالة الخادم. */
+function secretItem(name: string) {
+  return {
+    name,
+    ciphertext: "\\x01",
+    iv: `\\x${"00".repeat(12)}`,
+    auth_tag: `\\x${"00".repeat(16)}`,
+    key_version: 1,
+    last4: "",
+  };
+}
+
+/** يحفظ خيار Resend بالأسرار المعطاة وحكم التدوير، بصفة خادم الشركة. */
+function saveResend(
+  client: PoolClient,
+  companyId: string,
+  actorId: string,
+  names: string[],
+  rotated: boolean,
+) {
+  return runAsCompanyService(client, companyId, () =>
+    client.query(
+      `select public.save_company_email_settings('resend', 'billing@bayt.test', '{}'::jsonb, $1::jsonb, $2, $3)`,
+      [JSON.stringify(names.map(secretItem)), actorId, rotated],
+    ),
+  );
+}
+
+/** يقرأ ما سجّله صف Resend عن آخر تدوير لمفتاح الويب هوك. */
+async function rotationOf(client: PoolClient, companyId: string) {
+  const { rows } = await client.query<{
+    secrets_version: number;
+    previous: number | null;
+    rotated_at: string | null;
+  }>(
+    `select secrets_version, webhook_previous_secret_version as previous,
+            webhook_secret_rotated_at::text as rotated_at
+       from public.provider_configs where company_id = $1 and provider = 'resend'`,
+    [companyId],
+  );
+  return rows[0];
+}
+
+describe("save_company_email_settings records the previous webhook key (migration 344)", () => {
+  test("moves the pointer only on a real rotation that supplies a webhook secret", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const actor = A.users.admin.id;
+
+      // First setup: nothing to rotate away from, even if the flag is set.
+      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], true);
+      expect(await rotationOf(client, A.id)).toEqual({
+        secrets_version: 1,
+        previous: null,
+        rotated_at: null,
+      });
+
+      await saveResend(client, A.id, actor, ["webhook_secret"], true);
+      expect(await rotationOf(client, A.id)).toMatchObject({ secrets_version: 2, previous: 1 });
+
+      // Pin a recognisable timestamp; within one transaction now() never moves.
+      await client.query(
+        `update public.provider_configs set webhook_secret_rotated_at = '2026-01-01T00:00:00Z'
+          where company_id = $1 and provider = 'resend'`,
+        [A.id],
+      );
+      const pinned = (await rotationOf(client, A.id)).rotated_at;
+
+      // The flag without a webhook secret (API key only) is not a rotation.
+      await saveResend(client, A.id, actor, ["api_key"], true);
+      // A re-spelled webhook secret arrives with the flag false.
+      await saveResend(client, A.id, actor, ["webhook_secret"], false);
+      // A plain re-save copies everything forward.
+      await saveResend(client, A.id, actor, [], false);
+
+      expect(await rotationOf(client, A.id)).toEqual({
+        secrets_version: 5,
+        previous: 1,
+        rotated_at: pinned,
+      });
+    });
+  });
+});

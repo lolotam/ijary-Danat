@@ -29,13 +29,20 @@ export function CompanyEmailLogoField({
   const current = draft ?? emailLogoUrl ?? "";
   const changed = draft !== null && draft.trim() !== (emailLogoUrl ?? "");
 
-  /** يحفظ الشعار المعدّل، والقيمة الفارغة تمسحه. */
+  /**
+   * يحفظ الشعار المعدّل، والقيمة الفارغة تمسحه.
+   *
+   * The input and the uploader stay live while the save runs, so a URL typed
+   * or an upload finished meanwhile is a newer draft: only the draft that was
+   * submitted is cleared when the save resolves.
+   */
   async function handleSave() {
     if (draft === null) return;
+    const submitted = draft;
     setSaving(true);
     try {
-      await onSave(draft.trim() || null);
-      setDraft(null);
+      await onSave(submitted.trim() || null);
+      setDraft((latest) => (latest === submitted ? null : latest));
       toast.success(t("emailSender.logo.saved"));
     } catch {
       toast.error(t("emailSender.logo.saveError"));

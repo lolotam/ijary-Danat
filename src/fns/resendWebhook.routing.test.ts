@@ -159,13 +159,7 @@ const SECRET_A_V1 = `whsec_${randomBytes(24).toString("base64")}`;
 const SECRET_A_V2 = `whsec_${randomBytes(24).toString("base64")}`;
 const SECRET_B_V1 = `whsec_${randomBytes(24).toString("base64")}`;
 
-function seedSecret(
-  companyId: string,
-  ownerId: string,
-  secret: string,
-  version: number,
-  createdAt = new Date().toISOString(),
-) {
+function seedSecret(companyId: string, ownerId: string, secret: string, version: number) {
   const enc = encryptSecret(secret);
   store.secrets.push({
     company_id: companyId,
@@ -178,7 +172,6 @@ function seedSecret(
     auth_tag: encodeByteaHex(enc.authTag),
     key_version: enc.keyVersion,
     last4: secret.slice(-4),
-    created_at: createdAt,
   });
 }
 
@@ -281,6 +274,9 @@ describe("Resend webhook routing & D14 secret rotation", () => {
       provider: "resend",
       is_enabled: true,
       secrets_version: 2,
+      // The save that put V2 in place recorded V1 as the previous key.
+      webhook_previous_secret_version: 1,
+      webhook_secret_rotated_at: new Date().toISOString(),
     });
     seedSecret(COMPANY_A, "pc-a", SECRET_A_V1, 1);
     seedSecret(COMPANY_A, "pc-a", SECRET_A_V2, 2);
@@ -311,6 +307,9 @@ describe("Resend webhook routing & D14 secret rotation", () => {
       provider: "resend",
       is_enabled: true,
       secrets_version: 2,
+      // The save that put V2 in place recorded V1 as the previous key.
+      webhook_previous_secret_version: 1,
+      webhook_secret_rotated_at: new Date().toISOString(),
     });
     seedSecret(COMPANY_A, "pc-a", SECRET_A_V1, 1);
     seedSecret(COMPANY_A, "pc-a", SECRET_A_V2, 2);
@@ -345,9 +344,11 @@ describe("Resend webhook routing & D14 secret rotation", () => {
       provider: "resend",
       is_enabled: true,
       secrets_version: 2,
+      webhook_previous_secret_version: 1,
+      webhook_secret_rotated_at: "2026-01-02T00:00:00Z",
     });
-    seedSecret(COMPANY_A, "pc-a", SECRET_A_V1, 1, "2026-01-01T00:00:00Z");
-    seedSecret(COMPANY_A, "pc-a", SECRET_A_V2, 2, "2026-01-02T00:00:00Z");
+    seedSecret(COMPANY_A, "pc-a", SECRET_A_V1, 1);
+    seedSecret(COMPANY_A, "pc-a", SECRET_A_V2, 2);
     store.notifications.push({
       id: "notif-a-old",
       company_id: COMPANY_A,

@@ -84,6 +84,9 @@ export const Route = createFileRoute("/")({
     // and no company ever sees a flash of the wrong page. `signIn` is decided
     // only for a company host, where `/auth` is served.
     if (decision.page === "signIn") throw redirect({ to: "/auth" });
+    // The super admin host: `/platform/login` already sends a signed-in aal2
+    // super admin on to `/platform`.
+    if (decision.page === "platformSignIn") throw redirect({ to: "/platform/login" });
     const branding = decision.page === "landing" ? await getPublicBranding() : null;
     // The marketing page builds the company sign-in address from it (`/auth`
     // is refused on the platform hosts).

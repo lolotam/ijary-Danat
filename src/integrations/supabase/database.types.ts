@@ -2631,8 +2631,13 @@ export interface Database {
           renter_history: number;
         };
       };
-      /** Migration 347 — مدة عقد محاولة الحذف (15 دقيقة)؛ لـ service_role فقط. */
+      /** Migration 347 — أقصى عمر لمحاولة حذف تكتمل (15 دقيقة)؛ لـ service_role فقط. */
       company_deletion_attempt_lease: {
+        Args: Record<PropertyKey, never>;
+        Returns: string;
+      };
+      /** Migration 347 — العمر الذي تُعدّ بعده محاولة حذف مفتوحة متروكة؛ لـ service_role فقط. */
+      company_deletion_stale_attempt: {
         Args: Record<PropertyKey, never>;
         Returns: string;
       };
@@ -2650,13 +2655,18 @@ export interface Database {
         Args: { p_company_id: string; p_actor_id: string };
         Returns: { company_id: string; deletion_started_at: string | null };
       };
+      /** Migration 347 — يغلق محاولة حذف إن كانت ما زالت المحاولة المفتوحة؛ لـ service_role فقط. */
+      platform_end_company_deletion_attempt: {
+        Args: { p_company_id: string; p_attempt_at: string };
+        Returns: boolean;
+      };
       /** Migration 347 — يحذف شركة بدأ حذفها، موقوفة وفارغة، بعد تأكيد اسمها؛ لـ service_role فقط. */
       platform_delete_empty_company: {
         Args: {
           p_company_id: string;
           p_confirm_name: string;
           p_actor_id: string;
-          /** `deletion_attempt_at` as this attempt's begin returned it. */
+          /** The attempt token (`deletion_attempt_at`) this attempt's begin returned. */
           p_attempt_at: string;
         };
         Returns: undefined;

@@ -241,6 +241,12 @@ The company detail page edits everything except `slug`: names, contact details
 input that carries one (`SLUG_IMMUTABLE`). The DB trigger
 `tg_guard_company_slug` remains the backstop.
 
+The form tracks which fields the admin edited. A refresh of the same company
+keeps the edited fields and shows the stored value of the others; a save sends
+only the edited fields (`platformUpdateCompany` patches only the fields a
+request names), so it cannot write back a value another admin changed since
+the page loaded.
+
 ### C2. Archive (company with data)
 
 New columns `companies.archived_at timestamptz`, `archived_by uuid` (FK
@@ -285,10 +291,14 @@ Storage is outside that transaction, so deletion has two phases
 1. `public.platform_begin_company_deletion(p_company_id, p_confirm_name,
 p_actor_id)` runs the same checks under the row lock, then sets
    `companies.deletion_started_at` / `deletion_started_by` and audits
-   `company.delete_started`. It also stamps `deletion_attempt_at = now()`, the
-   start of this attempt's lease, and returns it. Calling it again on a marked
-   company re-checks, renews the lease and changes nothing else (no second
-   audit row). While the mark is set the company cannot be restored or
+   `company.delete_started`. It also opens an attempt: it stamps
+   `deletion_attempt_at` with `clock_timestamp()` read after the row lock
+   (never earlier than the previous stamp) and returns it as the attempt's
+   token. It refuses with `COMPANY_DELETION_BUSY` while another attempt is
+   open (`deletion_attempt_at` set and younger than
+   `public.company_deletion_stale_attempt()`, 24 hours). Calling it again on a
+   marked company with no open attempt re-checks, opens a new attempt and
+   changes nothing else (no second audit row). While the mark is set the company cannot be restored or
    archived (both refuse with `COMPANY_DELETION_IN_PROGRESS`) or activated
    (check constraints `companies_deletion_requires_suspended` and, for an
    archived company, `companies_archived_requires_suspended`; the server reads
@@ -298,33 +308,43 @@ p_actor_id)` runs the same checks under the row lock, then sets
    save is disabled): the final delete compares the typed name again after
    public files are gone, so a rename must not be able to make it refuse.
 2. The server function removes the public-bucket files under
-   `companies/<company_id>/`, issuing no storage call later than 10 minutes
-   after it called begin (`COMPANY_DELETION_CLEANUP_BUDGET_MS`; past it,
-   `COMPANY_DELETION_ATTEMPT_EXPIRED`). If any removal fails it stops with
-   `COMPANY_STORAGE_CLEANUP_FAILED`: the company is not deleted and the mark
-   stays, so the super admin can retry or, after the lease, cancel. Some
-   public files may already be gone.
+   `companies/<company_id>/` through a storage client made for the attempt.
+   Its `fetch` is bounded by the cleanup budget, 10 minutes from before begin
+   (`COMPANY_DELETION_CLEANUP_BUDGET_MS`): no request starts after it, and a
+   request still open then is aborted (storage-js `remove` takes no signal, so
+   the bound sits in the client's `global.fetch`). Past the budget the attempt
+   fails with `COMPANY_DELETION_ATTEMPT_EXPIRED`. If any removal fails it stops
+   with `COMPANY_STORAGE_CLEANUP_FAILED`: the company is not deleted and the
+   mark stays. Some public files may already be gone.
 3. `platform_delete_empty_company` refuses an unmarked company
-   (`COMPANY_DELETION_NOT_STARTED`) and an attempt time (`p_attempt_at`, as
-   begin returned it) that is missing, newer than the row's latest attempt or
-   older than the lease (`COMPANY_DELETION_ATTEMPT_EXPIRED`), re-checks
-   everything, and deletes as above, writing the `company.delete` audit row in
-   the same transaction.
-4. The private-bucket files are removed best-effort after commit; failures are
+   (`COMPANY_DELETION_NOT_STARTED`) and an attempt token (`p_attempt_at`, as
+   begin returned it) that is missing, not exactly the row's
+   `deletion_attempt_at`, or older than `public.company_deletion_attempt_lease()`
+   (15 minutes) by `clock_timestamp()` (`COMPANY_DELETION_ATTEMPT_EXPIRED`),
+   re-checks everything, and deletes as above, writing the `company.delete`
+   audit row in the same transaction.
+4. Whatever the outcome, the server then ends the attempt with
+   `public.platform_end_company_deletion_attempt(p_company_id, p_attempt_at)`,
+   which clears `deletion_attempt_at` only while it still equals the token
+   (the mark stays), but only when every storage request got a response from
+   the storage server. A request aborted or cut off on the client does not
+   prove the backend stopped, so that attempt is left open and expires after
+   24 hours. A failure to end the attempt is logged, not reported.
+5. The private-bucket files are removed best-effort after commit; failures are
    logged.
 
 `public.platform_cancel_company_deletion(p_company_id, p_actor_id)` clears the
-mark and the lease and audits `company.delete_cancelled`; removed public files
-are not restored. It refuses with `COMPANY_DELETION_BUSY` while the latest
-attempt is younger than `public.company_deletion_attempt_lease()` (15 minutes):
-the row lock does not cover storage calls, so that attempt may still be
-removing public files, and clearing the mark would let the company be restored
-or activated under it. The lease is 15 minutes because the server stops its
-storage calls at 10; the 5 minutes left cover a call already in flight. The
-screen says the deletion is still running and to try cancelling again in a few
-minutes. Because a cancel needs every attempt to be past its lease, an attempt
-still inside its lease knows no cancel or restore happened since its begin;
-that is why the final delete refuses an expired attempt.
+mark and the attempt and audits `company.delete_cancelled`; removed public
+files are not restored. It refuses with `COMPANY_DELETION_BUSY` while an
+attempt is open and younger than 24 hours (checked with `clock_timestamp()`
+after the row lock): the row lock does not cover storage calls, so that
+attempt may still be removing public files, and clearing the mark would let
+the company be restored or activated under it. The screen says the deletion
+is still running and to try cancelling again later. An attempt is closed only
+by its own end call or by the 24-hour stale timeout, so the final delete,
+which requires the open attempt's exact token, knows no cancel or restore
+happened since its begin. The 15-minute lease bounds how long one attempt may
+take to reach the final delete; the cleanup budget is 10 minutes.
 
 Audit survival: `platform_audit_log.company_id` keeps the id but its FK to
 `companies` is dropped, because `on delete set null` fires the
@@ -395,12 +415,15 @@ tests assert that this function is the only `public` function that deletes from
 - **D10 (C3).** The function captures the company's profile user ids first
   (excluding any `platform_admins` user), and writes the `company.delete`
   platform audit row (actor id passed in as `p_actor_id`) inside the same
-  transaction. Storage cleanup follows C3: a begin-deletion mark first, with a
-  15-minute attempt lease renewed on each retry; public-bucket files removed
-  before the database delete within a 10-minute budget, aborting on failure
-  with the mark kept (retry, or cancel once the lease is over); the company's
-  names and slug locked while the mark is set; private-bucket files
-  best-effort after commit, failures logged.
+  transaction. Storage cleanup follows C3: a begin-deletion mark first, and
+  one open attempt at a time (its token is the `deletion_attempt_at` stamp);
+  public-bucket files removed before the database delete through a fetch
+  bounded by a 10-minute budget, aborting on failure with the mark kept; the
+  final delete needs the exact token within its 15-minute lease; the attempt
+  ended afterwards only when every storage request was answered, otherwise
+  left open for the 24-hour stale timeout; retry and cancel refused while an
+  attempt is open; the company's names and slug locked while the mark is set;
+  private-bucket files best-effort after commit, failures logged.
 - **D11 (A3).** Migration 344 backfills existing companies: an enabled resend
   or smtp row with `secrets_version > 0` sets the option (the `is_primary` row
   wins; Resend on a tie); everything else stays `platform`.

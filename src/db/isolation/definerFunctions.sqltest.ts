@@ -43,9 +43,11 @@ const DEFINER_ALLOWLIST = new Set<string>([
   "platform_delete_empty_company",
   // The two halves around it: mark a company as being deleted (after the
   // same checks the delete runs) and clear that mark, each audited in the
-  // same transaction; executable by service_role only (migration 347).
+  // same transaction, and end one deletion attempt once its storage requests
+  // answered; executable by service_role only (migration 347).
   "platform_begin_company_deletion",
   "platform_cancel_company_deletion",
+  "platform_end_company_deletion_attempt",
   // Archive and restore of one named company, each with its audit row in the
   // same transaction; executable by service_role only (migration 346).
   "platform_archive_company",

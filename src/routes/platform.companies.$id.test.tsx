@@ -314,6 +314,33 @@ describe("the platform company page", () => {
     expect(nameEn.value).toBe("Acme Holding");
   });
 
+  it("saves only the edited field and keeps another admin's change shown after a refresh", async () => {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    const changedElsewhere = { ...companyA, phone: "+96550000000" };
+    state.fetchPlatformCompany.mockResolvedValueOnce(companyA).mockResolvedValue(changedElsewhere);
+    state.deletePlatformCompany.mockRejectedValue(new Error("COMPANY_STORAGE_CLEANUP_FAILED"));
+    state.updatePlatformCompany.mockResolvedValue({ ...changedElsewhere, nameEn: "Acme Holding" });
+    showRoute(COMPANY_A);
+    await settle();
+
+    typeInto("#platform-company-name-en", "Acme Holding");
+    // A failed delete reloads the company, now carrying the other admin's phone.
+    await act(async () => button("platformCompaniesUi.delete.button").click());
+    await settle();
+    typeInto("#platform-company-delete-name", "Acme");
+    await act(async () => button("platformCompaniesUi.delete.confirm").click());
+    await settle();
+    await act(async () => button("common.save").click());
+    await settle();
+
+    expect(state.updatePlatformCompany).toHaveBeenCalledWith({
+      companyId: COMPANY_A,
+      nameEn: "Acme Holding",
+    });
+    const phone = document.querySelector("#platform-company-phone") as HTMLInputElement;
+    expect(phone.value).toBe("+96550000000");
+  });
+
   it("disables saving while the company's deletion is in progress", async () => {
     state.fetchPlatformCompany.mockResolvedValue({
       ...suspendedCompany(COMPANY_A, "Acme"),

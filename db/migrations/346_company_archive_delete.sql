@@ -18,10 +18,11 @@
 --     (check constraint, so even a plain status update is refused), and
 --     archive and restore refuse with `COMPANY_DELETION_IN_PROGRESS`; only
 --     cancel or the delete itself ends it.
---   - `deletion_attempt_at` is the lease of the latest deletion attempt
---     (migration 347): set with the marker and on every retry, cleared with
---     it (check constraint), so cancel can tell an attempt that may still be
---     removing files from one that has stopped.
+--   - `deletion_attempt_at` is the token of the open deletion attempt
+--     (migration 347): set by begin and by each retry, cleared when the
+--     server ends the attempt or with the marker. It can only be set while
+--     the marker is (check constraint), so cancel can tell an attempt that
+--     may still be removing files from one that has ended.
 --   - While the marker is set, the columns the typed-name check reads (`id`,
 --     `slug`, `name_ar`, `name_en`) cannot change for any role, the platform
 --     included (`COMPANY_DELETION_IN_PROGRESS`): a rename after begin would
@@ -73,7 +74,7 @@
 --   restore tg_company_subscriptions_immutable from migration 322, then
 --   drop function if exists public.is_deleting_company(uuid);
 --   restore tg_companies_guard_platform_columns from migration 256;
---   alter table public.companies drop constraint if exists companies_deletion_attempt_matches_marker;
+--   alter table public.companies drop constraint if exists companies_deletion_attempt_requires_marker;
 --   alter table public.companies drop constraint if exists companies_deletion_requires_suspended;
 --   alter table public.companies drop column if exists deletion_attempt_at, drop column if exists deletion_started_by, drop column if exists deletion_started_at;
 --   alter table public.companies drop constraint if exists companies_archived_requires_suspended;
@@ -101,10 +102,10 @@ alter table public.companies
   add constraint companies_deletion_requires_suspended
   check (deletion_started_at is null or status = 'suspended');
 
-alter table public.companies drop constraint if exists companies_deletion_attempt_matches_marker;
+alter table public.companies drop constraint if exists companies_deletion_attempt_requires_marker;
 alter table public.companies
-  add constraint companies_deletion_attempt_matches_marker
-  check ((deletion_started_at is null) = (deletion_attempt_at is null));
+  add constraint companies_deletion_attempt_requires_marker
+  check (deletion_attempt_at is null or deletion_started_at is not null);
 
 -- يرفض أي تعديل من أدوار API على أعمدة المنصة، ويمنع أي دور من تغيير اسم شركة أو رابطها بعد بدء حذفها.
 --

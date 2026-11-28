@@ -4,6 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CompanyArchiveControl } from "@/components/platform/CompanyArchiveControl";
 import { CompanyDangerZone } from "@/components/platform/CompanyDangerZone";
+import {
+  type CompanyForm,
+  type CompanyFormField,
+  formFromCompany,
+  mergeLoadedCompany,
+  patchFromEditedFields,
+} from "@/components/platform/companyEditDraft";
 import { CompanyStatusControl } from "@/components/platform/CompanyStatusControl";
 import { CompanyUsersPanel } from "@/components/platform/CompanyUsersPanel";
 import { DomainsPanel } from "@/components/platform/DomainsPanel";
@@ -24,44 +31,10 @@ import {
   updatePlatformCompany,
 } from "@/platform/platformFns";
 
-/** حقول نموذج تعديل الشركة. */
-interface CompanyForm {
-  nameAr: string;
-  nameEn: string;
-  email: string;
-  phone: string;
-  whatsapp: string;
-  addressAr: string;
-  addressEn: string;
-}
-
 export const Route = createFileRoute("/platform/companies/$id")({
   ssr: false,
   component: PlatformCompanyDetailPage,
 });
-
-/**
- * يحوّل حقلاً فارغاً إلى `null`، لأن الحقل الفارغ يمسح القيمة لا يتركها.
- */
-function emptyToNull(value: string): string | null {
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
-}
-
-/**
- * يبني نموذج التعديل من بيانات الشركة كما حُفظت.
- */
-function formFromCompany(company: PlatformCompanyDetail): CompanyForm {
-  return {
-    nameAr: company.nameAr,
-    nameEn: company.nameEn,
-    email: company.email ?? "",
-    phone: company.phone ?? "",
-    whatsapp: company.whatsapp ?? "",
-    addressAr: company.addressAr ?? "",
-    addressEn: company.addressEn ?? "",
-  };
-}
 
 /**
  * هل يشير المعرّفان إلى الشركة نفسها؟ المعرّف UUID، فلا يفرق حالة الأحرف.
@@ -85,9 +58,10 @@ function sameCompanyId(a: string, b: string): boolean {
  * Every mutation is bound to the company it started for: the router keeps
  * this component mounted while the id changes, so a late save, status
  * change, lifecycle change or delete for one company must not touch the page
- * of the next. A refresh of the same company keeps a draft the admin is
- * still editing; the draft is rebuilt only for another company, or once it
- * holds nothing unsaved.
+ * of the next. Edits are tracked per field: a refresh of the same company
+ * keeps every field the admin edited and shows the stored value of the
+ * others, and a save sends only the edited fields, so it cannot write back a
+ * value another admin changed meanwhile.
  */
 export function PlatformCompanyDetailPage() {
   const { t } = useI18n();
@@ -103,11 +77,11 @@ export function PlatformCompanyDetailPage() {
   const loadSequence = useRef(0);
   const routeCompanyId = useRef(companyId);
   routeCompanyId.current = companyId;
-  // The draft's owner and its unsaved edits: `draftEdits` counts edits and
-  // `savedEdits` is the count the stored row already reflects.
+  // The draft's owner, and each unsaved field with the number of its last
+  // edit, so a save clears only the fields it sent and nobody edited since.
   const draftCompanyId = useRef<string | null>(null);
-  const draftEdits = useRef(0);
-  const savedEdits = useRef(0);
+  const editedFields = useRef(new Map<CompanyFormField, number>());
+  const editCount = useRef(0);
 
   /** هل ما زالت شركة الرابط هي الشركة التي بدأت لها العملية؟ */
   const isRouteCompany = useCallback((id: string) => sameCompanyId(id, routeCompanyId.current), []);
@@ -119,9 +93,9 @@ export function PlatformCompanyDetailPage() {
    * slow answer, or a lifecycle callback started for the previous company,
    * could land after the new one. A load is bound to the id it was called
    * with, and its answer is written only while that id is still the route's
-   * and it is the latest request. The draft is replaced only when it belongs
-   * to another company or holds no unsaved edit, checked when the answer
-   * lands, so edits typed while the request was in flight survive too.
+   * and it is the latest request. For the same company the edited fields are
+   * kept, read when the answer lands, so edits typed while the request was
+   * in flight survive too; another company gets a fresh draft.
    */
   const load = useCallback(
     async (id: string) => {
@@ -134,11 +108,16 @@ export function PlatformCompanyDetailPage() {
         setCompany(loaded);
         const draftIsOwn =
           draftCompanyId.current !== null && sameCompanyId(draftCompanyId.current, loaded.id);
-        if (!draftIsOwn || draftEdits.current === savedEdits.current) {
+        if (!draftIsOwn) {
           draftCompanyId.current = loaded.id;
-          savedEdits.current = draftEdits.current;
-          setForm(formFromCompany(loaded));
+          editedFields.current.clear();
         }
+        const edited = new Set(editedFields.current.keys());
+        setForm((current) =>
+          current && draftIsOwn
+            ? mergeLoadedCompany(current, loaded, edited)
+            : formFromCompany(loaded),
+        );
         setError(null);
       } catch (cause) {
         if (isCurrent()) setError(platformErrorMessage(t, cause));
@@ -167,8 +146,9 @@ export function PlatformCompanyDetailPage() {
   }, [companyId, load]);
 
   /** يضع قيمة حقل واحد من نموذج التعديل ويعدّه تعديلاً لم يُحفظ. */
-  function setField(field: keyof CompanyForm, value: string) {
-    draftEdits.current += 1;
+  function setField(field: CompanyFormField, value: string) {
+    editCount.current += 1;
+    editedFields.current.set(field, editCount.current);
     setForm((current) => (current ? { ...current, [field]: value } : current));
     setSaved(false);
   }
@@ -179,12 +159,13 @@ export function PlatformCompanyDetailPage() {
    * The form holds the loaded company's values; saving them under another
    * route id would write one company's details onto another. The answer is
    * applied only while the route still names the company it was sent for.
+   * Only edited fields are sent; the saved row then refreshes the others.
    */
   async function handleSave(event: React.FormEvent) {
     event.preventDefault();
     if (!form || !company || !isRouteCompany(company.id) || company.deletionStartedAt) return;
     const startedFor = companyId;
-    const editsSent = draftEdits.current;
+    const sent = new Map(editedFields.current);
 
     setSaveError(null);
     if (!form.nameAr.trim() || !form.nameEn.trim()) {
@@ -196,17 +177,15 @@ export function PlatformCompanyDetailPage() {
     try {
       const updated = await updatePlatformCompany({
         companyId,
-        nameAr: form.nameAr,
-        nameEn: form.nameEn,
-        email: emptyToNull(form.email),
-        phone: emptyToNull(form.phone),
-        whatsapp: emptyToNull(form.whatsapp),
-        addressAr: emptyToNull(form.addressAr),
-        addressEn: emptyToNull(form.addressEn),
+        ...patchFromEditedFields(form, new Set(sent.keys())),
       });
       if (!isRouteCompany(startedFor)) return;
-      savedEdits.current = editsSent;
+      for (const [field, edit] of sent) {
+        if (editedFields.current.get(field) === edit) editedFields.current.delete(field);
+      }
+      const stillEdited = new Set(editedFields.current.keys());
       setCompany((current) => (current ? { ...current, ...updated } : current));
+      setForm((draft) => (draft ? mergeLoadedCompany(draft, updated, stillEdited) : draft));
       setSaved(true);
     } catch (cause) {
       if (isRouteCompany(startedFor)) setSaveError(platformErrorMessage(t, cause));

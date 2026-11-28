@@ -52,12 +52,26 @@ export const COMPANY_STORAGE_CLEANUP_FAILED = "COMPANY_STORAGE_CLEANUP_FAILED";
 /** أقصى عدد عناصر يقرأها طلب سرد واحد أو يحذفها طلب حذف واحد. */
 const STORAGE_PAGE_SIZE = 1000;
 
+/** عميل التخزين الذي تمر به طلبات الحذف. */
+export type CompanyStorage = typeof supabaseAdmin.storage;
+
+/**
+ * عميل التخزين لحذف واحد، وآخر لحظة يجوز فيها إرسال طلب منه.
+ *
+ * `deadline` (epoch ms) is the end of a deletion attempt's cleanup budget;
+ * the private cleanup, after the company is gone, has none.
+ */
+export interface CompanyStorageScope {
+  storage: CompanyStorage;
+  deadline?: number;
+}
+
 /**
  * يرمي `COMPANY_DELETION_ATTEMPT_EXPIRED` إن انقضت ميزانية المحاولة، قبل أي طلب تخزين جديد.
  *
- * Checked before every storage call, so an attempt whose lease may run out
- * stops removing files instead of racing a cancel. No deadline means no limit
- * (the private cleanup, after the company is gone).
+ * Checked before every storage call and again when a call fails, so a call
+ * cut off at the end of the budget reports the budget rather than a storage
+ * failure. No deadline means no limit.
  */
 function assertWithinBudget(deadline: number | undefined): void {
   if (deadline !== undefined && Date.now() >= deadline) {
@@ -72,14 +86,14 @@ function assertWithinBudget(deadline: number | undefined): void {
  * entry with no `id`; the walk descends into each one.
  */
 async function collectFilePaths(
+  scope: CompanyStorageScope,
   bucket: string,
   folder: string,
-  deadline: number | undefined,
 ): Promise<string[]> {
   const paths: string[] = [];
   for (let offset = 0; ; offset += STORAGE_PAGE_SIZE) {
-    assertWithinBudget(deadline);
-    const { data, error } = await supabaseAdmin.storage
+    assertWithinBudget(scope.deadline);
+    const { data, error } = await scope.storage
       .from(bucket)
       .list(folder, { limit: STORAGE_PAGE_SIZE, offset });
     if (error) {
@@ -89,7 +103,7 @@ async function collectFilePaths(
     for (const entry of entries) {
       const path = `${folder}/${entry.name}`;
       if (entry.id === null) {
-        paths.push(...(await collectFilePaths(bucket, path, deadline)));
+        paths.push(...(await collectFilePaths(scope, bucket, path)));
       } else {
         paths.push(path);
       }
@@ -104,14 +118,14 @@ async function collectFilePaths(
  * يحذف ملفات الشركة من حاوية واحدة على دفعات.
  */
 async function removeCompanyFilesFromBucket(
+  scope: CompanyStorageScope,
   bucket: string,
   companyId: string,
-  deadline: number | undefined,
 ): Promise<void> {
-  const paths = await collectFilePaths(bucket, companyStorageFolder(companyId), deadline);
+  const paths = await collectFilePaths(scope, bucket, companyStorageFolder(companyId));
   for (let start = 0; start < paths.length; start += STORAGE_PAGE_SIZE) {
-    assertWithinBudget(deadline);
-    const { error } = await supabaseAdmin.storage
+    assertWithinBudget(scope.deadline);
+    const { error } = await scope.storage
       .from(bucket)
       .remove(paths.slice(start, start + STORAGE_PAGE_SIZE));
     if (error) {
@@ -130,18 +144,16 @@ async function removeCompanyFilesFromBucket(
  * never hold either.
  */
 async function removeFromBuckets(
+  scope: CompanyStorageScope,
   buckets: readonly string[],
   companyId: string,
-  deadline?: number,
 ): Promise<number> {
   let failures = 0;
   for (const bucket of buckets) {
     try {
-      await removeCompanyFilesFromBucket(bucket, companyId, deadline);
-    } catch (cause) {
-      if (cause instanceof Error && cause.message === COMPANY_DELETION_ATTEMPT_EXPIRED) {
-        throw cause;
-      }
+      await removeCompanyFilesFromBucket(scope, bucket, companyId);
+    } catch {
+      assertWithinBudget(scope.deadline);
       console.error(COMPANY_STORAGE_CLEANUP_FAILED, { bucket, companyId });
       failures += 1;
     }
@@ -150,19 +162,19 @@ async function removeFromBuckets(
 }
 
 /**
- * يحذف ملفات الشركة من الحاويات العامة قبل `deadline`، ويرمي `COMPANY_STORAGE_CLEANUP_FAILED` إن تعذّر شيء منها.
+ * يحذف ملفات الشركة من الحاويات العامة داخل ميزانية المحاولة، ويرمي `COMPANY_STORAGE_CLEANUP_FAILED` إن تعذّر شيء منها.
  *
  * Runs before the database delete, so a failure leaves the company in place
  * and the super admin can retry. Deleting the company while one of its public
  * files still answers its URL is the outcome this order exists to avoid.
- * `deadline` (epoch ms) ends the attempt's cleanup budget: past it no storage
- * call is issued and `COMPANY_DELETION_ATTEMPT_EXPIRED` is thrown.
+ * Past `scope.deadline` no storage call is issued and
+ * `COMPANY_DELETION_ATTEMPT_EXPIRED` is thrown.
  */
 export async function removePublicCompanyStorage(
   companyId: string,
-  deadline: number,
+  scope: Required<CompanyStorageScope>,
 ): Promise<void> {
-  if ((await removeFromBuckets(PUBLIC_COMPANY_STORAGE_BUCKETS, companyId, deadline)) > 0) {
+  if ((await removeFromBuckets(scope, PUBLIC_COMPANY_STORAGE_BUCKETS, companyId)) > 0) {
     throw new Error(COMPANY_STORAGE_CLEANUP_FAILED);
   }
 }
@@ -174,5 +186,9 @@ export async function removePublicCompanyStorage(
  * turn a finished delete into an error; the failure is logged for a sweep.
  */
 export async function removePrivateCompanyStorage(companyId: string): Promise<void> {
-  await removeFromBuckets(PRIVATE_COMPANY_STORAGE_BUCKETS, companyId);
+  await removeFromBuckets(
+    { storage: supabaseAdmin.storage },
+    PRIVATE_COMPANY_STORAGE_BUCKETS,
+    companyId,
+  );
 }

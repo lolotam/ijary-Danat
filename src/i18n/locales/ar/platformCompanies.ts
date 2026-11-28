@@ -27,7 +27,7 @@ export const platformCompanies: Record<string, string> = {
   "platformCompanies.error.COMPANY_DELETION_NOT_STARTED":
     "لم يبدأ حذف هذه الشركة بعد. ابدأ الحذف من جديد.",
   "platformCompanies.error.COMPANY_DELETION_BUSY":
-    "حذف هذه الشركة جارٍ الآن وقد يكون ما زال يحذف ملفاتها، فلا يمكن إلغاؤه بعد. حاول الإلغاء مرة أخرى بعد بضع دقائق (حتى 15 دقيقة من آخر محاولة حذف).",
+    "محاولة حذف هذه الشركة ما زالت مفتوحة وقد تكون ما زالت تحذف ملفاتها، فلا يمكن إلغاء الحذف أو إعادة محاولته الآن. حاول مرة أخرى بعد انتهاء المحاولة، أو بعد 24 ساعة إذا لم تنتهِ.",
   "platformCompanies.error.COMPANY_DELETION_ATTEMPT_EXPIRED":
     "استغرقت محاولة الحذف وقتاً أطول من المسموح فتوقفت، والشركة لم تُحذف وحذفها ما زال جارياً. أعد محاولة الحذف.",
   "platformCompanies.error.ARCHIVE_REASON_INVALID": "اكتب سبباً للأرشفة لا يزيد على 500 محرف.",

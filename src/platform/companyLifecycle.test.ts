@@ -7,12 +7,14 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
   storageFrom: vi.fn(),
+  serviceStorage: vi.fn(),
 }));
 
 vi.mock("@supabase/supabase-js", () => ({ createClient: mocks.createClient }));
 vi.mock("@tanstack/react-start/server", () => ({ getRequest: mocks.getRequest }));
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: { from: mocks.from, rpc: mocks.rpc, storage: { from: mocks.storageFrom } },
+  createServiceStorageClient: mocks.serviceStorage,
 }));
 
 import {
@@ -57,6 +59,9 @@ const BEGUN = {
   data: { company_id: COMPANY_ID, deletion_started_at: NOW, deletion_attempt_at: NOW },
   error: null,
 };
+
+/** ردّ دالة إغلاق محاولة الحذف حين تغلقها. */
+const ENDED = { data: true, error: null };
 
 /** نتيجة استدعاء RPC وهمي. */
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -139,9 +144,12 @@ describe("the platform company lifecycle operations", () => {
     });
     mocks.createClient.mockReturnValue({ rpc: mocks.callerRpc });
     mocks.callerRpc.mockResolvedValue({ data: true, error: null });
+    mocks.serviceStorage.mockImplementation(() => ({ from: mocks.storageFrom }));
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -255,7 +263,13 @@ describe("the platform company lifecycle operations", () => {
 
     it("keeps the deletion started and skips the delete when a public file cannot be removed", async () => {
       const order: string[] = [];
-      installRpc({ platform_begin_company_deletion: BEGUN }, order);
+      installRpc(
+        {
+          platform_begin_company_deletion: BEGUN,
+          platform_end_company_deletion_attempt: ENDED,
+        },
+        order,
+      );
       const calls = installFakeStorage(["landing"], order);
       const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
@@ -273,6 +287,52 @@ describe("the platform company lifecycle operations", () => {
         companyId: COMPANY_ID,
       });
       expect(JSON.stringify(log.mock.calls)).not.toContain("signed-url secret");
+      // Every request got an answer, an error one too, so the attempt is ended.
+      expect(order.at(-1)).toBe("rpc:platform_end_company_deletion_attempt");
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_end_company_deletion_attempt", {
+        p_company_id: COMPANY_ID,
+        p_attempt_at: NOW,
+      });
+    });
+
+    it("leaves the attempt open when a storage request is still unanswered at the end of the budget", async () => {
+      vi.useFakeTimers();
+      const order: string[] = [];
+      installRpc(
+        {
+          platform_begin_company_deletion: BEGUN,
+          platform_end_company_deletion_attempt: ENDED,
+        },
+        order,
+      );
+      // The storage server never answers; only the budget's abort ends the request.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_url: string, init: RequestInit) =>
+            new Promise((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+            }),
+        ),
+      );
+      mocks.storageFrom.mockImplementation(() => ({
+        list: vi.fn(async () => {
+          const [boundedFetch] = mocks.serviceStorage.mock.calls[0] as [typeof fetch];
+          try {
+            await boundedFetch("https://storage.example.test/object/list/branding");
+            return { data: [], error: null };
+          } catch {
+            return { data: null, error: { message: "aborted" } };
+          }
+        }),
+      }));
+
+      const attempt = platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" });
+      const refused = expect(attempt).rejects.toThrow(new Error(COMPANY_DELETION_ATTEMPT_EXPIRED));
+      await vi.advanceTimersByTimeAsync(COMPANY_DELETION_CLEANUP_BUDGET_MS);
+      await refused;
+
+      expect(order).toEqual(["rpc:platform_begin_company_deletion"]);
     });
 
     it("begins, removes public files, deletes, then removes private files, passing the name as typed", async () => {
@@ -281,6 +341,7 @@ describe("the platform company lifecycle operations", () => {
         {
           platform_begin_company_deletion: BEGUN,
           platform_delete_empty_company: { data: null, error: null },
+          platform_end_company_deletion_attempt: { data: false, error: null },
         },
         order,
       );
@@ -322,7 +383,13 @@ describe("the platform company lifecycle operations", () => {
 
     it("stops issuing storage calls once the attempt's cleanup budget is spent, and skips the delete", async () => {
       const order: string[] = [];
-      installRpc({ platform_begin_company_deletion: BEGUN }, order);
+      installRpc(
+        {
+          platform_begin_company_deletion: BEGUN,
+          platform_end_company_deletion_attempt: ENDED,
+        },
+        order,
+      );
       const calls = installFakeStorage([], order);
       const now = vi.spyOn(Date, "now");
       now.mockReturnValueOnce(0).mockReturnValue(COMPANY_DELETION_CLEANUP_BUDGET_MS);
@@ -331,7 +398,11 @@ describe("the platform company lifecycle operations", () => {
         platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
       ).rejects.toThrow(new Error(COMPANY_DELETION_ATTEMPT_EXPIRED));
       expect(calls).toEqual([]);
-      expect(order).toEqual(["rpc:platform_begin_company_deletion"]);
+      // No request was sent, so none is unanswered and the attempt is ended.
+      expect(order).toEqual([
+        "rpc:platform_begin_company_deletion",
+        "rpc:platform_end_company_deletion_attempt",
+      ]);
       now.mockRestore();
     });
 
@@ -354,6 +425,7 @@ describe("the platform company lifecycle operations", () => {
       installRpc({
         platform_begin_company_deletion: BEGUN,
         platform_delete_empty_company: { data: null, error: null },
+        platform_end_company_deletion_attempt: { data: false, error: null },
       });
       installFakeStorage(["backups"]);
       const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -376,6 +448,7 @@ describe("the platform company lifecycle operations", () => {
             data: null,
             error: { message: "COMPANY_DELETION_NOT_STARTED" },
           },
+          platform_end_company_deletion_attempt: ENDED,
         },
         order,
       );
@@ -403,7 +476,7 @@ describe("the platform company lifecycle operations", () => {
       });
     });
 
-    it("passes the refusal of a cancel inside an attempt's lease on as its code", async () => {
+    it("passes the refusal of a cancel during an open attempt on as its code", async () => {
       installRpc({
         platform_cancel_company_deletion: {
           data: null,

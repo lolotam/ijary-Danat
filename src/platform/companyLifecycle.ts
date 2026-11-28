@@ -1,8 +1,9 @@
 import { z } from "zod";
 
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { createServiceStorageClient, supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { CompanyStatus } from "@/integrations/supabase/database.types";
 import { parseServerInput } from "@/lib/parseServerInput";
+import { createBoundedStorageFetch } from "@/platform/boundedStorageFetch";
 import {
   COMPANY_DELETION_ATTEMPT_EXPIRED,
   COMPANY_DELETION_CLEANUP_BUDGET_MS,
@@ -216,19 +217,21 @@ export async function platformRestoreCompany(input: {
  * 1. `platform_begin_company_deletion` checks the actor, the suspension, the
  *    blockers and the typed name under the row lock, then marks the company
  *    as being deleted. From here it cannot be restored, archived or
- *    activated. A refusal here removes no file.
- *    Each begin, a retry too, renews the attempt lease and returns its time.
- * 2. Remove the public-bucket files within `COMPANY_DELETION_CLEANUP_BUDGET_MS`
- *    of calling begin (measured from before the call, so it ends before the
- *    database's lease does). A failure stops with
- *    `COMPANY_STORAGE_CLEANUP_FAILED`, a spent budget with
- *    `COMPANY_DELETION_ATTEMPT_EXPIRED`; the marker stays, so the super admin
- *    can retry (step 1 is idempotent) or, once the lease is over, cancel.
- *    Some public files may already be gone by then.
+ *    activated. A refusal here removes no file. Each begin, a retry too,
+ *    opens an attempt and returns its token; it is refused with
+ *    `COMPANY_DELETION_BUSY` while another attempt is open.
+ * 2. Remove the public-bucket files through a storage client whose every
+ *    request is bounded by `COMPANY_DELETION_CLEANUP_BUDGET_MS` from before
+ *    begin: none starts after it, and one still open then is aborted. A
+ *    failure stops with `COMPANY_STORAGE_CLEANUP_FAILED`, a spent budget
+ *    with `COMPANY_DELETION_ATTEMPT_EXPIRED`; the marker stays, so the super
+ *    admin can retry or cancel. Some public files may already be gone.
  * 3. `platform_delete_empty_company` requires the marker and this attempt's
- *    lease, re-checks everything under its locks, then purges, reserves the
+ *    token, re-checks everything under its locks, then purges, reserves the
  *    slug and audits in one transaction.
- * 4. Remove the private-bucket files, best-effort.
+ * 4. Whatever happened, the attempt is ended, but only when every storage
+ *    request got an answer from the server (see `endDeletionAttempt`).
+ * 5. Remove the private-bucket files, best-effort.
  *
  * The typed name is passed as typed: only the database compares it.
  */
@@ -253,20 +256,54 @@ export async function platformDeleteEmptyCompany(input: {
     throw new Error(COMPANY_LIFECYCLE_FAILED);
   }
 
-  await removePublicCompanyStorage(deletion.companyId, deadline);
-
-  const { error } = await supabaseAdmin.rpc("platform_delete_empty_company", {
-    p_company_id: deletion.companyId,
-    p_confirm_name: deletion.confirmName,
-    p_actor_id: admin.userId,
-    p_attempt_at: attemptAt,
-  });
-  if (error) {
-    throw new Error(lifecycleErrorCode(error.message));
+  const requests = createBoundedStorageFetch(deadline);
+  try {
+    await removePublicCompanyStorage(deletion.companyId, {
+      storage: createServiceStorageClient(requests.fetch),
+      deadline,
+    });
+    const { error } = await supabaseAdmin.rpc("platform_delete_empty_company", {
+      p_company_id: deletion.companyId,
+      p_confirm_name: deletion.confirmName,
+      p_actor_id: admin.userId,
+      p_attempt_at: attemptAt,
+    });
+    if (error) {
+      throw new Error(lifecycleErrorCode(error.message));
+    }
+  } finally {
+    requests.close();
+    if (requests.allRequestsAnswered()) {
+      await endDeletionAttempt(deletion.companyId, attemptAt);
+    }
   }
 
   await removePrivateCompanyStorage(deletion.companyId);
   return { companyId: deletion.companyId };
+}
+
+/** رمز تعذّر إغلاق محاولة حذف في قاعدة البيانات؛ يُسجَّل فقط. */
+const COMPANY_DELETION_ATTEMPT_END_FAILED = "COMPANY_DELETION_ATTEMPT_END_FAILED";
+
+/**
+ * يغلق محاولة حذف في قاعدة البيانات بعد أن أجاب خادم التخزين عن كل طلباتها، فيصبح الإلغاء أو محاولة جديدة ممكنين.
+ *
+ * Called only when every storage request got an answer: an attempt whose
+ * requests were cut off stays open, and begin and cancel wait for it to go
+ * stale (24 hours), because a client abort does not prove the storage backend
+ * stopped. A failure here is logged, not thrown: it runs in a `finally`, and
+ * throwing would hide the attempt's own outcome (or turn a finished delete
+ * into an error); the attempt then stays open until it is stale, as above.
+ * After a finished delete the company is gone and this changes nothing.
+ */
+async function endDeletionAttempt(companyId: string, attemptAt: string): Promise<void> {
+  const { error } = await supabaseAdmin.rpc("platform_end_company_deletion_attempt", {
+    p_company_id: companyId,
+    p_attempt_at: attemptAt,
+  });
+  if (error) {
+    console.error(COMPANY_DELETION_ATTEMPT_END_FAILED, { companyId });
+  }
 }
 
 /**
@@ -274,9 +311,9 @@ export async function platformDeleteEmptyCompany(input: {
  *
  * `platform_cancel_company_deletion` clears the marker and writes the
  * `company.delete_cancelled` audit row in one transaction. Public files that
- * were already removed are not brought back. Inside the latest attempt's
- * lease it refuses with `COMPANY_DELETION_BUSY`: that attempt may still be
- * removing files.
+ * were already removed are not brought back. While an attempt is open and
+ * not stale it refuses with `COMPANY_DELETION_BUSY`: that attempt may still
+ * be removing files.
  */
 export async function platformCancelCompanyDeletion(input: {
   companyId: string;

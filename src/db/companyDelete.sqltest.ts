@@ -69,6 +69,18 @@ async function cancelAsPlatform(
 }
 
 /**
+ * يغلق محاولة الحذف المفتوحة للشركة بدور `service_role`، كما يفعل الخادم بعد أن تجيب كل طلبات التخزين.
+ */
+async function endAttemptAsPlatform(client: PoolClient, companyId: string): Promise<void> {
+  await actAs(client, "service_role");
+  await client.query(
+    `select public.platform_end_company_deletion_attempt(
+       $1, (select deletion_attempt_at from public.companies where id = $1))`,
+    [companyId],
+  );
+}
+
+/**
  * يقرأ علامة بدء الحذف وأفعال التدقيق الخاصة بالحذف لشركة واحدة.
  */
 async function deletionTrail(
@@ -233,18 +245,19 @@ describe("two-phase company deletion (migrations 346, 347)", () => {
     });
   });
 
-  test("begin is idempotent: a second call keeps the first mark and writes no audit row", async () => {
+  test("begin is idempotent: a retry after the attempt ended keeps the first mark and writes no audit row", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client, { statusA: "suspended" });
       const { name_ar } = await companyNames(client, A.id);
       const actorId = await seedPlatformAdmin(client);
 
       const first = await beginAsPlatform(client, A.id, name_ar, actorId);
+      await endAttemptAsPlatform(client, A.id);
       const second = await beginAsPlatform(client, A.id, name_ar, actorId);
       await actAsSuperuser(client);
 
       expect(first.deletion_started_at).not.toBeNull();
-      expect(second).toEqual(first);
+      expect(second.deletion_started_at).toEqual(first.deletion_started_at);
       expect(await deletionTrail(client, A.id)).toEqual({
         startedAt: expect.anything(),
         actions: ["company.delete_started"],
@@ -289,14 +302,8 @@ describe("two-phase company deletion (migrations 346, 347)", () => {
       const { name_ar } = await companyNames(client, A.id);
       const actorId = await seedPlatformAdmin(client);
       await beginAsPlatform(client, A.id, name_ar, actorId);
-      await actAsSuperuser(client);
-      // Cancel waits out the attempt lease (migration 347); age the attempt past it.
-      await client.query(
-        `update public.companies
-            set deletion_attempt_at = now() - public.company_deletion_attempt_lease() - interval '1 minute'
-          where id = $1`,
-        [A.id],
-      );
+      // Cancel waits for the open attempt to end (migration 347).
+      await endAttemptAsPlatform(client, A.id);
 
       await cancelAsPlatform(client, A.id, actorId);
       await cancelAsPlatform(client, A.id, actorId);
@@ -337,7 +344,9 @@ describe("two-phase company deletion (migrations 346, 347)", () => {
     "public.platform_begin_company_deletion(uuid, text, uuid)",
     "public.platform_cancel_company_deletion(uuid, uuid)",
     "public.platform_delete_empty_company(uuid, text, uuid, timestamptz)",
+    "public.platform_end_company_deletion_attempt(uuid, timestamptz)",
     "public.company_deletion_attempt_lease()",
+    "public.company_deletion_stale_attempt()",
   ])("only service_role can execute %s", async (signature) => {
     await withRollback(async (client) => {
       const { rows } = await client.query<{ role: string; allowed: boolean }>(

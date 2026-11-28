@@ -234,12 +234,12 @@ describe("the company danger zone", () => {
     expect(button("platformCompaniesUi.delete.button").disabled).toBe(false);
   });
 
-  it("keeps the deletion in progress and says to try later when a cancel is refused as busy", async () => {
+  it("keeps the deletion in progress and says to wait for the open attempt when a cancel is refused as busy", async () => {
     const { platformCompanies: ar } = await import("@/i18n/locales/ar/platformCompanies");
     const { platformCompanies: en } = await import("@/i18n/locales/en/platformCompanies");
     const busyKey = "platformCompanies.error.COMPANY_DELETION_BUSY";
     expect(ar[busyKey]).toBeTruthy();
-    expect(en[busyKey]).toMatch(/try cancelling again in a few minutes/i);
+    expect(en[busyKey]).toMatch(/try again once the attempt ends, or after 24 hours/i);
     mocks.t.mockImplementation((key: string) => (key === busyKey ? en[busyKey] : key));
     mocks.fetchPlatformCompanyDeletion.mockResolvedValue({
       canDelete: true,

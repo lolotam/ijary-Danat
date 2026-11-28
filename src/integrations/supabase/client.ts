@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 
+import { resolveBrowserApiUrl, sessionStorageKey } from "./browserApiUrl";
 import type { Database } from "./database.types";
 
 declare global {
@@ -33,14 +34,17 @@ if (!url || !publishableKey) {
   console.warn("[supabase/client] Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY.");
 }
 
-export const supabase = createClient<Database>(
-  url ?? "http://localhost:54321",
-  publishableKey ?? "public-anon-key",
-  {
-    auth: {
-      persistSession: typeof window !== "undefined",
-      autoRefreshToken: typeof window !== "undefined",
-      detectSessionInUrl: typeof window !== "undefined",
-    },
+const configuredUrl = url ?? "http://localhost:54321";
+const requestUrl =
+  typeof window !== "undefined"
+    ? resolveBrowserApiUrl(configuredUrl, window.location.origin)
+    : configuredUrl;
+
+export const supabase = createClient<Database>(requestUrl, publishableKey ?? "public-anon-key", {
+  auth: {
+    storageKey: sessionStorageKey(configuredUrl),
+    persistSession: typeof window !== "undefined",
+    autoRefreshToken: typeof window !== "undefined",
+    detectSessionInUrl: typeof window !== "undefined",
   },
-);
+});

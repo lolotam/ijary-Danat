@@ -136,6 +136,19 @@ services:
         -e "s|__SUPABASE_SERVICE_KEY__|$${SUPABASE_SERVICE_KEY}|"
         /home/kong/kong.yml.template > /home/kong/kong.yml
         && exec /docker-entrypoint.sh kong docker-start
+    # The browser calls the API on the page's own host (src/integrations/
+    # supabase/browserApiUrl.ts): a cross-origin call to api.ijary.app paid a
+    # CORS preflight on every request, doubling the round trips to the origin.
+    # This router sends only the API path prefixes of every ijary.app host to
+    # Kong, above the company and Dokploy routers; all other paths stay on web.
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.ijary-api-same-origin.rule=(Host(`ijary.app`) || HostRegexp(`^[a-z0-9-]+\.ijary\.app$`)) && (PathPrefix(`/auth/v1/`) || PathPrefix(`/rest/v1/`) || PathPrefix(`/storage/v1/`))
+      - traefik.http.routers.ijary-api-same-origin.entrypoints=websecure
+      - traefik.http.routers.ijary-api-same-origin.tls=true
+      - traefik.http.routers.ijary-api-same-origin.priority=1000
+      - traefik.http.routers.ijary-api-same-origin.service=ijary-api-same-origin
+      - traefik.http.services.ijary-api-same-origin.loadbalancer.server.port=8000
     networks:
       - default
       - dokploy-network

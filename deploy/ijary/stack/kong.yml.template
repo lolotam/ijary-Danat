@@ -29,6 +29,7 @@ services:
       - name: cors
         config:
           origins: ['^https://([a-z0-9-]+\.)?ijary\.app$']
+          max_age: 3600
   - name: auth-v1-open-callback
     url: http://ijary-auth:9999/callback
     routes:
@@ -39,6 +40,7 @@ services:
       - name: cors
         config:
           origins: ['^https://([a-z0-9-]+\.)?ijary\.app$']
+          max_age: 3600
   - name: auth-v1-open-authorize
     url: http://ijary-auth:9999/authorize
     routes:
@@ -49,6 +51,7 @@ services:
       - name: cors
         config:
           origins: ['^https://([a-z0-9-]+\.)?ijary\.app$']
+          max_age: 3600
 
   # GoTrue accepts any JWT signed with the project secret on PUT /user,
   # including a support-session token. The app changes passwords through
@@ -64,6 +67,7 @@ services:
       - name: cors
         config:
           origins: ['^https://([a-z0-9-]+\.)?ijary\.app$']
+          max_age: 3600
       - name: request-termination
         config:
           status_code: 403
@@ -79,6 +83,7 @@ services:
       - name: cors
         config:
           origins: ['^https://([a-z0-9-]+\.)?ijary\.app$']
+          max_age: 3600
       - name: key-auth
         config:
           hide_credentials: false
@@ -97,6 +102,7 @@ services:
       - name: cors
         config:
           origins: ['^https://([a-z0-9-]+\.)?ijary\.app$']
+          max_age: 3600
       - name: key-auth
         config:
           hide_credentials: true
@@ -115,3 +121,4 @@ services:
       - name: cors
         config:
           origins: ['^https://([a-z0-9-]+\.)?ijary\.app$']
+          max_age: 3600

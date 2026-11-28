@@ -14,6 +14,11 @@ vi.mock("@/company/companyClient.server", async () =>
     await import("./notifyUserCredentials.boundary.testkit")
   ).credentialBoundaryCompanyClientModule(),
 );
+// Company-typed SMTP hosts are resolved before connecting (SSRF guard);
+// the fixture hosts do not exist, so DNS answers with one public address.
+vi.mock("node:dns/promises", () => ({
+  lookup: async () => [{ address: "93.184.215.14", family: 4 }],
+}));
 vi.mock("nodemailer", () => ({
   default: {
     createTransport: () => ({ sendMail }),

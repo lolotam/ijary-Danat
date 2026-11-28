@@ -178,7 +178,7 @@ describe("companyEmailSettings", () => {
     };
     sendWithResendMock.mockReset().mockResolvedValue({ messageId: "msg-1" });
     sendWithSmtpMock.mockReset().mockResolvedValue({ messageId: "smtp-1" });
-    dnsLookup.mockReset().mockResolvedValue([{ address: "203.0.113.10", family: 4 }]);
+    dnsLookup.mockReset().mockResolvedValue([{ address: "93.184.215.14", family: 4 }]);
   });
 
   afterEach(() => {

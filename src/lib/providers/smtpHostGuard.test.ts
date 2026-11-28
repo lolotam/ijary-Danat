@@ -33,6 +33,7 @@ describe("isForbiddenSmtpAddress", () => {
     ["192.168.1.10", true],
     ["169.254.169.254", true],
     ["100.64.0.1", true],
+    ["203.0.113.10", true],
     ["0.0.0.0", true],
     ["255.255.255.255", true],
     ["::1", true],
@@ -59,13 +60,13 @@ describe("isForbiddenSmtpAddress", () => {
 
 describe("resolveSafeSmtpAddress", () => {
   it("returns the public address a host resolves to", async () => {
-    lookup.mockResolvedValue([{ address: "203.0.113.10", family: 4 }]);
-    await expect(resolveSafeSmtpAddress("smtp.company.test", 587)).resolves.toBe("203.0.113.10");
+    lookup.mockResolvedValue([{ address: "93.184.215.14", family: 4 }]);
+    await expect(resolveSafeSmtpAddress("smtp.company.test", 587)).resolves.toBe("93.184.215.14");
   });
 
   it("refuses a name with any private answer, even beside a public one", async () => {
     lookup.mockResolvedValue([
-      { address: "203.0.113.10", family: 4 },
+      { address: "93.184.215.14", family: 4 },
       { address: "10.0.0.5", family: 4 },
     ]);
     await expect(resolveSafeSmtpAddress("mixed.company.test", 587)).rejects.toThrow(
@@ -79,7 +80,7 @@ describe("resolveSafeSmtpAddress", () => {
   });
 
   it.each([6379, 5432, 80])("refuses non-SMTP port %i", async (port) => {
-    await expect(resolveSafeSmtpAddress("203.0.113.10", port)).rejects.toThrow(
+    await expect(resolveSafeSmtpAddress("93.184.215.14", port)).rejects.toThrow(
       "SMTP_HOST_FORBIDDEN",
     );
   });

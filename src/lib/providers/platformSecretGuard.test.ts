@@ -15,7 +15,7 @@ vi.mock("nodemailer", () => ({
 }));
 // DNS is a network boundary; a public TEST-NET-3 answer keeps the host guard satisfied.
 vi.mock("node:dns/promises", () => ({
-  lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]),
+  lookup: vi.fn(async () => [{ address: "93.184.215.14", family: 4 }]),
 }));
 
 const { sendWithSmtp } = await import("@/lib/providers/smtp");
@@ -70,7 +70,7 @@ describe("provider config cannot reach platform secrets", () => {
     );
     expect(createTransport).toHaveBeenCalledWith(
       expect.objectContaining({
-        host: "203.0.113.10",
+        host: "93.184.215.14",
         tls: { servername: "smtp.company.test" },
         auth: expect.objectContaining({ pass: "own-pass" }),
       }),

@@ -12,7 +12,7 @@ import {
   type EmailSenderStatus,
 } from "@/fns/emailSender.server";
 import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
-import { configValue } from "@/lib/providers/types";
+import { configPortValue, configValue } from "@/lib/providers/types";
 
 /*
  * حالة مُرسِل البريد للشركة كما تعرضها شاشة الإعدادات: بلا أي سرّ.
@@ -94,7 +94,7 @@ function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | 
   if (!smtpRow) return undefined;
   const host = configValue(smtpRow.config, "host");
   if (!host) return undefined;
-  const portRaw = configValue(smtpRow.config, "port");
+  const portRaw = configPortValue(smtpRow.config);
   const port = portRaw ? Number(portRaw) : 587;
   const user = configValue(smtpRow.config, "user") ?? "";
   return {

@@ -178,6 +178,9 @@ export function CompanyEmailSettingsCard({
 
   const selectedOption = form.watch("option");
   const platformUnavailable = status ? !status.platformAvailable : false;
+  // Every input is locked while a save runs: the reset after it makes the
+  // submitted values the baseline, and an option picked mid-save would be lost.
+  const locked = !canSave || saving;
 
   /** يحفظ الخيار وبيانات الاعتماد عبر دالة الخادم ويعيد تصفير حقول الأسرار. */
   async function handleSave(values: EmailSettingsFormValues) {
@@ -263,7 +266,7 @@ export function CompanyEmailSettingsCard({
                       <RadioGroupItem
                         id="email-option-platform"
                         value="platform"
-                        disabled={platformUnavailable || !canSave}
+                        disabled={platformUnavailable || locked}
                         className="mt-0.5"
                       />
                       <div className="space-y-0.5">
@@ -285,7 +288,7 @@ export function CompanyEmailSettingsCard({
                       <RadioGroupItem
                         id="email-option-resend"
                         value="resend"
-                        disabled={!canSave}
+                        disabled={locked}
                         className="mt-0.5"
                       />
                       <div className="space-y-0.5">
@@ -305,7 +308,7 @@ export function CompanyEmailSettingsCard({
                       <RadioGroupItem
                         id="email-option-smtp"
                         value="smtp"
-                        disabled={!canSave}
+                        disabled={locked}
                         className="mt-0.5"
                       />
                       <div className="space-y-0.5">
@@ -326,7 +329,7 @@ export function CompanyEmailSettingsCard({
                 status={status}
                 register={form.register}
                 errors={form.formState.errors}
-                disabled={!canSave || saving}
+                disabled={locked}
               />
 
               {saveError ? (
@@ -341,7 +344,7 @@ export function CompanyEmailSettingsCard({
                 </p>
               ) : null}
 
-              <Button type="submit" disabled={!canSave || saving}>
+              <Button type="submit" disabled={locked}>
                 <Save className="size-4" />
                 <span className="ms-1.5">
                   {saving ? t("common.loading") : t("emailSender.saveButton")}

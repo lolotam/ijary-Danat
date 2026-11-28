@@ -6,6 +6,7 @@ import type {
 import {
   EMAIL_SECRET_NAMES,
   isPlatformEmailAvailable,
+  readCompanySecret,
   resolveEmailSender,
 } from "@/fns/emailSender.server";
 import { RESEND_WEBHOOK_SECRET_NAME } from "@/fns/emailSenderStatus";
@@ -17,7 +18,8 @@ import { sendWithResend } from "@/lib/providers/resend";
 import { EMAIL_SENDER_NOT_CONFIGURED } from "@/lib/providers/types";
 import { sendWithSmtp } from "@/lib/providers/smtp";
 import { resolveSafeSmtpAddresses } from "@/lib/providers/smtpHostGuard.server";
-import { encryptSecret, last4 } from "@/lib/secrets.server";
+import { encryptSecret, last4, SecretsError } from "@/lib/secrets.server";
+import { sameSvixSigningKey } from "@/lib/webhookSignature";
 
 /*
  * منطق الخادم لحفظ إعدادات إرسال البريد للشركة وإرسال رسالة الاختبار (الترحيل 344).
@@ -54,13 +56,20 @@ function buildEncryptedSecretItem(name: string, plain: string): EncryptedSecretR
   };
 }
 
+/** الأسرار المحفوظة لصف مزوّد بريد عند إصداره الحالي: أسماؤها، والصف وإصداره. */
+interface StoredEmailSecrets {
+  names: Set<string>;
+  ownerId: string | null;
+  version: number;
+}
+
 /**
  * يقرأ أسماء الأسرار المحفوظة حالياً لصف مزوّد بريد عند إصداره الحالي.
  */
-async function existingSecretNames(
+async function existingSecrets(
   companyId: string,
   provider: "resend" | "smtp",
-): Promise<Set<string>> {
+): Promise<StoredEmailSecrets> {
   const db = companyClient(companyId);
   const { data: row, error: rowError } = await db
     .from("provider_configs")
@@ -68,7 +77,9 @@ async function existingSecretNames(
     .eq("provider", provider)
     .maybeSingle();
   if (rowError) throw new Error(`Failed to read provider config: ${rowError.message}`);
-  if (!row || (row.secrets_version ?? 0) <= 0) return new Set();
+  if (!row || (row.secrets_version ?? 0) <= 0) {
+    return { names: new Set(), ownerId: null, version: 0 };
+  }
 
   const { data: secrets, error: secretsError } = await db
     .from("company_secrets")
@@ -77,7 +88,11 @@ async function existingSecretNames(
     .eq("owner_id", row.id)
     .eq("version", row.secrets_version);
   if (secretsError) throw new Error(`Failed to read stored secret names: ${secretsError.message}`);
-  return new Set((secrets ?? []).map((s) => s.name));
+  return {
+    names: new Set((secrets ?? []).map((s) => s.name)),
+    ownerId: row.id,
+    version: row.secrets_version,
+  };
 }
 
 /** ما يُرسل إلى دالة الحفظ لخيار واحد: المُرسِل، والإعداد، والأسرار المتغيّرة. */
@@ -85,6 +100,40 @@ interface EmailOptionPayload {
   fromEmail: string | null;
   config: Json;
   secrets: EncryptedSecretRpcItem[];
+  /** هل تغيّرت بايتات مفتاح توقيع الويب هوك فعلاً (وليس مجرد كتابته بشكل آخر). */
+  webhookRotated: boolean;
+}
+
+/**
+ * يحدد هل يغيّر سرّ الويب هوك المُدخل مفتاح التوقيع المحفوظ فعلاً.
+ *
+ * Compared on decoded key bytes, the way `verifySvixSignature` reads them, so
+ * adding or dropping the `whsec_` prefix does not restart the grace window or
+ * retire the real previous key. No stored key means a first setup, which has
+ * nothing to rotate away from. A stored key that cannot be decrypted counts as
+ * rotated: the previous key it points to is then unreadable too, and the
+ * webhook falls back to the current key only. A failed database read is not
+ * that case and propagates, so a transient error never retires the real
+ * previous key. Nothing about either value is logged or returned.
+ */
+async function webhookKeyChanged(
+  companyId: string,
+  stored: StoredEmailSecrets,
+  supplied: string,
+): Promise<boolean> {
+  if (!supplied || !stored.ownerId || !stored.names.has(RESEND_WEBHOOK_SECRET_NAME)) return false;
+  try {
+    const current = await readCompanySecret(
+      companyClient(companyId),
+      stored.ownerId,
+      RESEND_WEBHOOK_SECRET_NAME,
+      stored.version,
+    );
+    return current === null || !sameSvixSigningKey(current, supplied);
+  } catch (error) {
+    if (error instanceof SecretsError) return true;
+    throw error;
+  }
 }
 
 /**
@@ -100,14 +149,20 @@ function suppliedSecret(value: string | undefined): string {
 /**
  * يرفض الحفظ الأول لخيار خاص إن نقص سرّ مطلوب ولم يكن محفوظاً من قبل.
  */
-function requireSecret(supplied: string, stored: Set<string>, name: string, label: string): void {
-  if (!supplied && !stored.has(name)) {
+function requireSecret(
+  supplied: string,
+  stored: StoredEmailSecrets,
+  name: string,
+  label: string,
+): void {
+  if (!supplied && !stored.names.has(name)) {
     throw new Error(`EMAIL_SECRET_REQUIRED: ${label} is required on first setup.`);
   }
 }
 
 /**
- * يجهّز حمولة خيار Resend الخاص: المفتاح وسرّ الويب هوك المشفّران إن تغيّرا.
+ * يجهّز حمولة خيار Resend الخاص: المفتاح وسرّ الويب هوك المشفّران إن تغيّرا،
+ * وحكم تغيّر مفتاح توقيع الويب هوك فعلاً.
  */
 async function resendPayload(
   companyId: string,
@@ -115,7 +170,7 @@ async function resendPayload(
 ): Promise<EmailOptionPayload> {
   const apiKey = suppliedSecret(input.apiKey);
   const webhookSecret = suppliedSecret(input.webhookSecret);
-  const stored = await existingSecretNames(companyId, "resend");
+  const stored = await existingSecrets(companyId, "resend");
   requireSecret(apiKey, stored, EMAIL_SECRET_NAMES.resend, "Resend API key");
   requireSecret(webhookSecret, stored, RESEND_WEBHOOK_SECRET_NAME, "Resend webhook secret");
 
@@ -124,7 +179,12 @@ async function resendPayload(
   if (webhookSecret) {
     secrets.push(buildEncryptedSecretItem(RESEND_WEBHOOK_SECRET_NAME, webhookSecret));
   }
-  return { fromEmail: input.fromEmail.trim(), config: {}, secrets };
+  return {
+    fromEmail: input.fromEmail.trim(),
+    config: {},
+    secrets,
+    webhookRotated: await webhookKeyChanged(companyId, stored, webhookSecret),
+  };
 }
 
 /**
@@ -135,7 +195,7 @@ async function smtpPayload(
   input: Extract<SaveCompanyEmailSettingsInput, { option: "smtp" }>,
 ): Promise<EmailOptionPayload> {
   const password = suppliedSecret(input.password);
-  const stored = await existingSecretNames(companyId, "smtp");
+  const stored = await existingSecrets(companyId, "smtp");
   requireSecret(password, stored, EMAIL_SECRET_NAMES.smtp, "SMTP password");
   const host = input.host.trim();
   // Refused at save as well as at connect, so a forbidden host is never stored.
@@ -145,6 +205,7 @@ async function smtpPayload(
     fromEmail: input.fromEmail.trim(),
     config: { host, port: String(input.port), user: input.user.trim() },
     secrets: password ? [buildEncryptedSecretItem(EMAIL_SECRET_NAMES.smtp, password)] : [],
+    webhookRotated: false,
   };
 }
 
@@ -170,7 +231,7 @@ export async function saveCompanyEmailSettingsForCompany(
       ? await resendPayload(companyId, input)
       : input.option === "smtp"
         ? await smtpPayload(companyId, input)
-        : { fromEmail: null, config: {}, secrets: [] };
+        : { fromEmail: null, config: {}, secrets: [], webhookRotated: false };
 
   const { data, error } = await db.rpc("save_company_email_settings", {
     p_option: input.option,
@@ -178,6 +239,7 @@ export async function saveCompanyEmailSettingsForCompany(
     p_config: payload.config,
     p_secrets: payload.secrets as unknown as Json,
     p_actor_id: actorId,
+    p_webhook_rotated: payload.webhookRotated,
   });
 
   if (error) throw new Error(`Failed to save email settings: ${error.message}`);

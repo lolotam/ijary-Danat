@@ -138,6 +138,8 @@ function providerRow(
     secrets_version: 0,
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
+    webhook_previous_secret_version: null,
+    webhook_secret_rotated_at: null,
     ...overrides,
   };
 }

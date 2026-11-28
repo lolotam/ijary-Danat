@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { companyClient } from "@/company/companyClient.server";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json } from "@/integrations/supabase/database.types";
-import { constantTimeEquals, decodeBase64, hmacBase64 } from "@/lib/webhookSignature";
+import { constantTimeEquals, hmacBase64, svixSigningKey } from "@/lib/webhookSignature";
 
 /** الفارق الزمني المسموح به بين ختم الطلب وساعتنا، بالمللي ثانية. */
 const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000;
@@ -235,11 +235,8 @@ export async function verifySvixSignature(input: {
     return { reason: "stale_timestamp", valid: false };
   }
 
-  // `replace`, not `split("_")[1]`: a secret whose base64 body contained an
-  // underscore would be silently truncated to a prefix, and every signature
-  // would then mismatch for a reason no log line would explain.
-  const keyBytes = decodeBase64(secret.replace(/^whsec_/, ""));
-  if (!keyBytes?.length) return { reason: "malformed_secret", valid: false };
+  const keyBytes = svixSigningKey(secret);
+  if (!keyBytes) return { reason: "malformed_secret", valid: false };
 
   const expected = await hmacBase64(keyBytes, `${headers.id}.${headers.timestamp}.${rawBody}`);
   // The header lists space-delimited `version,signature` pairs so a secret can

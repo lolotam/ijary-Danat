@@ -1132,6 +1132,10 @@ export type ProviderConfigRow = {
   /** Which credential the row sends with: 0 = the platform's env reference, N = the company's own encrypted secret version (migration 332). */
   secrets_version: number;
   updated_at: string;
+  /** Migration 344 — Resend webhook: the secrets version holding the key before the last real rotation. */
+  webhook_previous_secret_version: number | null;
+  /** Migration 344 — when the Resend webhook signing key last actually changed; starts the grace window. */
+  webhook_secret_rotated_at: string | null;
 };
 
 export type NotificationRow = {
@@ -3577,6 +3581,8 @@ export interface Database {
           p_config: Json;
           p_secrets: Json;
           p_actor_id: string | null;
+          /** True only when the Resend webhook signing key bytes changed (not a re-spelling). */
+          p_webhook_rotated?: boolean;
         };
         Returns: Json;
       };

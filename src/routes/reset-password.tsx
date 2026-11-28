@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { getHostSignInPath, type HostSignInPath } from "@/company/hostSignIn";
 import { changeOwnPassword, confirmPasswordReset, requestPasswordReset } from "@/fns/passwordReset";
 import { useI18n } from "@/i18n/provider";
 import { supabase } from "@/integrations/supabase/client";
@@ -43,7 +44,7 @@ const DESTINATIONS = ["/admin", "/portal"] as const;
 type ResetDestination = (typeof DESTINATIONS)[number];
 
 /** صفحة الدخول التي يذهب إليها من غيّر كلمة مروره برابط البريد. */
-type SignInPath = "/auth" | "/portal/auth";
+type SignInPath = HostSignInPath | "/portal/auth";
 
 interface ResetPasswordSearch {
   token?: string;
@@ -60,6 +61,9 @@ export const Route = createFileRoute("/reset-password")({
       ? (search.next as ResetDestination)
       : undefined,
   }),
+  // The staff sign-in depends on the host: `/auth` is a 404 on the super
+  // admin host, whose sign-in is `/platform/login`.
+  loader: () => getHostSignInPath(),
   component: ResetPasswordPage,
 });
 
@@ -69,6 +73,7 @@ export const Route = createFileRoute("/reset-password")({
 function ResetPasswordPage() {
   const { t, dir } = useI18n();
   const { token, change, next } = Route.useSearch();
+  const staffSignInPath = Route.useLoaderData();
   const requestReset = useServerFn(requestPasswordReset);
   const confirmReset = useServerFn(confirmPasswordReset);
   const changeOwn = useServerFn(changeOwnPassword);
@@ -162,7 +167,7 @@ function ResetPasswordPage() {
       ? t("passwordReset.change.description")
       : t("passwordReset.request.description");
 
-  const signInPath: SignInPath = portalAccount ? "/portal/auth" : "/auth";
+  const signInPath: SignInPath = portalAccount ? "/portal/auth" : staffSignInPath;
 
   return (
     <div dir={dir} className="grid min-h-dvh place-items-center bg-muted/30 px-4 py-10">
@@ -217,7 +222,7 @@ function ResetPasswordPage() {
                 </form>
               )}
               <Button asChild variant="outline" className="w-full">
-                <Link to="/auth">{t("passwordReset.signIn")}</Link>
+                <Link to={staffSignInPath}>{t("passwordReset.signIn")}</Link>
               </Button>
             </div>
           ) : null}

@@ -55,3 +55,30 @@ export function decodeBase64(value: string): Uint8Array | null {
     return null;
   }
 }
+
+/**
+ * يستخرج بايتات مفتاح توقيع Svix (Resend) من السرّ كما حُفظ، أو null إن كان غير صالح.
+ *
+ * `replace`, not `split("_")[1]`: a secret whose base64 body contained an
+ * underscore would be silently truncated to a prefix, and every signature
+ * would then mismatch for a reason no log line would explain. The verifier and
+ * the rotation check both read the key through here, so a `whsec_` prefix or a
+ * base64url spelling never counts as a different key.
+ */
+export function svixSigningKey(secret: string): Uint8Array | null {
+  const bytes = decodeBase64(secret.replace(/^whsec_/, ""));
+  return bytes?.length ? bytes : null;
+}
+
+/**
+ * هل يحمل السرّان مفتاح التوقيع نفسه بعد فكّ ترميزهما؟
+ *
+ * Two secrets that do not decode are compared as typed, so an unreadable value
+ * that the user replaced still counts as a change.
+ */
+export function sameSvixSigningKey(left: string, right: string): boolean {
+  const a = svixSigningKey(left);
+  const b = svixSigningKey(right);
+  if (!a || !b) return left === right;
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}

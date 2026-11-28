@@ -4,6 +4,7 @@ import { companyClient } from "@/company/companyClient.server";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json, LocaleCode, Tables } from "@/integrations/supabase/database.types";
 import {
+  configPortValue,
   configValue,
   DECRYPTED_SECRET_KEY,
   EmailSenderNotConfiguredError,
@@ -224,7 +225,7 @@ export function ownRowUsable(row: EmailProviderRow): boolean {
   if (!row.is_enabled || (row.secrets_version ?? 0) <= 0) return false;
   if (row.provider !== "smtp") return true;
   if (!configValue(row.config, "host")) return false;
-  return Boolean(configValue(row.config, "port")) || !configValue(row.config, "port_env");
+  return Boolean(configPortValue(row.config)) || !configValue(row.config, "port_env");
 }
 
 /**

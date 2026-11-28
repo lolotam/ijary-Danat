@@ -193,6 +193,21 @@ export function configValue(config: Json, key: string): string | null {
 }
 
 /**
+ * يقرأ منفذ SMTP من الإعداد نصّاً، سواء حُفظ رقماً JSON أو نصّاً غير فارغ.
+ *
+ * The save path writes the port as a string, but legacy rows hold a JSON
+ * number. Migration 344's backfill counts both as a typed port, so the
+ * resolver and the transport read both the same way; any other key keeps the
+ * string-only rule of `configValue`.
+ */
+export function configPortValue(config: Json): string | null {
+  if (!config || Array.isArray(config) || typeof config !== "object") return null;
+  const value = config.port;
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
+  return configValue(config, "port");
+}
+
+/**
  * يطبّع رقم المستلم إلى أرقام دولية، مع افتراض الكويت للجوّالات المحلية.
  *
  * Providers address recipients in E.164. The rule itself lives in

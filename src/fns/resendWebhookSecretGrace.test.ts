@@ -58,12 +58,12 @@ describe("selectVerifiableSecrets (company Resend webhook rotation)", () => {
     expect(selectVerifiableSecrets(rows, 4, NOW)).toEqual(["whsec_new"]);
   });
 
-  it("uses the newest readable older key when an older version was skipped as unreadable", () => {
-    // v2 failed to decrypt and is absent; v1 is the newest readable distinct key.
+  it("accepts only the current key when the version before it is unreadable, never an older retired one", () => {
+    // v2 failed to decrypt and is absent; v1 is a retired key that must not come back.
     const rows = [
       secret(3, "whsec_new", 1_000),
       { version: 1, value: "whsec_first", created_at: OLD },
     ];
-    expect(selectVerifiableSecrets(rows, 3, NOW)).toEqual(["whsec_new", "whsec_first"]);
+    expect(selectVerifiableSecrets(rows, 3, NOW)).toEqual(["whsec_new"]);
   });
 });

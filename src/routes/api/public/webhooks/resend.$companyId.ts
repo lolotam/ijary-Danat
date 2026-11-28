@@ -40,23 +40,30 @@ export interface DecryptedWebhookSecret {
  * skipped rather than treated as the previous key, so they never retire the
  * prior distinct one. The grace window starts when the current value first
  * appeared: the oldest of the consecutive versions that hold it.
+ *
+ * The walk goes one version at a time and stops at the first version that is
+ * missing (unreadable or absent): skipping past a gap could land on a key
+ * that was retired long ago, so a gap fails closed to the current key only.
  */
 export function selectVerifiableSecrets(
   rows: DecryptedWebhookSecret[],
   currentVersion: number,
   now: number,
 ): string[] {
-  const current = rows.find((row) => row.version === currentVersion);
+  const byVersion = new Map(rows.map((row) => [row.version, row]));
+  const current = byVersion.get(currentVersion);
   if (!current) return [];
-  const older = rows
-    .filter((row) => row.version < currentVersion)
-    .sort((a, b) => b.version - a.version);
   let introducedAt = current.created_at;
-  const previous = older.find((row) => {
-    if (row.value !== current.value) return true;
+  let previous: DecryptedWebhookSecret | undefined;
+  for (let v = currentVersion - 1; v >= 1; v -= 1) {
+    const row = byVersion.get(v);
+    if (!row) break;
+    if (row.value !== current.value) {
+      previous = row;
+      break;
+    }
     introducedAt = row.created_at;
-    return false;
-  });
+  }
   const inGrace = now - Date.parse(introducedAt) < PREVIOUS_WEBHOOK_SECRET_GRACE_MS;
   return previous && inGrace ? [current.value, previous.value] : [current.value];
 }

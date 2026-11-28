@@ -3,7 +3,11 @@ import type {
   SaveCompanyEmailSettingsInput,
   SendCompanyTestEmailInput,
 } from "@/fns/companyEmailSettings";
-import { EMAIL_SECRET_NAMES, resolveEmailSender } from "@/fns/emailSender.server";
+import {
+  EMAIL_SECRET_NAMES,
+  isPlatformEmailAvailable,
+  resolveEmailSender,
+} from "@/fns/emailSender.server";
 import { RESEND_WEBHOOK_SECRET_NAME } from "@/fns/emailSenderStatus";
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Json } from "@/integrations/supabase/database.types";
@@ -23,9 +27,6 @@ import { encryptSecret, last4 } from "@/lib/secrets.server";
 
 /** الحد الأقصى لرسائل الاختبار في الساعة لكل شركة. */
 const TEST_EMAIL_HOURLY_LIMIT = 5;
-
-/** ساعة واحدة بالمللي ثانية لحساب نافذة حدّ رسائل الاختبار. */
-const ONE_HOUR_MS = 60 * 60 * 1000;
 
 interface EncryptedSecretRpcItem {
   name: string;
@@ -156,6 +157,11 @@ export async function saveCompanyEmailSettingsForCompany(
   actorId: string,
   input: SaveCompanyEmailSettingsInput,
 ): Promise<{ option: "platform" | "resend" | "smtp"; secretsVersion: number }> {
+  // Switching to an unavailable platform sender would disable the working
+  // own provider and leave the company with no sender at all.
+  if (input.option === "platform" && !isPlatformEmailAvailable()) {
+    throw new Error("PLATFORM_EMAIL_UNAVAILABLE");
+  }
   const db = companyClient(companyId);
   const payload: EmailOptionPayload =
     input.option === "resend"
@@ -250,20 +256,22 @@ export async function sendCompanyTestEmailForCompany(
   input: SendCompanyTestEmailInput,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = companyClient(companyId);
-  const oneHourAgo = new Date(Date.now() - ONE_HOUR_MS).toISOString();
-
-  const { count, error: countError } = await db
-    .from("audit_logs")
-    .select("id", { count: "exact", head: true })
-    .eq("action", "email_settings.test")
-    .gte("created_at", oneHourAgo);
-  if (countError) throw new Error(`Rate limit check failed: ${countError.message}`);
-  if ((count ?? 0) >= TEST_EMAIL_HOURLY_LIMIT) {
-    throw new Error("EMAIL_TEST_RATE_LIMITED");
-  }
-
   const sender = await resolveEmailSender({ companyId, locale: "ar" });
   const provider = sender.providers[0];
+
+  // Count and reservation run in one locked transaction, so a burst of
+  // concurrent requests cannot all pass the hourly limit.
+  const { error: reserveError } = await db.rpc("reserve_company_email_test", {
+    p_to: input.to,
+    p_option: sender.option,
+    p_limit: TEST_EMAIL_HOURLY_LIMIT,
+  });
+  if (reserveError) {
+    if (reserveError.message.includes("EMAIL_TEST_RATE_LIMITED")) {
+      throw new Error("EMAIL_TEST_RATE_LIMITED");
+    }
+    throw new Error(`Rate limit reservation failed: ${reserveError.message}`);
+  }
 
   let ok = false;
   let errorMessage: string | undefined;

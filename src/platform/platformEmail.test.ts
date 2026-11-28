@@ -20,16 +20,13 @@ vi.mock("./requirePlatformAdmin.server", () => ({
 
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: {
+    rpc: async (fn: string, args: { p_limit: number }) =>
+      fn === "reserve_platform_email_test" && mocks.recentCount >= args.p_limit
+        ? { error: { message: "EMAIL_TEST_RATE_LIMITED" } }
+        : { error: null },
     from: (table: string) => {
       mocks.from(table);
       return {
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              gte: async () => ({ count: mocks.recentCount, error: null }),
-            }),
-          }),
-        }),
         insert: async (payload: unknown) => {
           mocks.writes.push({ table, op: "insert", payload });
           return { error: null };

@@ -3296,6 +3296,16 @@ export interface Database {
         Args: { p_contract_id: string; p_hide_from_portal: boolean };
         Returns: ContractRow;
       };
+      /** Migration 344 — locks, counts and reserves one company test-email slot, or raises `EMAIL_TEST_RATE_LIMITED`. */
+      reserve_company_email_test: {
+        Args: { p_to: string; p_option: string; p_limit: number };
+        Returns: undefined;
+      };
+      /** Migration 344 — the same reservation for a platform admin's test send. */
+      reserve_platform_email_test: {
+        Args: { p_actor_id: string; p_to: string; p_limit: number };
+        Returns: undefined;
+      };
       /** Migration 344 — atomic save of the company email option and its encrypted secrets. */
       save_company_email_settings: {
         Args: {

@@ -94,6 +94,7 @@ describe("CompanyEmailSettingsCard", () => {
       from: '"Danat" <noreply@ijary.app>',
       replyTo: "info@danat.kw",
       configured: true,
+      platformAvailable: true,
       last4: {},
     });
     await settle();
@@ -114,6 +115,7 @@ describe("CompanyEmailSettingsCard", () => {
       from: null,
       replyTo: "info@danat.kw",
       configured: false,
+      platformAvailable: false,
       last4: {},
     });
     await settle();
@@ -134,6 +136,7 @@ describe("CompanyEmailSettingsCard", () => {
         from: "billing@company.kw",
         replyTo: "info@company.kw",
         configured: true,
+        platformAvailable: true,
         last4: { apiKey: "9876", webhookSecret: "4321" },
         webhookPath: "/api/public/webhooks/resend/company-1",
       },
@@ -203,6 +206,7 @@ describe("CompanyEmailSettingsCard", () => {
         from: '"Danat" <noreply@ijary.app>',
         replyTo: "info@danat.kw",
         configured: true,
+        platformAvailable: true,
         last4: {},
       });
       await settle();
@@ -233,6 +237,7 @@ describe("CompanyEmailSettingsCard", () => {
       from: "billing@company.kw",
       replyTo: null,
       configured: true,
+      platformAvailable: true,
       last4: { password: "abcd" },
       smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
     });
@@ -252,5 +257,49 @@ describe("CompanyEmailSettingsCard", () => {
 
     expect(mocks.saveCompanyEmailSettings).not.toHaveBeenCalled();
     expect(container.textContent).toContain(dictionaries.ar["emailSender.error.invalidPort"]);
+  });
+
+  it("shows the webhook URL as soon as Resend is picked, before the first Resend save", async () => {
+    mount({
+      option: "platform",
+      mode: "platform",
+      from: '"Danat" <noreply@ijary.app>',
+      replyTo: null,
+      configured: true,
+      platformAvailable: true,
+      last4: {},
+      webhookPath: "/api/public/webhooks/resend/company-1",
+    });
+    await settle();
+
+    const resendRadio = container.querySelector("#email-option-resend") as HTMLButtonElement;
+    await act(async () => {
+      resendRadio.click();
+    });
+    await settle();
+
+    const webhookUrlInput = container.querySelector(
+      "#email-resend-webhook-url",
+    ) as HTMLInputElement | null;
+    expect(webhookUrlInput?.value).toBe(
+      `${window.location.origin}/api/public/webhooks/resend/company-1`,
+    );
+  });
+
+  it("disables the platform option for a company on its own sender when the platform is down", async () => {
+    mount({
+      option: "smtp",
+      mode: "own",
+      from: "billing@company.kw",
+      replyTo: null,
+      configured: true,
+      platformAvailable: false,
+      last4: { password: "abcd" },
+      smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
+    });
+    await settle();
+
+    const platformRadio = container.querySelector("#email-option-platform") as HTMLButtonElement;
+    expect(platformRadio.disabled).toBe(true);
   });
 });

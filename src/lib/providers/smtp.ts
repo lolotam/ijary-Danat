@@ -79,7 +79,10 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
     host: connectHost,
     port,
     secure: port === 465,
-    ...(companyTypedHost ? { tls: { servername: host } } : {}),
+    // A company server must upgrade with STARTTLS on the other ports: without
+    // it nodemailer would send the password and the mail (reset codes
+    // included) in plaintext to a server that does not offer TLS.
+    ...(companyTypedHost ? { tls: { servername: host }, requireTLS: port !== 465 } : {}),
     auth: user && pass ? { user, pass } : undefined,
     // nodemailer's defaults are 2 minutes to connect and 10 minutes of socket
     // silence, long enough to stall the whole notification drain (audit H13).

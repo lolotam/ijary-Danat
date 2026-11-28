@@ -140,6 +140,11 @@ vi.mock("@/company/companyClient.server", () => {
       if (fn === "save_company_email_settings") {
         return { data: { option: args.p_option, secrets_version: 1 }, error: null };
       }
+      if (fn === "reserve_company_email_test") {
+        return state.auditLogsCount >= Number(args.p_limit)
+          ? { data: null, error: { message: "EMAIL_TEST_RATE_LIMITED" } }
+          : { data: null, error: null };
+      }
       return { data: "audit-id-1", error: null };
     },
   };
@@ -214,6 +219,14 @@ describe("companyEmailSettings", () => {
     );
   });
 
+  it("refuses to switch to the platform sender while it is unavailable, keeping the own sender", async () => {
+    vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "");
+    await expect(saveCompanyEmailSettings({ data: { option: "platform" } })).rejects.toThrow(
+      "PLATFORM_EMAIL_UNAVAILABLE",
+    );
+    expect(state.rpcCalls.some((call) => call.fn === "save_company_email_settings")).toBe(false);
+  });
+
   it("requires every secret on first setup of resend or smtp", async () => {
     await expect(
       saveCompanyEmailSettings({
@@ -284,6 +297,14 @@ describe("companyEmailSettings", () => {
     expect(secrets[0].name).toBe("api_key");
   });
 
+  it("refuses a test send without users.update, before anything is sent (D1)", async () => {
+    state.permissions = new Set(["settings.integrations"]);
+    await expect(sendCompanyTestEmail({ data: { to: "admin@bayt.test" } })).rejects.toThrow(
+      /test email/i,
+    );
+    expect(sendWithResendMock).not.toHaveBeenCalled();
+  });
+
   it("enforces the 5/hour rate limit on sendCompanyTestEmail", async () => {
     state.auditLogsCount = 5;
     await expect(sendCompanyTestEmail({ data: { to: "admin@bayt.test" } })).rejects.toThrow(
@@ -297,6 +318,10 @@ describe("companyEmailSettings", () => {
     expect(okRes).toEqual({ ok: true });
     expect(sendWithResendMock).toHaveBeenCalledTimes(1);
     expect(state.rpcCalls[0]).toMatchObject({
+      fn: "reserve_company_email_test",
+      args: { p_to: "admin@bayt.test", p_option: "resend", p_limit: 5 },
+    });
+    expect(state.rpcCalls[1]).toMatchObject({
       fn: "write_audit",
       args: {
         p_action: "email_settings.test",
@@ -310,7 +335,7 @@ describe("companyEmailSettings", () => {
     const failRes = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
     expect(failRes.ok).toBe(false);
     expect(failRes.error).not.toContain("re_secret_abc123");
-    expect(state.rpcCalls[1]).toMatchObject({
+    expect(state.rpcCalls[3]).toMatchObject({
       fn: "write_audit",
       args: {
         p_action: "email_settings.test",

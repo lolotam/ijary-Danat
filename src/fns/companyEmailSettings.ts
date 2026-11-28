@@ -86,5 +86,12 @@ export const sendCompanyTestEmail = createServerFn({ method: "POST" })
       attempted: "email_settings.test",
       refusal: "Forbidden: you do not have permission to send a test email.",
     });
+    // D1 parity with save: the test sends through the saved sender, which can
+    // carry reset codes, so the same pair of permissions guards it.
+    await requirePermission(context, {
+      code: "users.update",
+      attempted: "email_settings.test",
+      refusal: "Forbidden: you do not have permission to send a test email.",
+    });
     return sendCompanyTestEmailForCompany(requireRequestCompany().id, context.userId, data);
   });

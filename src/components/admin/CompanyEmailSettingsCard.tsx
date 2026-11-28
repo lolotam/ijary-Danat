@@ -108,6 +108,8 @@ function mapSaveError(error: unknown, t: (key: string) => string): string {
   if (raw.includes("EMAIL_SECRET_REQUIRED")) return t("emailSender.error.secretRequired");
   if (raw.includes("SMTP_HOST_FORBIDDEN")) return t("emailSender.error.hostForbidden");
   if (raw.includes("SMTP_PORT_NOT_ALLOWED")) return t("emailSender.error.invalidPort");
+  if (raw.includes("PLATFORM_EMAIL_UNAVAILABLE"))
+    return t("emailSender.option.platformUnavailable");
   return raw || t("common.error");
 }
 
@@ -164,11 +166,15 @@ export function CompanyEmailSettingsCard({
   }, [form, status]);
 
   const selectedOption = form.watch("option");
-  const platformUnavailable = status?.reason === "platform_unavailable";
+  const platformUnavailable = status ? !status.platformAvailable : false;
 
   /** يحفظ الخيار وبيانات الاعتماد عبر دالة الخادم ويعيد تصفير حقول الأسرار. */
   async function handleSave(values: EmailSettingsFormValues) {
     setSaveError(null);
+    if (values.option === "platform" && platformUnavailable) {
+      setSaveError(t("emailSender.option.platformUnavailable"));
+      return;
+    }
     setSaving(true);
     try {
       await saveCompanyEmailSettings({ data: buildSavePayload(values) });

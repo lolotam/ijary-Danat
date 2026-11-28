@@ -155,7 +155,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       last4: {},
     });
     expect(status.reason).toBeUndefined();
-    expect(status.webhookPath).toBeUndefined();
+    expect(status.webhookPath).toBe(`/api/public/webhooks/resend/${COMPANY_ID}`);
 
     const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
     expect(resolved.mode).toBe("platform");
@@ -216,6 +216,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       from: "billing@bayt.test",
       replyTo: "hello@bayt.test",
       configured: true,
+      platformAvailable: false,
       last4: { apiKey: "9876", webhookSecret: "1234" },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
@@ -253,8 +254,10 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       from: "mail@bayt.test",
       replyTo: "hello@bayt.test",
       configured: true,
+      platformAvailable: false,
       last4: { password: "4321" },
       smtp: { host: "smtp.bayt.test", port: 587, user: "mailer@bayt.test" },
+      webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
 
     const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
@@ -263,6 +266,29 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     expect((resolved.providers[0].config as Record<string, unknown>)[DECRYPTED_SECRET_KEY]).toBe(
       "super_smtp_pass_4321",
     );
+  });
+
+  it("drops env references from a company SMTP row so its sends stay on the SSRF-guarded path", async () => {
+    db.company.email_sending_option = "smtp";
+    db.providerConfigs = [
+      {
+        id: "pc-smtp",
+        company_id: COMPANY_ID,
+        provider: "smtp",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "mail@bayt.test",
+        config: { host_env: "SMTP_HOST", port_env: "SMTP_PORT", user: "mailer@bayt.test" },
+        secrets_version: 1,
+      },
+    ];
+    storeEncryptedSecret("pc-smtp", "password", "super_smtp_pass_4321", 1);
+
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
+    const config = resolved.providers[0].config as Record<string, unknown>;
+    expect(config).not.toHaveProperty("host_env");
+    expect(config).not.toHaveProperty("port_env");
+    expect(config.user).toBe("mailer@bayt.test");
   });
 
   it("returns own_not_configured and does not fall back to platform or env secret_env", async () => {

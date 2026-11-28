@@ -100,4 +100,26 @@ describe("sendWithSmtp with a company-typed host", () => {
     ).rejects.toThrow("SMTP_HOST_FORBIDDEN");
     expect(createTransport).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [587, { secure: false, requireTLS: true }],
+    [2525, { secure: false, requireTLS: true }],
+    [465, { secure: true, requireTLS: false }],
+  ])("port %i pins the vetted address and never falls back to plaintext", async (port, tls) => {
+    lookup.mockResolvedValue([{ address: "93.184.215.14", family: 4 }]);
+    await sendWithSmtp({
+      config: { host: "smtp.company.test", port: String(port), [DECRYPTED_SECRET_KEY]: "pw" },
+      from: "a@company.test",
+      to: ["b@company.test"],
+      subject: "s",
+      body: "<p>x</p>",
+    } as never);
+    expect(createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: "93.184.215.14",
+        tls: { servername: "smtp.company.test" },
+        ...tls,
+      }),
+    );
+  });
 });

@@ -203,6 +203,13 @@ generic "الرمز غير صحيح أو منتهي".
   sender (email) or active WhatsApp provider (WhatsApp, respecting the WhatsApp
   quota), not through the notifications outbox, so the code is never persisted.
   A send failure returns the generic error and is logged without the code.
+- Timing (review of PR A): a real send waits for the provider while a decoy
+  does no delivery work, so response time alone could reveal that an account
+  exists. Every request-a-code response (real, decoy, refused) is therefore
+  padded to the same floor (`RESET_RESPONSE_FLOOR_MS`, 1500 ms, above the
+  provider timeout's typical success time); a real send slower than the floor
+  is logged. The residual signal (a provider slower than the floor) is
+  accepted.
 
 ### B7. MFA is never bypassed
 
@@ -265,7 +272,12 @@ Allowed only when **all** hold:
 Implementation: `public.platform_delete_empty_company(p_company_id uuid,
 p_confirm_name text)` — `security definer`, owned by the migration owner,
 `execute` granted to `service_role` only, revoked from everyone else. In one
-transaction it re-checks the three conditions (locking the company row),
+transaction it re-checks the three conditions (locking the company row
+`for update`; every contract, invoice and payment row references
+`companies(id)`, and an insert of a referencing row takes `for key share` on
+that row, which conflicts with `for update`, so a concurrent writer waits for
+the delete and then fails its FK check — no blocker can commit between the
+check and the purge),
 deletes every company-scoped row (all `public` tables with a `company_id`
 column, in an order that satisfies FKs), deletes the company's auth users
 (profiles of that company — staff and renters; never a platform admin), adds the
@@ -325,10 +337,17 @@ tests assert that this function is the only `public` function that deletes from
   credential of that user: all open code requests and all
   `password_reset_tokens` (`revokeOpenTokens`); the link flow
   (`confirmPasswordReset`) also invalidates open code requests.
-- **D7 (B5).** Confirm order: atomic consume (row lock) → GoTrue password
-  update; if the GoTrue update fails the consume is compensated
-  (`consumed_at = null`, attempt not counted) so the user can retry within the
-  10 minutes. Session revocation / flag clear / audit failures after the
+- **D7 (B5).** Confirm order: per-user `pg_advisory_xact_lock` on the user
+  id (shared by the code flow and `confirmPasswordReset`, so two confirmations
+  for one user never run their password updates concurrently) → atomic consume
+  (row lock, which also invalidates the user's other open requests) → GoTrue
+  password update. The consume is compensated (`consumed_at = null`, attempt
+  not counted) **only** on a definitive GoTrue rejection (a 4xx such as a
+  password-policy error), and only if no other reset of that user succeeded
+  since (the compensation checks `password_reset_events`). A timeout, network
+  error or 5xx is ambiguous: the request stays consumed, the user requests a
+  new code, and the outcome is audited as `…ambiguous`. Session revocation /
+  flag clear / audit failures after the
   password changed are logged and audited as `…success` with
   `cleanup_failed: true`; the response is still success.
 - **D8 (C3).** `company_subscriptions` has an immutability trigger raising on

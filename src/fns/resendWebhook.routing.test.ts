@@ -159,7 +159,13 @@ const SECRET_A_V1 = `whsec_${randomBytes(24).toString("base64")}`;
 const SECRET_A_V2 = `whsec_${randomBytes(24).toString("base64")}`;
 const SECRET_B_V1 = `whsec_${randomBytes(24).toString("base64")}`;
 
-function seedSecret(companyId: string, ownerId: string, secret: string, version: number) {
+function seedSecret(
+  companyId: string,
+  ownerId: string,
+  secret: string,
+  version: number,
+  createdAt = new Date().toISOString(),
+) {
   const enc = encryptSecret(secret);
   store.secrets.push({
     company_id: companyId,
@@ -172,6 +178,7 @@ function seedSecret(companyId: string, ownerId: string, secret: string, version:
     auth_tag: encodeByteaHex(enc.authTag),
     key_version: enc.keyVersion,
     last4: secret.slice(-4),
+    created_at: createdAt,
   });
 }
 
@@ -295,6 +302,35 @@ describe("Resend webhook routing & D14 secret rotation", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: true, applied: true });
     expect(store.notifications[0].state).toBe("needs_review");
+  });
+
+  it("company route refuses the previous secret once the 72h grace window has passed", async () => {
+    store.providerConfigs.push({
+      id: "pc-a",
+      company_id: COMPANY_A,
+      provider: "resend",
+      is_enabled: true,
+      secrets_version: 2,
+    });
+    seedSecret(COMPANY_A, "pc-a", SECRET_A_V1, 1, "2026-01-01T00:00:00Z");
+    seedSecret(COMPANY_A, "pc-a", SECRET_A_V2, 2, "2026-01-02T00:00:00Z");
+    store.notifications.push({
+      id: "notif-a-old",
+      company_id: COMPANY_A,
+      state: "sent",
+      provider_message_id: "em_a_old",
+      failure_reason: null,
+    });
+
+    const req = signedWebhookRequest(
+      `https://ijary.app/api/public/webhooks/resend/${COMPANY_A}`,
+      SECRET_A_V1,
+      "em_a_old",
+      "svix_a_old",
+    );
+    const res = await handleCompanyResendWebhook(req, COMPANY_A);
+    expect(res.status).toBe(401);
+    expect(store.notifications[0].state).toBe("sent");
   });
 
   it("company B's webhook event never touches company A's notification row", async () => {

@@ -18,8 +18,18 @@
 --     RLS cannot limit columns, so a dedicated trigger refuses the browser
 --     roles, the same way `tg_companies_guard_platform_columns` does for the
 --     platform columns.
+--   - The same holds for the `resend` / `smtp` rows of `provider_configs`:
+--     `provider_configs_admin_all` admits any `settings.integrations` holder,
+--     which would let staff without `users.update` point the company's mail
+--     (and the reset codes it carries) at their own server, skipping D1. A
+--     trigger refuses browser-role writes to those rows; the server saves them
+--     through `save_company_email_settings` as `company_service`.
 --
 -- Rollback:
+--   drop function if exists public.reserve_platform_email_test(uuid, text, int);
+--   drop function if exists public.reserve_company_email_test(text, text, int);
+--   drop trigger if exists provider_configs_guard_email_rows on public.provider_configs;
+--   drop function if exists public.tg_provider_configs_guard_email_rows();
 --   drop trigger if exists companies_guard_email_sending_option on public.companies;
 --   drop function if exists public.tg_companies_guard_email_sending_option();
 --   alter table public.companies drop column if exists email_sending_option;
@@ -76,6 +86,44 @@ drop trigger if exists companies_guard_email_sending_option on public.companies;
 create trigger companies_guard_email_sending_option
   before update on public.companies
   for each row execute function public.tg_companies_guard_email_sending_option();
+
+/*
+ * يمنع أدوار المتصفح من إنشاء أو تعديل أو حذف صفوف مزوّدي البريد (`resend` / `smtp`)
+ * مباشرة؛ الحفظ يمرّ فقط عبر دالة الخادم التي تشترط `settings.integrations` و`users.update`.
+ *
+ * Reads the request role like `tg_companies_guard_email_sending_option`. The
+ * email-primary trigger only cascades from an email row write, so it never
+ * reaches here from a WhatsApp edit.
+ */
+create or replace function public.tg_provider_configs_guard_email_rows()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(
+    nullif(nullif(current_setting('role', true), 'none'), ''),
+    nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '')
+  );
+  v_provider text := case when tg_op = 'DELETE' then old.provider::text else new.provider::text end;
+begin
+  if coalesce(v_role, '') in ('anon', 'authenticated')
+     and (v_provider in ('resend', 'smtp')
+          or (tg_op = 'UPDATE' and old.provider::text in ('resend', 'smtp')))
+  then
+    raise exception 'EMAIL_OPTION_SERVER_ONLY: email provider settings are saved by the server'
+      using errcode = '42501';
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
+
+revoke execute on function public.tg_provider_configs_guard_email_rows() from public, anon;
+
+drop trigger if exists provider_configs_guard_email_rows on public.provider_configs;
+create trigger provider_configs_guard_email_rows
+  before insert or update or delete on public.provider_configs
+  for each row execute function public.tg_provider_configs_guard_email_rows();
 
 ------------------------------------------------------------
 -- Backfill: keep companies that already send through their own provider
@@ -235,3 +283,79 @@ revoke execute on function public.save_company_email_settings(text, text, jsonb,
   from public, anon, authenticated;
 grant execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid)
   to company_service;
+
+------------------------------------------------------------
+-- Test-send quota: reserve a slot atomically before contacting the provider
+------------------------------------------------------------
+
+-- A count followed by a post-send audit write lets a burst of concurrent
+-- requests all pass the count. Each reservation takes a transaction-scoped
+-- advisory lock keyed by its scope, counts the attempt rows of the last hour
+-- and writes its own attempt row in the same transaction, so at most
+-- `p_limit` sends start per hour. Refused attempts write nothing.
+
+/*
+ * يحجز محاولة إرسال بريد اختبار للشركة الحالية بحد `p_limit` في الساعة، أو يرفع
+ * `EMAIL_TEST_RATE_LIMITED`.
+ */
+create or replace function public.reserve_company_email_test(p_to text, p_option text, p_limit int)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_company uuid := public.current_company_id();
+  v_count int;
+begin
+  if v_company is null then
+    raise exception 'COMPANY_REQUIRED' using errcode = '42501';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('email_test:company:' || v_company::text));
+  select count(*) into v_count
+    from public.audit_logs
+   where company_id = v_company
+     and action = 'email_settings.test.attempt'
+     and created_at >= now() - interval '1 hour';
+  if v_count >= p_limit then
+    raise exception 'EMAIL_TEST_RATE_LIMITED' using errcode = 'P0001';
+  end if;
+  perform public.write_audit(
+    'email_settings.test.attempt', 'company', v_company, null,
+    jsonb_build_object('to', p_to, 'option', p_option), 'success'
+  );
+end;
+$$;
+
+revoke execute on function public.reserve_company_email_test(text, text, int) from public, anon, authenticated;
+grant execute on function public.reserve_company_email_test(text, text, int) to company_service;
+
+/*
+ * يحجز محاولة إرسال بريد اختبار من مُرسِل المنصة لمشرف المنصة بحد `p_limit` في الساعة،
+ * أو يرفع `EMAIL_TEST_RATE_LIMITED`.
+ */
+create or replace function public.reserve_platform_email_test(p_actor_id uuid, p_to text, p_limit int)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_count int;
+begin
+  perform pg_advisory_xact_lock(hashtext('email_test:platform:' || p_actor_id::text));
+  select count(*) into v_count
+    from public.platform_audit_log
+   where actor_id = p_actor_id
+     and action = 'platform.email.test.attempt'
+     and created_at >= now() - interval '1 hour';
+  if v_count >= p_limit then
+    raise exception 'EMAIL_TEST_RATE_LIMITED' using errcode = 'P0001';
+  end if;
+  insert into public.platform_audit_log (actor_id, action, entity, after)
+  values (p_actor_id, 'platform.email.test.attempt', 'platform_email', jsonb_build_object('to', p_to));
+end;
+$$;
+
+revoke execute on function public.reserve_platform_email_test(uuid, text, int) from public, anon, authenticated, company_service;
+grant execute on function public.reserve_platform_email_test(uuid, text, int) to service_role;

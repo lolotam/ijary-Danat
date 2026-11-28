@@ -79,6 +79,8 @@ export interface EmailSenderStatus {
   replyTo: string | null;
   /** هل المُرسّل المختار جاهز للإرسال فعلاً. */
   configured: boolean;
+  /** هل مُرسِل المنصة (Resend) متاح الآن، أيّاً كان الخيار المحفوظ. */
+  platformAvailable: boolean;
   /** آخر 4 محارف من الأسرار المحفوظة للإصدار الحالي فقط. */
   last4: {
     apiKey?: string;
@@ -91,7 +93,7 @@ export interface EmailSenderStatus {
     port: number;
     user: string;
   };
-  /** مسار ويب هوك الشركة عند اختيار Resend الخاص. */
+  /** مسار ويب هوك Resend الخاص بالشركة؛ يُعاد لكل خيار ليُسجَّل في Resend قبل أول حفظ. */
   webhookPath?: string;
 }
 
@@ -193,6 +195,13 @@ function platformResendSender(): { address: string } | null {
 }
 
 /**
+ * يخبر هل يمكن لشركة أن تختار مُرسِل المنصة الآن.
+ */
+export function isPlatformEmailAvailable(): boolean {
+  return platformResendSender() !== null;
+}
+
+/**
  * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
  */
 async function planSender(
@@ -284,6 +293,18 @@ export async function readCompanySecret(
 }
 
 /**
+ * يُسقط من إعدادات صف الشركة كل مرجع لمتغير بيئة (`*_env`).
+ *
+ * A company row naming `host_env` / `secret_env` would make the transport
+ * treat it as the platform's own endpoint and skip the SSRF guard (only a
+ * typed `host` is vetted), so company sends only ever see typed values.
+ */
+function ownConfigFields(config: Json | null): Record<string, unknown> {
+  const fields = (config ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => !key.endsWith("_env")));
+}
+
+/**
  * يبني إعدادات مزوّد الشركة من سرّه المشفّر في `company_secrets` حصراً.
  *
  * Env-reference fallbacks (`config.secret_env`) are intentionally forbidden for
@@ -303,8 +324,7 @@ async function ownProvider(
       `The company's ${provider} sender has no encrypted credential.`,
     );
   }
-  const base = (row.config ?? {}) as Record<string, unknown>;
-  const config = { ...base, [DECRYPTED_SECRET_KEY]: secret } as Json;
+  const config = { ...ownConfigFields(row.config), [DECRYPTED_SECRET_KEY]: secret } as Json;
   const from = row.from_email?.trim() || "";
   return { provider, config, from };
 }
@@ -452,10 +472,13 @@ export async function getEmailSenderStatus(
     from: plan.from,
     replyTo: plan.replyTo,
     configured: plan.mode !== "none",
+    // Read independently of the saved option, so a company on its own sender
+    // is not offered a platform sender that cannot deliver.
+    platformAvailable: isPlatformEmailAvailable(),
     last4,
     ...(smtp ? { smtp } : {}),
-    ...(plan.option === "resend"
-      ? { webhookPath: `/api/public/webhooks/resend/${companyId}` }
-      : {}),
+    // Returned for every option: the admin registers this URL in Resend to get
+    // the webhook secret that the first Resend save requires.
+    webhookPath: `/api/public/webhooks/resend/${companyId}`,
   };
 }

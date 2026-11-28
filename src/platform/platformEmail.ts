@@ -16,9 +16,6 @@ import { requirePlatformAdmin } from "./requirePlatformAdmin.server";
 /** الحد الأقصى لرسائل الاختبار في الساعة لكل مشرف منصة. */
 const TEST_EMAIL_HOURLY_LIMIT = 5;
 
-/** ساعة واحدة بالمللي ثانية لحساب نافذة حدّ رسائل الاختبار. */
-const ONE_HOUR_MS = 60 * 60 * 1000;
-
 /** مسار ويب هوك Resend الخاص بالمنصة. */
 export const PLATFORM_RESEND_WEBHOOK_PATH = "/api/public/webhooks/resend-platform";
 
@@ -153,19 +150,18 @@ export async function sendPlatformTestEmail(
   const { userId: actorId } = await requirePlatformAdmin();
   const { to } = sendPlatformTestEmailSchema.parse(input);
 
-  const oneHourAgo = new Date(Date.now() - ONE_HOUR_MS).toISOString();
-  const { count, error: countError } = await supabaseAdmin
-    .from("platform_audit_log")
-    .select("id", { count: "exact", head: true })
-    .eq("action", "platform.email.test")
-    .eq("actor_id", actorId)
-    .gte("created_at", oneHourAgo);
-
-  if (countError) {
-    throw new Error(`Platform email rate limit check failed: ${countError.message}`);
-  }
-  if ((count ?? 0) >= TEST_EMAIL_HOURLY_LIMIT) {
-    throw new Error("EMAIL_TEST_RATE_LIMITED");
+  // Count and reservation run in one locked transaction, so a burst of
+  // concurrent requests cannot all pass the hourly limit.
+  const { error: reserveError } = await supabaseAdmin.rpc("reserve_platform_email_test", {
+    p_actor_id: actorId,
+    p_to: to,
+    p_limit: TEST_EMAIL_HOURLY_LIMIT,
+  });
+  if (reserveError) {
+    if (reserveError.message.includes("EMAIL_TEST_RATE_LIMITED")) {
+      throw new Error("EMAIL_TEST_RATE_LIMITED");
+    }
+    throw new Error(`Platform email rate limit reservation failed: ${reserveError.message}`);
   }
 
   const provider = readPlatformProvider();

@@ -3,6 +3,7 @@ import {
   configPortValue,
   configValue,
   DELIVERY_INDETERMINATE,
+  parseSmtpPort,
   PROVIDER_TIMEOUT_MS,
   ProviderDeliveryError,
   providerSecret,
@@ -26,20 +27,41 @@ function stableMessageId(from: string, idempotencyKey?: string): string | undefi
   return idempotencyKey && domain ? `<${idempotencyKey}@${domain}>` : undefined;
 }
 
-/** رموز أخطاء Node التي تعني أن الاتصال TCP لم يُفتح أصلاً، فلا رسالة سُلّمت. */
-const NEVER_CONNECTED_CODES = /\b(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b/;
+/**
+ * رموز أخطاء Node التي تعني أن اتصال TCP لم يُفتح أصلاً، فلا رسالة سُلّمت.
+ *
+ * Each is raised only while the socket is being set up: no local address or
+ * port to bind (EADDRNOTAVAIL, EADDRINUSE), a refusal or no route
+ * (ECONNREFUSED, EHOSTUNREACH, ENETUNREACH), or a name that did not resolve
+ * (ENOTFOUND, EAI_AGAIN). ECONNRESET is absent on purpose.
+ */
+const NEVER_CONNECTED_CODES =
+  /\b(EADDRNOTAVAIL|EADDRINUSE|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN)\b/;
+
+/**
+ * استدعاءات النظام التي تسبق فتح المقبس: الاتصال نفسه، وحلّ الاسم قبله.
+ *
+ * Node stamps `syscall` on the error of the call that failed. `connect` is set
+ * only by a connect() that never completed and `getaddrinfo` only by the
+ * lookup before it; an error on an open socket says `read` or `write`.
+ */
+const SOCKET_SETUP_SYSCALLS: ReadonlySet<string> = new Set(["connect", "getaddrinfo"]);
 
 /**
  * هل فشل الاتصال قبل تحية الخادم، فيصحّ تجربة العنوان التالي دون خطر إرسال مكرّر؟
  *
  * Checked against nodemailer 9.1.1 `lib/smtp-connection/index.js`:
- * - `command: "CONN"` proves nothing. `_onConnect` swaps the connect-phase
- *   handler for `_onSocketError`, which also reports `ESOCKET` / `CONN`, so a
- *   reset after DATA looks the same. `_formatError` also overwrites the Node
- *   `code` with `ESOCKET`.
- * - What survives is the Node error itself: `syscall: "connect"` with
- *   ECONNREFUSED / EHOSTUNREACH / ENETUNREACH in its text is only raised by a
- *   socket that never opened, so no byte of the message left this process.
+ * - `command: "CONN"` proves nothing, and nodemailer has no other
+ *   connect-phase marker. The connect-phase handler
+ *   (`_onConnectionSocketError`, line 233, via `_onConnectionError`, line 434)
+ *   and the open-socket one `_onConnect` swaps in (`_onSocketError`, line 225)
+ *   both report `ESOCKET` / `CONN`, so a reset after DATA looks the same.
+ * - `_formatError` (line 932) keeps the Node error object and overwrites only
+ *   its `code` with `ESOCKET`. What survives is Node's own `syscall` and its
+ *   message ("connect EADDRNOTAVAIL 1.2.3.4:587 - Local (0.0.0.0:0)"): a
+ *   setup syscall (`SOCKET_SETUP_SYSCALLS`) with one of
+ *   `NEVER_CONNECTED_CODES` in that text is only raised by a socket that never
+ *   opened, so no byte of the message left this process.
  * - The two connect-phase timers raise `ETIMEDOUT` with the exact texts
  *   "Connection timeout" (`_setupConnectionHandlers`) and "Greeting never
  *   received" (`_onConnect`, only while the greeting is still awaited). The
@@ -52,7 +74,11 @@ export function isPreGreetingConnectionError(error: unknown): boolean {
   const { code, syscall } = error as { code?: unknown; syscall?: unknown };
   if (code === "ETIMEDOUT")
     return /^(connection timeout|greeting never received)$/i.test(error.message);
-  return syscall === "connect" && NEVER_CONNECTED_CODES.test(`${String(code)} ${error.message}`);
+  return (
+    typeof syscall === "string" &&
+    SOCKET_SETUP_SYSCALLS.has(syscall) &&
+    NEVER_CONNECTED_CODES.test(`${String(code)} ${error.message}`)
+  );
 }
 
 /**
@@ -234,17 +260,18 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
   if (!companySecret && configValue(message.config, "host")) {
     throw new Error("A platform credential can only be sent to the platform's own endpoint.");
   }
-  // The port may be written directly or named through `port_env`. An unset
-  // variable used to make the port NaN and the send fail loudly, and that is
-  // still the safer reading than quietly defaulting to 587.
+  // The port may be written directly or named through `port_env`, and both are
+  // read by `parseSmtpPort`, the rule the resolver and migration 344 share. An
+  // unset variable or an unreadable port fails the send loudly, the safer
+  // reading than quietly defaulting to 587.
   const portValue = configPortValue(message.config);
   const portEnvName = configValue(message.config, "port_env");
   const port = portValue
-    ? Number(portValue)
+    ? parseSmtpPort(portValue)
     : portEnvName
-      ? Number(readProviderEnv(portEnvName) ?? Number.NaN)
+      ? parseSmtpPort(readProviderEnv(portEnvName))
       : 587;
-  if (!Number.isFinite(port)) throw new Error("SMTP port is invalid.");
+  if (port === null) throw new Error("SMTP port is invalid.");
   const user = providerSetting(message.config, "user") ?? undefined;
   const pass = companySecret ?? providerSecret(message.config) ?? undefined;
   // A host the company typed is vetted and the socket pinned to the vetted

@@ -69,6 +69,8 @@ describe("sendWithSmtp failover across vetted addresses", () => {
     ["ESOCKET", "ECONNREFUSED"],
     ["ESOCKET", "EHOSTUNREACH"],
     ["ECONNECTION", "ENETUNREACH"],
+    ["ESOCKET", "EADDRNOTAVAIL"],
+    ["ESOCKET", "EADDRINUSE"],
   ])("moves to the second address after %s (%s) on connect", async (code, nodeCode) => {
     sendMail.mockRejectedValueOnce(socketError(code, nodeCode, "connect"));
     sendMail.mockResolvedValueOnce({ messageId: "m2" });
@@ -240,10 +242,23 @@ describe("isPreGreetingConnectionError", () => {
   it.each([
     ["rejects a bare Node reset even with the connect syscall", "ECONNRESET", false],
     ["accepts a bare Node refusal from connect", "ECONNREFUSED", true],
+    ["accepts a local address that cannot be bound", "EADDRNOTAVAIL", true],
   ])("%s", (_label, nodeCode, expected) => {
     const error = Object.assign(new Error(`connect ${nodeCode} 1.2.3.4:25`), {
       code: nodeCode,
       syscall: "connect",
+    });
+    expect(isPreGreetingConnectionError(error)).toBe(expected);
+  });
+
+  it.each([
+    ["getaddrinfo", "ENOTFOUND", true],
+    ["getaddrinfo", "EAI_AGAIN", true],
+    ["write", "EADDRNOTAVAIL", false],
+  ])("on syscall %s treats %s as never connected=%s", (syscall, nodeCode, expected) => {
+    const error = Object.assign(new Error(`${syscall} ${nodeCode} smtp.company.test`), {
+      code: "ESOCKET",
+      syscall,
     });
     expect(isPreGreetingConnectionError(error)).toBe(expected);
   });

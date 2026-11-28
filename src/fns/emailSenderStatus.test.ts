@@ -26,6 +26,8 @@ const { db, COMPANY_ID } = vi.hoisted(() => ({
     },
     providerConfigs: [] as Record<string, unknown>[],
     secrets: [] as Record<string, unknown>[],
+    /** جدول تفشل قراءته بخطأ Postgres خام، لاختبار أن الخطأ لا يتسرّب. */
+    failingTable: null as string | null,
   },
 }));
 
@@ -90,7 +92,11 @@ vi.mock("@/company/companyClient.server", () => {
         Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
       single: () => Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
       then: (onFulfilled: (value: unknown) => unknown) =>
-        Promise.resolve({ data: resultFor(table, filters), error: null }).then(onFulfilled),
+        Promise.resolve(
+          db.failingTable === table
+            ? { data: null, error: { code: "57014", message: "canceling statement: raw detail" } }
+            : { data: resultFor(table, filters), error: null },
+        ).then(onFulfilled),
     };
     return chain;
   }
@@ -130,6 +136,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     db.company.email_sending_option = "platform";
     db.providerConfigs = [];
     db.secrets = [];
+    db.failingTable = null;
     vi.stubEnv("INTEGRATIONS_MASTER_KEY", MASTER_KEY);
     vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "");
     vi.stubEnv("PLATFORM_EMAIL_FROM", "");
@@ -220,6 +227,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       platformAvailable: false,
       last4: { apiKey: "9876", webhookSecret: "1234" },
       savedFrom: { resend: "billing@bayt.test" },
+      revision: { resend: 2, smtp: null },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
     expect(JSON.stringify(status)).not.toMatch(/re_live_secret_9876|whsec_abcdef1234|ciphertext/i);
@@ -260,6 +268,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       last4: { password: "4321" },
       savedFrom: { smtp: "mail@bayt.test" },
       smtp: { host: "smtp.bayt.test", port: 587, user: "mailer@bayt.test" },
+      revision: { resend: null, smtp: 1 },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
 
@@ -490,5 +499,56 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     const status = await getEmailSenderStatus(COMPANY_ID, "ar");
     expect(status.mode).toBe("none");
     expect(status.reason).toBe("own_not_configured");
+  });
+
+  /** يخزّن صف SMTP مفعّلاً بالمضيف والمنفذ المعطيين ومعه كلمة مرور مشفّرة. */
+  function seedOwnSmtp(host: string, port: unknown): void {
+    db.company.email_sending_option = "smtp";
+    db.providerConfigs = [
+      {
+        id: "pc-smtp",
+        company_id: COMPANY_ID,
+        provider: "smtp",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "mail@bayt.test",
+        config: { host, port, user: "mailer@bayt.test" },
+        secrets_version: 1,
+      },
+    ];
+    storeEncryptedSecret("pc-smtp", "password", "super_smtp_pass_4321", 1);
+  }
+
+  it.each([
+    ["127.0.0.1", 587, false],
+    [" 10.1.2.3 ", 587, false],
+    ["::1", 587, false],
+    ["::ffff:10.0.0.1", 587, false],
+    ["fe80::1%eth0", 587, false],
+    ["93.184.215.14", 587, true],
+    ["smtp.bayt.test", "587.0", true],
+    ["smtp.bayt.test", "0587", true],
+    ["smtp.bayt.test", "587.5", false],
+    ["smtp.bayt.test", "9".repeat(400), false],
+  ])("treats an own SMTP row on host %j port %j as usable=%s", async (host, port, usable) => {
+    seedOwnSmtp(host, port);
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
+    expect(resolved.mode).toBe(usable ? "own" : "none");
+  });
+
+  it("reports a failed settings read with the fixed code and logs only the company and code", async () => {
+    seedOwnSmtp("smtp.bayt.test", 587);
+    db.failingTable = "provider_configs";
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const failure = await getEmailSenderStatus(COMPANY_ID, "en").catch((error: unknown) => error);
+
+    expect((failure as Error).message).toBe("EMAIL_SETTINGS_READ_FAILED");
+    expect(log).toHaveBeenCalledWith("EMAIL_PROVIDER_CONFIGS_READ_FAILED", {
+      companyId: COMPANY_ID,
+      code: "57014",
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain("raw detail");
+    log.mockRestore();
   });
 });

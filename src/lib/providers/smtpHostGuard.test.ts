@@ -14,7 +14,7 @@ const { lookup, createTransport } = vi.hoisted(() => ({
 vi.mock("node:dns/promises", () => ({ lookup }));
 vi.mock("nodemailer", () => ({ default: { createTransport } }));
 
-const { isForbiddenSmtpAddress, resolveSafeSmtpAddresses } =
+const { isForbiddenSmtpAddress, isForbiddenSmtpLiteral, resolveSafeSmtpAddresses } =
   await import("@/lib/providers/smtpHostGuard.server");
 const { sendWithSmtp } = await import("@/lib/providers/smtp");
 const { DECRYPTED_SECRET_KEY } = await import("@/lib/providers/types");
@@ -55,6 +55,23 @@ describe("isForbiddenSmtpAddress", () => {
     ["2a00:1450:4001::1", false],
   ])("%s forbidden=%s", (address, forbidden) => {
     expect(isForbiddenSmtpAddress(address)).toBe(forbidden);
+  });
+});
+
+describe("isForbiddenSmtpLiteral", () => {
+  it.each([
+    ["127.0.0.1", true],
+    ["::ffff:10.0.0.1", true],
+    ["fe80::1%eth0", true],
+    ["93.184.215.14", false],
+    ["2606:2800:220:1::1", false],
+    // Not literals: DNS decides these when the message is sent, never here.
+    ["smtp.company.test", false],
+    ["localhost", false],
+    ["127.1", false],
+  ])("judges %j forbidden=%s without a DNS lookup", (host, forbidden) => {
+    expect(isForbiddenSmtpLiteral(host)).toBe(forbidden);
+    expect(lookup).not.toHaveBeenCalled();
   });
 });
 

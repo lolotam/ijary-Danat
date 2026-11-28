@@ -26,13 +26,16 @@ async function storedOption(client: PoolClient, companyId: string): Promise<stri
 /**
  * يُنشئ صف SMTP مفعّلاً بكلمة مرور خاصة عند الإصدار 1 والإعداد المعطى، كما تتركه
  * الإعدادات القديمة قبل الترحيل.
+ *
+ * A string is stored as raw JSON text, for numbers JavaScript cannot write
+ * exactly (`587.0`, a 400-digit port).
  */
-async function seedLegacySmtp(client: PoolClient, companyId: string, config: object) {
+async function seedLegacySmtp(client: PoolClient, companyId: string, config: object | string) {
   const { rows } = await client.query<{ id: string }>(
     `insert into public.provider_configs
        (company_id, provider, is_enabled, is_primary, secrets_version, from_email, config)
      values ($1, 'smtp', true, true, 1, 'billing@bayt.test', $2::jsonb) returning id`,
-    [companyId, JSON.stringify(config)],
+    [companyId, typeof config === "string" ? config : JSON.stringify(config)],
   );
   await client.query(
     `insert into public.company_secrets
@@ -73,6 +76,28 @@ describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () 
     ["a refused JSON number port", { host: "smtp.bayt.test", port: 6379 }, "platform"],
     ["an allowed JSON number port", { host: "smtp.bayt.test", port: 2525 }, "smtp"],
     ["a port that is not digits", { host: "smtp.bayt.test", port: "587abc" }, "platform"],
+    // `parseSmtpPort`: leading zeros and a zero fraction are the same port.
+    ["a port with a leading zero", { host: "smtp.bayt.test", port: "0587" }, "smtp"],
+    ["a port with a zero fraction", { host: "smtp.bayt.test", port: "587.0" }, "smtp"],
+    ["a JSON number port with a zero fraction", '{"host":"smtp.bayt.test","port":587.0}', "smtp"],
+    ["a port with a nonzero fraction", { host: "smtp.bayt.test", port: "587.5" }, "platform"],
+    // Never cast: an oversized port must not abort the migration.
+    ["an oversized string port", { host: "smtp.bayt.test", port: "9".repeat(400) }, "platform"],
+    [
+      "an oversized JSON number port",
+      `{"host":"smtp.bayt.test","port":${"9".repeat(400)}}`,
+      "platform",
+    ],
+    // `isForbiddenSmtpLiteral`: the send-time guard refuses these literals.
+    ["a loopback IPv4 host", { host: "127.0.0.1", port: 587 }, "platform"],
+    ["a padded private IPv4 host", { host: " 10.1.2.3 ", port: 587 }, "platform"],
+    ["a loopback IPv6 host", { host: "::1", port: 587 }, "platform"],
+    ["an IPv4-mapped private host", { host: "::ffff:10.0.0.1", port: 587 }, "platform"],
+    ["a 6to4 host", { host: "2002::1", port: 587 }, "platform"],
+    ["a link-local host with a zone", { host: "fe80::1%eth0", port: 587 }, "platform"],
+    ["a public IPv4 host", { host: "93.184.215.14", port: 587 }, "smtp"],
+    ["a public IPv6 host", { host: "2606:2800:220:1::1", port: 587 }, "smtp"],
+    ["an IPv6-shaped name that is not an address", { host: "1::2::3", port: 587 }, "smtp"],
   ])("%s backfills to %s", async (_label, config, expected) => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);

@@ -59,6 +59,36 @@ describe("sendWithSmtp timeouts", () => {
   });
 });
 
+describe("sendWithSmtp port", () => {
+  it.each([
+    ["587.0", 587],
+    [" 0465 ", 465],
+  ])("connects to the port %j parses to (%s)", async (port, expected) => {
+    await sendWithSmtp({
+      config: { host_env: "SMTP_HOST", port },
+      from: "no-reply@test",
+      to: ["tenant@test"],
+      subject: "s",
+      body: "<p>x</p>",
+    } as never);
+
+    expect(createTransport).toHaveBeenCalledWith(expect.objectContaining({ port: expected }));
+  });
+
+  it("refuses a port the shared parser rejects instead of guessing one", async () => {
+    await expect(
+      sendWithSmtp({
+        config: { host_env: "SMTP_HOST", port: "587.5" },
+        from: "no-reply@test",
+        to: ["tenant@test"],
+        subject: "s",
+        body: "<p>x</p>",
+      } as never),
+    ).rejects.toThrow("SMTP port is invalid.");
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+});
+
 describe("sendWithSmtp Message-ID", () => {
   it.each([
     { from: "Danat <no-reply@danat-future.com>", key: "n-1", expected: "<n-1@danat-future.com>" },
@@ -100,6 +130,10 @@ describe("sendWithSmtp failures that may follow delivery", () => {
     { error: smtpError("Greeting never received", "ETIMEDOUT"), parked: false },
     {
       error: smtpError("connect ECONNREFUSED", "ESOCKET", { syscall: "connect" }),
+      parked: false,
+    },
+    {
+      error: smtpError("connect EADDRNOTAVAIL", "ESOCKET", { syscall: "connect" }),
       parked: false,
     },
     { error: smtpError("Invalid login", "EAUTH"), parked: false },

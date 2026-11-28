@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Save } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
@@ -77,10 +77,20 @@ const emailSettingsFormSchema = z
     }
   });
 
+/** إصدار صف كل مزوّد خاص الذي بُنيت منه قيم النموذج. */
+type SettingsRevision = EmailSenderStatus["revision"];
+
+/** قبل وصول الحالة: لا صف معروف لأي مزوّد. */
+const NO_REVISION: SettingsRevision = { resend: null, smtp: null };
+
 /**
- * يبني حمولة الحفظ لخادم إعدادات البريد، مع إسقاط الأسرار الفارغة للإبقاء على المحفوظ منها.
+ * يبني حمولة الحفظ لخادم إعدادات البريد، مع إسقاط الأسرار الفارغة للإبقاء على المحفوظ منها،
+ * ومعها إصدار صف المزوّد الذي بُني منه النموذج ليرفض الخادم نموذجاً قديماً.
  */
-function buildSavePayload(values: EmailSettingsFormValues): SaveCompanyEmailSettingsInput {
+function buildSavePayload(
+  values: EmailSettingsFormValues,
+  revision: SettingsRevision,
+): SaveCompanyEmailSettingsInput {
   if (values.option === "platform") {
     return { option: "platform" };
   }
@@ -90,6 +100,7 @@ function buildSavePayload(values: EmailSettingsFormValues): SaveCompanyEmailSett
       fromEmail: values.resendFromEmail.trim(),
       ...(values.apiKey.trim() ? { apiKey: values.apiKey.trim() } : {}),
       ...(values.webhookSecret.trim() ? { webhookSecret: values.webhookSecret.trim() } : {}),
+      expectedRevision: revision.resend,
     };
   }
   return {
@@ -100,6 +111,7 @@ function buildSavePayload(values: EmailSettingsFormValues): SaveCompanyEmailSett
     user: values.user.trim(),
     // Password keeps edge spaces when provided; blank/whitespace-only is omitted.
     ...(values.password.trim() ? { password: values.password } : {}),
+    expectedRevision: revision.smtp,
   };
 }
 
@@ -168,12 +180,24 @@ export function CompanyEmailSettingsCard({
     defaultValues: formValuesFromStatus(status),
   });
 
+  // Read during render so react-hook-form tracks dirtiness; the effect below
+  // needs the value of the render that delivered the new status.
+  const { isDirty } = form.formState;
+  const editedRef = useRef(isDirty);
+  editedRef.current = isDirty;
+  // The revision the edits were made against. A refetch that arrives while
+  // the admin has edits keeps the old one, so a save of those edits after
+  // another admin's save is refused (`EMAIL_SETTINGS_CONFLICT`) instead of
+  // mixing them with the newer stored settings.
+  const revisionRef = useRef<SettingsRevision>(status?.revision ?? NO_REVISION);
+
   // `keepDirtyValues`: a refetch (after a save, or a window refocus) fills only
   // the fields the admin has not touched, so an edit made after a save is not
   // overwritten when the saved status arrives. A save makes its own values the
   // new baseline (see `handleSave`), so the fields it saved count as clean.
   useEffect(() => {
     if (!status) return;
+    if (!editedRef.current) revisionRef.current = status.revision;
     form.reset(formValuesFromStatus(status), { keepDirtyValues: true });
   }, [form, status]);
 
@@ -192,7 +216,14 @@ export function CompanyEmailSettingsCard({
     }
     setSaving(true);
     try {
-      await saveCompanyEmailSettings({ data: buildSavePayload(values) });
+      const saved = await saveCompanyEmailSettings({
+        data: buildSavePayload(values, revisionRef.current),
+      });
+      // The row this save wrote is now at the returned version; edits typed
+      // before the refetch lands are made against it.
+      if (saved.option !== "platform") {
+        revisionRef.current = { ...revisionRef.current, [saved.option]: saved.secretsVersion };
+      }
       // The saved values become the clean baseline; anything typed from here on
       // is dirty and survives the refetch that `onSaved` triggers.
       form.reset({ ...values, apiKey: "", webhookSecret: "", password: "" });

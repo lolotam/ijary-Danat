@@ -76,6 +76,18 @@ export function isForbiddenSmtpAddress(address: string): boolean {
 }
 
 /**
+ * هل الخادم المكتوب عنوانُ IP حرفيٌّ يرفضه الحارس عند كل إرسال؟ بلا استعلام DNS.
+ *
+ * A name is only judged at send time, once it resolves; a literal is refused
+ * by `resolveSafeSmtpAddresses` before any socket opens, whatever DNS says, so
+ * the sender resolver can drop such a row up front. Migration 344's backfill
+ * mirrors this rule (and the ranges above) for legacy rows.
+ */
+export function isForbiddenSmtpLiteral(host: string): boolean {
+  return isIP(host) !== 0 && isForbiddenSmtpAddress(host);
+}
+
+/**
  * يتحقق من منفذ وخادم SMTP الذي كتبته الشركة ويعيد كل عناوينه العامة بترتيب DNS للاتصال بها.
  *
  * Every resolved address must be public, not just the first: a name that

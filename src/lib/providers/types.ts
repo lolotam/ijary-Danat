@@ -216,16 +216,34 @@ export function configPortValue(config: Json): string | null {
 }
 
 /**
+ * يحوّل منفذ SMTP المحفوظ (رقماً JSON أو نصّاً) إلى عدد صحيح، أو null إن لم يكن منفذاً صالحاً.
+ *
+ * The one port rule of the resolver (`effectiveSmtpPort`), the transport
+ * (`sendWithSmtp`) and migration 344's backfill, which repeats the same
+ * regular expression: once trimmed, digits with an optional `.0…` fraction,
+ * so a legacy "587.0" that the transport's old `Number()` accepted still
+ * sends. Leading zeros are dropped and more than five digits is refused before
+ * any conversion, so an oversized legacy value is skipped, never parsed.
+ */
+export function parseSmtpPort(value: unknown): number | null {
+  let text = "";
+  if (typeof value === "string") text = value.trim();
+  else if (typeof value === "number" && Number.isFinite(value)) text = String(value);
+  const digits = /^0*(\d+)(?:\.0+)?$/.exec(text)?.[1];
+  return digits && digits.length <= 5 ? Number(digits) : null;
+}
+
+/**
  * يحسب منفذ SMTP الذي سيستخدمه إرسال الشركة فعلاً من الإعداد المحفوظ، أو null إن تعذّر.
  *
- * Shared rule with migration 344's backfill: a typed port must be digits only
- * once trimmed, and an absent port falls back to 587 as the transport does. A
- * port that exists only as a `port_env` reference is null: company sends drop
- * every `*_env` key, so the port it names is never the one used.
+ * Shared rule with migration 344's backfill: a typed port is read by
+ * `parseSmtpPort`, and an absent port falls back to 587 as the transport does.
+ * A port that exists only as a `port_env` reference is null: company sends
+ * drop every `*_env` key, so the port it names is never the one used.
  */
 export function effectiveSmtpPort(config: Json): number | null {
   const typed = configPortValue(config);
-  if (typed) return /^\d+$/.test(typed) ? Number(typed) : null;
+  if (typed) return parseSmtpPort(typed);
   return configValue(config, "port_env") ? null : 587;
 }
 

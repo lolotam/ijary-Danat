@@ -95,6 +95,7 @@ async function rotatedFlagFor(webhookSecret: string | undefined): Promise<unknow
     fromEmail: "billing@bayt.test",
     apiKey: webhookSecret === undefined ? "re_live_2222" : undefined,
     webhookSecret,
+    expectedRevision: 1,
   } as never);
   return state.rpcCalls.at(-1)?.p_webhook_rotated;
 }
@@ -110,6 +111,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
@@ -129,6 +131,7 @@ describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
       fromEmail: "billing@bayt.test",
       apiKey: "re_live_1111",
       webhookSecret: STORED_WEBHOOK,
+      expectedRevision: null,
     } as never);
     expect(state.rpcCalls[0].p_webhook_rotated).toBe(false);
   });
@@ -142,9 +145,10 @@ describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
   it("fails the save when the stored key cannot be read, instead of guessing a rotation", async () => {
     seedStoredResend(STORED_WEBHOOK);
     state.secretsReadError = { message: "connection reset" };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await expect(rotatedFlagFor(`whsec_${randomBytes(24).toString("base64")}`)).rejects.toThrow(
-      "connection reset",
+      "EMAIL_SETTINGS_READ_FAILED",
     );
     expect(state.rpcCalls).toEqual([]);
   });

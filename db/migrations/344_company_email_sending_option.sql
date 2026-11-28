@@ -48,6 +48,8 @@
 --   alter table public.provider_configs
 --     drop column if exists webhook_previous_secret_version,
 --     drop column if exists webhook_secret_rotated_at;
+--   (The backfill's `pg_temp.email_backfill_forbidden_ip_host` is dropped
+--   by the migration itself and needs no rollback step.)
 
 alter table public.companies
   add column if not exists email_sending_option text not null default 'platform';
@@ -166,14 +168,66 @@ create trigger provider_configs_guard_email_rows
 -- `trim` removes (ASCII whitespace, NBSP, the Unicode space separators, the
 -- line and paragraph separators, BOM) for the regular expressions below.
 --
--- Port: `effectiveSmtpPort` in `src/lib/providers/types.ts`. A typed port (a
--- JSON number, or a string of digits once trimmed) counts as written; an
--- absent port falls back to 587, as the transport does. A row whose port
--- exists only as a nonblank `port_env` is never selected: company sends drop
--- every `*_env` key and SQL cannot read the environment, so no port the
--- transport would really use can be checked here. The effective port must be
--- on the transport's allowlist (`ALLOWED_SMTP_PORTS` in
--- `src/lib/providers/smtpPorts.ts`), otherwise every send would be refused.
+-- Port: `parseSmtpPort` in `src/lib/providers/types.ts`, shared by the
+-- resolver and the transport. A typed port (a JSON number, or a string once
+-- trimmed) counts when it is digits with an optional `.0…` fraction; leading
+-- zeros are stripped. The digits stay text and are compared to the
+-- transport's allowlist (`ALLOWED_SMTP_PORTS` in
+-- `src/lib/providers/smtpPorts.ts`) as text, so an oversized value is never
+-- cast and cannot abort the migration. An absent port falls back to 587, as
+-- the transport does. A row whose port exists only as a nonblank `port_env`
+-- is never selected: company sends drop every `*_env` key and SQL cannot read
+-- the environment, so no port the transport would really use can be checked.
+--
+-- Host: a host that is an IP literal the send-time guard refuses
+-- (`isForbiddenSmtpLiteral` in `src/lib/providers/smtpHostGuard.server.ts`)
+-- is never selected, or the company would be moved off the platform sender
+-- onto a server every send refuses. `pg_temp.email_backfill_forbidden_ip_host`
+-- below mirrors that rule. Names are left to the send-time DNS check.
+/*
+ * هل المضيف المكتوب عنوانُ IP حرفيٌّ يرفضه حارس SMTP عند الإرسال؟
+ *
+ * Mirrors `isForbiddenSmtpAddress` / `isForbiddenSmtpLiteral` in
+ * `src/lib/providers/smtpHostGuard.server.ts`; keep both range lists equal.
+ * Only shapes Node's `isIP` accepts count as literals: a dotted quad without
+ * leading zeros, or an IPv6 address with an optional `%zone` (which the guard
+ * ignores). Anything else is a name and returns false. The cast sits in an
+ * exception block because a text that looks like IPv6 may still be invalid,
+ * and one bad legacy row must not abort the migration; `pg_input_is_valid`
+ * would avoid that, but it needs Postgres 16. The function lives in `pg_temp`
+ * and is dropped right after the backfill, so it never outlives this session.
+ */
+create function pg_temp.email_backfill_forbidden_ip_host(host text)
+returns boolean
+language plpgsql
+immutable
+as $$
+declare
+  octet constant text := '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])';
+  address inet;
+begin
+  if host ~ ('^' || octet || '(\.' || octet || '){3}$') then
+    address := host::inet;
+    return address <<= any (array[
+      '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+      '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.168.0.0/16',
+      '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3'
+    ]::inet[]);
+  end if;
+  if host !~ '^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(%[0-9A-Za-z.:-]+)?$' then
+    return false;
+  end if;
+  begin
+    address := split_part(host, '%', 1)::inet;
+  exception when invalid_text_representation then
+    return false;
+  end;
+  -- Only global unicast is allowed, minus the ranges that reach IPv4.
+  return not (address <<= '2000::/3'::inet)
+      or address <<= any (array['2001::/23', '2001:db8::/32', '2002::/16']::inet[]);
+end;
+$$;
+
 with blank as (
   -- `\x0b` is the vertical tab: an E'' string has no `\v` escape.
   select E' \t\n\x0b\f\r\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'::text as ws
@@ -185,20 +239,27 @@ own_row as (
          pc.is_primary,
          coalesce(pc.from_email, '') ~ ('[^' || b.ws || ']') as from_typed,
          jsonb_typeof(pc.config->'host') = 'string'
-           and (pc.config->>'host') ~ ('[^' || b.ws || ']') as host_typed,
-         case
-           when jsonb_typeof(pc.config->'port') = 'number'
-             then (pc.config->>'port')::numeric
-           when jsonb_typeof(pc.config->'port') = 'string'
-                and (pc.config->>'port') ~ ('[^' || b.ws || ']')
-             then substring(
-                    pc.config->>'port' from '^[' || b.ws || ']*([0-9]+)[' || b.ws || ']*$'
-                  )::numeric
-           when jsonb_typeof(pc.config->'port_env') = 'string'
-                and (pc.config->>'port_env') ~ ('[^' || b.ws || ']')
-             then null
-           else 587
-         end as smtp_port
+           and (pc.config->>'host') ~ ('[^' || b.ws || ']')
+           and not pg_temp.email_backfill_forbidden_ip_host(
+             regexp_replace(pc.config->>'host', '^[' || b.ws || ']+|[' || b.ws || ']+$', '', 'g')
+           ) as host_typed,
+         -- Digits as text with leading zeros stripped; never cast to a number.
+         regexp_replace(
+           case
+             when jsonb_typeof(pc.config->'port') = 'number'
+                  or (jsonb_typeof(pc.config->'port') = 'string'
+                      and (pc.config->>'port') ~ ('[^' || b.ws || ']'))
+               then substring(
+                      pc.config->>'port'
+                      from '^[' || b.ws || ']*([0-9]+)(?:\.0+)?[' || b.ws || ']*$'
+                    )
+             when jsonb_typeof(pc.config->'port_env') = 'string'
+                  and (pc.config->>'port_env') ~ ('[^' || b.ws || ']')
+               then null
+             else '587'
+           end,
+           '^0+(?=[0-9])', ''
+         ) as smtp_port
     from public.provider_configs pc
    cross join blank b
    where pc.provider::text in ('resend', 'smtp')
@@ -221,12 +282,14 @@ update public.companies c
      where o.from_typed
        and (
          o.provider <> 'smtp'
-         or (o.host_typed and o.smtp_port in (25, 465, 587, 2525))
+         or (o.host_typed and o.smtp_port in ('25', '465', '587', '2525'))
        )
      order by o.company_id, o.is_primary desc, (o.provider = 'resend') desc
   ) pick
  where pick.company_id = c.id
    and c.email_sending_option = 'platform';
+
+drop function pg_temp.email_backfill_forbidden_ip_host(text);
 
 ------------------------------------------------------------
 -- Atomic save of the company email settings

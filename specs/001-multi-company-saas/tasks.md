@@ -267,7 +267,7 @@ An independent review of `24090cf..4abc6cc` (`waleed_general_reviewer`) returned
 - [x] T110 [US5] `myModules` in `src/fns/myModules.ts` and `src/hooks/useModules.ts` (cache at most 60 seconds)
 - [x] T111 [US5] Build navigation and dashboard from enabled sections in `src/components/admin/AdminSidebar.tsx` and `src/lib/cardRegistry.ts`; add `src/company/requireModule.ts` and call it in the `beforeLoad` of each `src/routes/admin.*.tsx` section route
 - [x] T112 [US5] Skip a switched-off section's jobs in `src/worker/runJob.ts` using the section field of `src/jobs/catalog.ts`
-- [ ] T113 [US5] Gate: quickstart.md Phase 2 step 7; record SC-007
+- [x] T113 [US5] Gate: quickstart.md Phase 2 step 7; record SC-007 — PASS locally on 2026-11-28 after two fixes found by the check: `db/migrations/339_module_gate_policies.sql` and `db/migrations/340_module_gate_core_sections.sql` make the switched-off section's data requests refuse, not only its navigation and route (guarded by `src/db/modules/moduleGate.sqltest.ts`)
 
 **Checkpoint**: A hidden section is unreachable by every route.
 
@@ -293,7 +293,7 @@ An independent review of `24090cf..4abc6cc` (`waleed_general_reviewer`) returned
 - [x] T120 [US6] `platformSetCompanyStatus` with a required reason in `src/platform/companyStatus.ts` and its control in `src/routes/platform.companies.$id.tsx`
 - [x] T121 [US6] Suspended page in `src/routes/suspended.tsx`; serve it from `server/middleware/company.ts`; refuse in `src/fns/signInWithIdentifier.ts` and `src/fns/createPayment.ts`
 - [x] T122 [US6] In `src/worker/runJob.ts` skip jobs of suspended companies except `payment.settle`, which uses `companyClient(…, { allowSuspended: true })`
-- [ ] T123 [US6] Gate: quickstart.md Phase 2 steps 9 and 10; record SC-008 and SC-010
+- [x] T123 [US6] Gate: quickstart.md Phase 2 steps 9 and 10; record SC-008 and SC-010 — PASS locally on 2026-11-28, with step 11 (SC-015)
 
 **Checkpoint**: Subscriptions are tracked and suspension works without losing a paid payment.
 
@@ -319,7 +319,7 @@ An independent review of `24090cf..4abc6cc` (`waleed_general_reviewer`) returned
 - [x] T130 [US7] Report rows refused by a limit in `src/jobs/handlers/bulk.ts` (`import.run`)
 - [x] T131 [US7] `companyUsage` in `src/fns/companyUsage.ts` and `src/components/admin/settings/UsageCard.tsx` with the 80% notice
 - [x] T132 [US7] `usage.rebuild` handler in `src/jobs/handlers/sync.ts`
-- [ ] T133 [US7] Gate: quickstart.md Phase 2 step 8; record SC-009
+- [x] T133 [US7] Gate: quickstart.md Phase 2 step 8; record SC-009 — PASS locally on 2026-11-28
 
 **Checkpoint**: Plan Phase 2 gate reached; a second real company may be onboarded.
 
@@ -433,7 +433,7 @@ An independent review of `24090cf..4abc6cc` (`waleed_general_reviewer`) returned
 - [x] T180 [US11] Persistent red banner in `src/components/admin/SupportSessionBanner.tsx`, mounted in `src/routes/admin.tsx`
 - [x] T181 [US11] Refuse with `SUPPORT_SESSION_FORBIDDEN` in `src/fns/gatewaySettings.ts`, `src/fns/whatsappSettings.ts`, `src/fns/updateAppUser.ts` and `src/fns/passwordReset.ts` — done in all four (`whatsappSettings.ts` refuses on start QR, disconnect and activate; status is read-only)
 - [x] T182 [US11] Start and end controls in `src/routes/platform.companies.$id.tsx`
-- [ ] T183 [US11] Gate: quickstart.md Phase 5 steps 1 to 5
+- [x] T183 [US11] Gate: quickstart.md Phase 5 steps 1 to 5 — PASS locally on 2026-11-28 after two fixes found by the check: `src/routes/support-session.tsx` read the token only once, so a second run of its effect no longer shows "no token" (guarded by `src/routes/supportSessionPage.test.tsx`), and `db/migrations/341_support_session_platform_audit.sql` writes each support-session action to the platform audit log as well as the company's (guarded by `src/db/platform/impersonation.sqltest.ts`). Step 5 was checked by ending the session, not by waiting out its lifetime
 
 **Checkpoint**: Support access works and leaves a complete trail.
 
@@ -454,7 +454,7 @@ An independent review of `24090cf..4abc6cc` (`waleed_general_reviewer`) returned
 - [x] T185 [US12] Write migration `db/migrations/298_platform_overview.sql`: read-only aggregate functions callable only by a platform admin
 - [x] T186 [US12] `platformOverview` in `src/platform/overview.ts`
 - [x] T187 [US12] Overview screen in `src/routes/platform.index.tsx` with `src/components/platform/OverviewTotals.tsx` and `src/components/platform/CompanyHealthTable.tsx`
-- [ ] T188 [US12] Gate: quickstart.md Phase 5 step 6
+- [x] T188 [US12] Gate: quickstart.md Phase 5 step 6 — PASS locally on 2026-11-28: totals shown, `beta` shown with WhatsApp broken and 1 failed job in the last 24 hours, other companies unflagged
 
 **Checkpoint**: Plan Phase 5 gate reached.
 
@@ -495,6 +495,10 @@ An independent review of `24090cf..4abc6cc` (`waleed_general_reviewer`) returned
 - [x] T203 Confirm SC-016: no command, migration or deployment in this feature targeted Danat's production
 - [x] T204 [P] Run `graphify update .` and refresh `graphify-out/` — installed `graphifyy[sql]` 0.9.121 (uv tool); graph rebuilt locally (15621 nodes, 47221 edges, 751 communities). `graphify-out/` stays gitignored, so each machine regenerates it.
 - [x] T205 Remove Danat's hard-coded identity from what every company sees, using the host company's own name and details instead: page heads (`src/routes/__root.tsx`, `src/routes/index.tsx` — done in 1af3452), `src/routes/privacy.tsx`, `src/routes/terms.tsx`, `src/routes/portal_.payments.callback.tsx`, the landing sections in `src/components/landing/`, printed contracts (`src/lib/contractBuilder/clauses.ar.ts`, `clauses.en.ts`: company name, office address, footer), `src/lib/invoicePrintHtml.ts`, email layout and credentials (`src/lib/emailTemplates/`), `src/components/admin/TenantDocumentShareDialogs.tsx`, template-variable samples (`src/lib/templateVariables.ts`) and the ar/en locale strings that name Danat, Danat Al Jahra or Jahra. Printed contracts now take the company name, address, phone and logo from the request company (`src/lib/contractBuilder/issuer.ts`, `src/fns/contractIssuer.server.ts`); the PDF inlines only a logo stored under the company's own `branding/companies/<id>/` folder, fetched from the server's storage origin, and prints no logo otherwise. Headers and sidebars read the host name through `src/hooks/useHostBrandName.ts`. Not covered: `companies` has no fax column, so the contract footer shows the phone
+- [ ] T206 Decide and align the support-session lifetime: the code allows 15 minutes (`SUPPORT_SESSION_TTL_SECONDS` in `src/platform/supportSession.ts`) while `spec.md`, `quickstart.md` Phase 5 step 5 and `data-model.md` say 60 minutes — owner decision, then change the losing side
+- [ ] T207 Build the support-session link with the company host's port, so a local link (`acme.localhost:8080`) opens without editing it; production hosts carry no port
+- [ ] T208 [P] Translate the `SUPPORT_SESSION_FORBIDDEN` error into Arabic and English text in the company panel's error messages instead of showing the raw code
+- [ ] T209 [P] Translate the "compound" property type label in the ar/en locales
 
 ---
 

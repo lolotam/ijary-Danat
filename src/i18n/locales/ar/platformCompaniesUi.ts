@@ -41,6 +41,7 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.create.adminUsername": "اسم المستخدم (اختياري)",
   "platformCompaniesUi.create.adminEmail": "البريد الإلكتروني (اختياري)",
   "platformCompaniesUi.create.adminPhone": "رقم الهاتف (اختياري)",
+  "platformCompaniesUi.edit.whatsapp": "رقم واتساب (اختياري)",
   "platformCompaniesUi.create.submit": "إنشاء الشركة",
   "platformCompaniesUi.create.submitting": "جارٍ الإنشاء…",
   "platformCompaniesUi.create.host": "عنوان الشركة",

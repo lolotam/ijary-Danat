@@ -114,6 +114,8 @@ Expected: a payment that commits has exactly one `payment.succeeded` job; a paym
 10. Suspend `acme`. Expected within 1 minute: staff and renters see the suspended page (SC-008). Reactivate; expected: access returns, data intact.
 11. Confirm each of steps 2, 7, 8, 9 and 10 has an entry in the platform audit log with no secret values (SC-015).
 
+> **Phase 2 local check (2026-11-28, branch `001-multi-company-saas`, local stack only)**: steps 7 to 11 PASS (SC-007, SC-008, SC-009, SC-010, SC-015). Step 7 first failed: the switched-off section left navigation and its route, but its data requests still answered. Fixed by `db/migrations/339_module_gate_policies.sql` and `db/migrations/340_module_gate_core_sections.sql`, then re-run. This is not the staging run of T202.
+
 ## Phase 3 — Payment gateways
 
 Run once per gateway, in the gateway's sandbox.
@@ -147,6 +149,8 @@ Pass condition for SC-011: an admin unfamiliar with the screen completes steps 1
 4. Try to change a user's password and to view a gateway secret. Expected: both refused.
 5. End the session, or wait 60 minutes. Expected: the next request is refused.
 6. Open the overview with `acme` healthy and `beta` having a dropped WhatsApp connection and a failed job. Expected: totals shown; `beta` flagged with both items.
+
+> **Phase 5 local check (2026-11-28, branch `001-multi-company-saas`, local stack only)**: steps 1 to 6 PASS. Step 2 first failed: the support link showed "no token" because the page's effect ran twice and the second run found the fragment already cleared; fixed in `src/routes/support-session.tsx`. Step 3 first failed: the change reached the company's audit log only; fixed by `db/migrations/341_support_session_platform_audit.sql`. Step 4 refused both with `SUPPORT_SESSION_FORBIDDEN`; no screen or server function returns a gateway secret. Step 5 was checked by ending the session: the next read returned no rows, the next write was refused with `COMPANY_REQUIRED`, and the browser returned to sign-in. The 60-minute expiry was not waited out, and the code allows 15 minutes (T206). This is not the staging run of T202.
 
 ## Last phase — Custom domain and landing pages
 

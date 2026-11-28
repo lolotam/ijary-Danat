@@ -37,6 +37,28 @@ async function setCompanyModule(
 }
 
 /**
+ * ينشئ عقاراً ووحدة وعداد كهرباء للشركة عبر مسار الخادم، ويعيد معرّف العداد.
+ */
+async function seedElectricityMeter(client: PoolClient, companyId: string): Promise<string> {
+  const tag = randomUUID().slice(0, 8);
+  return runAsCompanyService(client, companyId, async () => {
+    const { rows } = await client.query<{ id: string }>(
+      `with p as (
+         insert into public.properties (code, company_id, name_ar, name_en)
+         values ($1, $2, $3, $4) returning id
+       ), u as (
+         insert into public.units (company_id, property_id, name)
+         select $2, id, $5 from p returning id
+       )
+       insert into public.electricity_meters (company_id, unit_id, meter_number)
+       select $2, id, $5 from u returning id`,
+      [`P-${tag}`, companyId, `عقار ${tag}`, `Property ${tag}`, `M-${tag}`],
+    );
+    return rows[0].id;
+  });
+}
+
+/**
  * يستعلم عن نتيجة `public.has_permission` للمستخدم والرمز المحددين.
  */
 async function queryHasPermission(
@@ -180,10 +202,16 @@ describe("migration 320 - company_modules, module_enabled, and has_permission ga
       });
 
       await setCompanyModule(client, A.id, "properties", false);
-      const whileOff = await runAsUser(client, A.users.admin, () =>
-        queryHasPermission(client, A.users.admin.id, "properties.read"),
-      );
-      expect(whileOff).toBe(false);
+      const whileOff = await runAsUser(client, A.users.admin, async () => {
+        const allowed = await queryHasPermission(client, A.users.admin.id, "properties.read");
+        const { rows } = await client.query<{ id: string }>(
+          `select id from public.properties where id = $1`,
+          [propId],
+        );
+        return { allowed, rowCount: rows.length };
+      });
+      // Migration 340 gates core sections too, so the direct read is refused.
+      expect(whileOff).toEqual({ allowed: false, rowCount: 0 });
 
       await setCompanyModule(client, A.id, "properties", true);
       const afterOn = await runAsUser(client, A.users.admin, async () => {
@@ -195,6 +223,40 @@ describe("migration 320 - company_modules, module_enabled, and has_permission ga
         return { allowed, rowCount: rows.length };
       });
       expect(afterOn).toEqual({ allowed: true, rowCount: 1 });
+    });
+  });
+
+  // Regression (quickstart Phase 2 step 7, 2026-11-28): with electricity off, an
+  // admin still read `electricity_meters` through PostgREST, because its RLS
+  // checks `has_role(admin)` rather than `has_permission`. Migration 339 adds
+  // a restrictive `module_gate` so the direct data request is refused too.
+  test("a section switched off refuses direct reads of its tables for that company only", async () => {
+    await withRollback(async (client) => {
+      const { A, B } = await seedTwoCompanies(client);
+      const meterIds = {
+        A: await seedElectricityMeter(client, A.id),
+        B: await seedElectricityMeter(client, B.id),
+      };
+      await setCompanyModule(client, A.id, "electricity", false);
+
+      const visibleMeters = (user: typeof A.users.admin) =>
+        runAsUser(client, user, async () => {
+          const { rows } = await client.query<{ id: string }>(
+            `select id from public.electricity_meters`,
+          );
+          return rows.map((row) => row.id);
+        });
+
+      expect(await visibleMeters(A.users.admin)).toEqual([]);
+      expect(await visibleMeters(B.users.admin)).toEqual([meterIds.B]);
+      const serverPathSees = await runAsCompanyService(client, A.id, async () => {
+        const { rows } = await client.query(`select id from public.electricity_meters`);
+        return rows.length;
+      });
+      expect(serverPathSees).toBe(1);
+
+      await setCompanyModule(client, A.id, "electricity", true);
+      expect(await visibleMeters(A.users.admin)).toEqual([meterIds.A]);
     });
   });
 

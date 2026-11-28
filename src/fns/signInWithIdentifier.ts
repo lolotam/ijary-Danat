@@ -77,8 +77,15 @@ function anonClient() {
   });
 }
 
-/** نتيجة تحويل المعرّف: معرّف الحساب وبريده. */
-type ResolvedAccount = { id: string; email: string };
+/**
+ * نتيجة تحويل المعرّف: معرّف الحساب وبريد التواصل المحفوظ له إن وُجد.
+ *
+ * `email` is the profile's contact address and may be empty: a company's first
+ * admin, created from the platform panel, signs in by username alone. The id
+ * is what matters — it names the synthetic auth address the password is tried
+ * against first.
+ */
+type ResolvedAccount = { id: string; email: string | null };
 
 /**
  * يحوّل المعرّف المكتوب إلى بريد الحساب، أو null إذا تعذّر التحديد.
@@ -105,7 +112,7 @@ async function findAccountEmail(
     const column = kind === "email" ? "email" : "username";
     const { data } = await db.from("profiles").select("id, email").eq(column, value).limit(2);
     if (data?.length !== 1) return null;
-    return data[0].email ? { id: data[0].id, email: data[0].email } : null;
+    return { id: data[0].id, email: data[0].email };
   }
 
   const digits = nationalPhoneDigits(value);
@@ -118,7 +125,7 @@ async function findAccountEmail(
     _digits: digits,
   });
   const matches = (data ?? []) as Array<{ id: string; email: string | null }>;
-  if (matches.length !== 1 || !matches[0].email) return null;
+  if (matches.length !== 1) return null;
   return { id: matches[0].id, email: matches[0].email };
 }
 
@@ -175,7 +182,9 @@ export const signInWithIdentifier = createServerFn({ method: "POST" })
     const candidates = [
       ...(resolved ? [syntheticAuthEmail(resolved.id), resolved.email] : []),
       loginIdentifierToEmail(data.identifier),
-    ].filter((email, index, all) => all.indexOf(email) === index);
+    ].filter(
+      (email, index, all): email is string => Boolean(email) && all.indexOf(email) === index,
+    );
 
     const loginClient = anonClient();
     let session: Session | null = null;

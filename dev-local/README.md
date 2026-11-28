@@ -56,8 +56,13 @@ accounts that already exist.
 | Postgres | `localhost:54322`, user `postgres` |
 | Redis | `localhost:56380` |
 
-The super admin panel (`admin.localhost`) cannot be tested yet: the
-`platform_admins` table and `/platform/*` routes are not built.
+The super admin panel is at http://admin.localhost:8080/platform. No super
+admin is seeded. Create the first one with `scripts/create-platform-admin.ts`
+(`--email`, `--full-name`, the password in `PLATFORM_ADMIN_PASSWORD`). Run it
+with the local stack's values exported, as the dev server gets them: the
+repository's root `.env` points at a real server, and the script must never
+write there. The first sign-in at `/platform/login` asks for a second factor
+before anything else.
 
 ## Test accounts
 

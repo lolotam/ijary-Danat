@@ -73,9 +73,14 @@ export function deleteAuthUser(userId: string): ReturnType<AdminApi["deleteUser"
 export function signOutAuthUser(
   userId: string,
 ): Promise<{ data: unknown; error: { message: string } | null }> {
-  const rpc = supabaseAdmin.rpc as unknown as (
-    fn: "revoke_user_sessions",
-    args: { _user_id: string },
-  ) => Promise<{ data: unknown; error: { message: string } | null }>;
-  return rpc("revoke_user_sessions", { _user_id: userId });
+  // Called on the client, never detached: `rpc` reads `this.rest`, and a bare
+  // reference threw "Cannot read properties of undefined (reading 'rest')" after
+  // the new password had already been written (quickstart Phase 2, 2026-11-28).
+  const client = supabaseAdmin as unknown as {
+    rpc(
+      fn: "revoke_user_sessions",
+      args: { _user_id: string },
+    ): Promise<{ data: unknown; error: { message: string } | null }>;
+  };
+  return client.rpc("revoke_user_sessions", { _user_id: userId });
 }

@@ -53,6 +53,13 @@ describe("visitor messages carry unread state", () => {
       const companyId = await seedCompany(client);
       const inquiry = await seedInquiry(client, companyId);
       const collector = await seedCompanyUser(client, companyId, "collector", "inq-collector");
+      // Visitor messages belong to the landing page section, off by default
+      // (FR-027); migration 339 refuses them while it is off.
+      await client.query(
+        `insert into public.company_modules (company_id, module_key, enabled)
+         values ($1, 'landing_page', true)`,
+        [companyId],
+      );
 
       await actAs(client, "authenticated", collector);
       await client.query(`update public.contact_inquiries set status = 'read' where id = $1`, [

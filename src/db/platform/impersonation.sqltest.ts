@@ -200,4 +200,69 @@ describe("impersonation_sessions & support-session SQL contract (T175)", () => {
       ]);
     });
   });
+
+  // Found in the quickstart Phase 5 local check (2026-11-28): a property
+  // created in a support session reached the company's audit log only, while
+  // FR-071 asks for both logs (migration 341).
+  test("a support-session action is also written to the platform audit log under the super admin", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const admin = await seedPlatformAdmin(client);
+      const sessionId = await seedImpersonationSession(client, {
+        platformAdminId: admin.userId,
+        companyId: A.id,
+        targetUserId: A.users.admin.id,
+      });
+
+      await runAsUser(
+        client,
+        A.users.admin,
+        async () => {
+          await client.query(
+            `select public.write_audit(
+               'support.mirrored_action', 'company', $1::uuid,
+               '{"name": "before"}'::jsonb, '{"name": "after"}'::jsonb
+             )`,
+            [A.id],
+          );
+        },
+        { impersonator: admin.userId, impersonation_session: sessionId },
+      );
+
+      await actAsSuperuser(client);
+      const { rows } = await client.query(
+        `select actor_id, company_id, entity, entity_id, before, after
+           from public.platform_audit_log
+          where action = 'support.mirrored_action'`,
+      );
+      expect(rows).toEqual([
+        {
+          actor_id: admin.userId,
+          company_id: A.id,
+          entity: "company",
+          entity_id: A.id,
+          before: { name: "before" },
+          after: { name: "after" },
+        },
+      ]);
+    });
+  });
+
+  test("an action by the company's own staff stays out of the platform audit log", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+
+      await runAsUser(client, A.users.admin, async () => {
+        await client.query(`select public.write_audit('staff.own_action', 'company', $1::uuid)`, [
+          A.id,
+        ]);
+      });
+
+      await actAsSuperuser(client);
+      const { rows } = await client.query(
+        `select 1 from public.platform_audit_log where action = 'staff.own_action'`,
+      );
+      expect(rows).toEqual([]);
+    });
+  });
 });

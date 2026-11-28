@@ -90,6 +90,14 @@ describe("RLS follows the migration-230 codes, not the admin role", () => {
         `select min(company_id::text) as company_id from public.${table}`,
       );
       const companyId = rows[0].company_id!;
+      // The landing page section is off by default (FR-027) and migration 339
+      // refuses its tables while off, so switch it on to test the grant alone.
+      await client.query(
+        `insert into public.company_modules (company_id, module_key, enabled)
+         values ($1, 'landing_page', true) on conflict (company_id, module_key)
+         do update set enabled = true`,
+        [companyId],
+      );
       const granted = await seedAccountant(client, companyId, [code]);
       await actAs(client, "authenticated", granted);
       expect(await touchableRows(client, table, column)).toBeGreaterThan(0);

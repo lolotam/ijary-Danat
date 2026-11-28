@@ -41,6 +41,7 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.create.adminUsername": "Username (optional)",
   "platformCompaniesUi.create.adminEmail": "Email address (optional)",
   "platformCompaniesUi.create.adminPhone": "Phone number (optional)",
+  "platformCompaniesUi.edit.whatsapp": "WhatsApp number (optional)",
   "platformCompaniesUi.create.submit": "Create the company",
   "platformCompaniesUi.create.submitting": "Creating…",
   "platformCompaniesUi.create.host": "Company address",

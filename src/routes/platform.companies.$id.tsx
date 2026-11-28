@@ -241,7 +241,7 @@ export function PlatformCompanyDetailPage() {
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="platform-company-whatsapp">
-                {t("platformCompaniesUi.create.adminPhone")}
+                {t("platformCompaniesUi.edit.whatsapp")}
               </Label>
               <Input
                 id="platform-company-whatsapp"

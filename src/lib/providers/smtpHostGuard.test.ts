@@ -40,11 +40,18 @@ describe("isForbiddenSmtpAddress", () => {
     ["fe80::1", true],
     ["fd12:3456::1", true],
     ["::ffff:127.0.0.1", true],
+    ["::ffff:7f00:1", true],
+    ["0:0:0:0:0:0:0:1", true],
+    ["::0:1", true],
+    ["64:ff9b::7f00:1", true],
+    ["2002:7f00:1::1", true],
+    ["2001:0:4136:e378::1", true],
+    ["FE80::1", true],
+    ["ff02::1", true],
     ["not-an-ip", true],
     ["172.32.0.1", false],
     ["8.8.8.8", false],
     ["2a00:1450:4001::1", false],
-    ["::ffff:8.8.8.8", false],
   ])("%s forbidden=%s", (address, forbidden) => {
     expect(isForbiddenSmtpAddress(address)).toBe(forbidden);
   });

@@ -26,6 +26,7 @@
 --     through `save_company_email_settings` as `company_service`.
 --
 -- Rollback:
+--   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid);
 --   drop function if exists public.reserve_platform_email_test(uuid, text, int);
 --   drop function if exists public.reserve_company_email_test(text, text, int);
 --   drop trigger if exists provider_configs_guard_email_rows on public.provider_configs;

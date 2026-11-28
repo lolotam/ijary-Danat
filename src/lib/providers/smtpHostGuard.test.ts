@@ -122,4 +122,22 @@ describe("sendWithSmtp with a company-typed host", () => {
       }),
     );
   });
+  it("authenticates with the saved password verbatim, edge spaces included", async () => {
+    lookup.mockResolvedValue([{ address: "93.184.215.14", family: 4 }]);
+    await sendWithSmtp({
+      config: {
+        host: "smtp.company.test",
+        port: "587",
+        user: "mailer",
+        [DECRYPTED_SECRET_KEY]: " pass word ",
+      },
+      from: "a@company.test",
+      to: ["b@company.test"],
+      subject: "s",
+      body: "<p>x</p>",
+    } as never);
+    expect(createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({ auth: { user: "mailer", pass: " pass word " } }),
+    );
+  });
 });

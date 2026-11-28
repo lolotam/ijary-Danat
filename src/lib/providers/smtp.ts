@@ -6,6 +6,7 @@ import {
   PROVIDER_TIMEOUT_MS,
   ProviderDeliveryError,
   providerSecret,
+  verbatimDecryptedSecret,
   providerSetting,
   readProviderEnv,
 } from "@/lib/providers/types";
@@ -69,7 +70,8 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
       : 587;
   if (!Number.isFinite(port)) throw new Error("SMTP port is invalid.");
   const user = providerSetting(message.config, "user") ?? undefined;
-  const pass = providerSecret(message.config) ?? undefined;
+  const pass =
+    verbatimDecryptedSecret(message.config) ?? providerSecret(message.config) ?? undefined;
   // A host the company typed is vetted and the socket pinned to the vetted
   // address (SSRF); TLS still checks the certificate against the typed name.
   const companyTypedHost = Boolean(configValue(message.config, "host"));

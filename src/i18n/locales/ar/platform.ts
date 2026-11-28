@@ -26,20 +26,6 @@ export const platform: Record<string, string> = {
   "platform.login.error.generic": "تعذّر تسجيل الدخول. حاول مرة أخرى.",
   "platform.login.note": "بعد الدخول سيُطلب إعداد عامل تحقق ثانٍ أو إدخال رمزه.",
 
-  "platform.mfa.title": "التحقق بعاملين",
-  "platform.mfa.subtitle": "لا تُعرض بيانات المنصة قبل اكتمال العامل الثاني.",
-  "platform.mfa.enrollHint":
-    "افتح تطبيق المصادقة وامسح رمز QR أو أضف المفتاح يدوياً، ثم أدخل الرمز.",
-  "platform.mfa.scan": "رمز QR للإعداد",
-  "platform.mfa.secret": "مفتاح الإعداد",
-  "platform.mfa.verifiedHint": "أدخل الرمز الحالي من تطبيق المصادقة.",
-  "platform.mfa.code": "رمز التحقق",
-  "platform.mfa.submit": "تأكيد الرمز",
-  "platform.mfa.submitting": "جارٍ التحقق…",
-  "platform.mfa.error.code": "أدخل رمزاً مكوّناً من ستة أرقام.",
-  "platform.mfa.error.generic": "تعذّر التحقق. تأكد من الرمز وحاول مرة أخرى.",
-  "platform.mfa.signOut": "تسجيل الخروج",
-
   "platform.audit.title": "سجل تدقيق المنصة",
   "platform.audit.subtitle": "كل إجراءات المشرفين العامين، دون أسرار أو كلمات مرور.",
   "platform.audit.time": "الوقت",

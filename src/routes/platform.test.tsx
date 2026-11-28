@@ -432,7 +432,7 @@ describe("platform second factor", () => {
     await settle();
 
     expect(state.challenge).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("platform.mfa.error.code");
+    expect(container.textContent).toContain("mfa.error.code");
   });
 });
 

@@ -5,7 +5,6 @@ import {
   FileText,
   Home,
   LayoutDashboard,
-  Power,
   ReceiptText,
   Store,
   UserRound,
@@ -16,6 +15,9 @@ import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
 import { useAuth } from "@/auth/AuthProvider";
+import { useSecondFactorGate } from "@/auth/useSecondFactorGate";
+import { AccountMenu } from "@/components/account/AccountMenu";
+import { SecondFactorScreen } from "@/components/auth/SecondFactorScreen";
 import { BrandLogo } from "@/components/BrandLogo";
 import { requirePasswordChange } from "@/components/auth/passwordChangeGuard";
 import { AnnouncementBanner } from "@/components/portal/AnnouncementBanner";
@@ -72,6 +74,9 @@ const TAB_ICONS: Record<PortalTabKey, typeof Home> = {
 
 /**
  * تخطيط بوابة المستأجر: الترويسة والتنقّل ومنطقة المحتوى.
+ *
+ * A renter (or a staff member previewing) whose account owns a verified TOTP
+ * factor passes the second-factor challenge before any portal data renders.
  */
 function PortalLayout() {
   const { user, loading, signOut } = useAuth();
@@ -81,6 +86,7 @@ function PortalLayout() {
   const brandName = useHostBrandName();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const secondFactor = useSecondFactorGate();
   const tenantRecord = identity.data?.tenant ?? null;
   // Shop tab needs to know whether this tenant actually has a linked shop.
   // Loaded via the owner-scoped RPC so it respects the all-contracts rule and
@@ -167,6 +173,25 @@ function PortalLayout() {
     }
   }, [identity.data?.viewingAsStaff, identity.data?.tenant?.preferred_language, setLocale]);
 
+  /**
+   * ينهي الجلسة ويعيد المستخدم إلى صفحة دخول البوابة.
+   */
+  async function signOutToPortalAuth() {
+    await signOut();
+    navigate({ to: "/portal/auth" });
+  }
+
+  if (user && secondFactor === "challenge") {
+    return (
+      <SecondFactorScreen
+        inputId="portal-mfa-code"
+        enrollWhenMissing={false}
+        onVerified={() => undefined}
+        onSignOut={signOutToPortalAuth}
+      />
+    );
+  }
+
   if (identity.isError) {
     return (
       <div className="grid min-h-screen place-items-center bg-muted/30 px-4">
@@ -197,7 +222,13 @@ function PortalLayout() {
     );
   }
 
-  if (loading || !user || identity.isLoading || !identity.data?.isTenant) {
+  if (
+    loading ||
+    !user ||
+    secondFactor === "checking" ||
+    identity.isLoading ||
+    !identity.data?.isTenant
+  ) {
     return (
       <div className="grid min-h-screen place-items-center bg-muted/30 text-sm text-muted-foreground">
         {t("common.loading")}
@@ -331,8 +362,13 @@ function PortalLayout() {
       )}
       <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
-          <Link to="/portal" search={linkSearch} className="min-w-0 shrink-0">
-            <BrandLogo name={brandName} subName={tenantDisplayName(identity.data.tenant, locale)} />
+          {/* The brand yields on a narrow phone so the account menu is never pushed off-screen. */}
+          <Link to="/portal" search={linkSearch} className="min-w-0 shrink">
+            <BrandLogo
+              name={brandName}
+              subName={tenantDisplayName(identity.data.tenant, locale)}
+              className="min-w-0"
+            />
           </Link>
           <AnnouncementBanner />
           <ReminderPopupDialog tenantId={identity.data.tenant.id} />
@@ -346,20 +382,16 @@ function PortalLayout() {
             >
               {t("nav.language")}
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-              title={t("admin.signOut")}
-              aria-label={t("admin.signOut")}
-              onClick={async () => {
-                await signOut();
-                navigate({ to: "/portal/auth" });
-              }}
-            >
-              <Power className="size-4 sm:hidden" />
-              <span className="hidden sm:inline">{t("admin.signOut")}</span>
-            </Button>
+            <AccountMenu
+              name={
+                identity.data.isStaff
+                  ? (user.user_metadata?.username ?? user.email ?? "")
+                  : tenantDisplayName(identity.data.tenant, locale)
+              }
+              roleLabel={identity.data.isStaff ? t("account.role.staff") : t("roles.tenant")}
+              accountPath={identity.data.isStaff ? "/admin/account" : "/portal/account"}
+              onSignOut={signOutToPortalAuth}
+            />
           </div>
         </div>
         <nav

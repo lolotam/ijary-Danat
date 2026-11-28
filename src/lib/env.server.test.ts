@@ -16,6 +16,7 @@ function baseValidEnv(
     SUPABASE_PUBLISHABLE_KEY: "publishable-key-placeholder",
     SUPABASE_JWT_SECRET: "a".repeat(32),
     INTEGRATIONS_MASTER_KEY: VALID_MASTER_KEY,
+    MFA_RECOVERY_CODE_PEPPER: "p".repeat(32),
     REDIS_URL: "redis://localhost:6379",
     PLATFORM_ROOT_HOST: "ijary.app",
     PLATFORM_ADMIN_HOST: "admin.ijary.app",
@@ -69,6 +70,7 @@ describe("parseServerEnv", () => {
       SELF_SUPABASE_PUBLISHABLE_KEY: "self-publishable",
       SELF_SUPABASE_JWT_SECRET: "b".repeat(32),
       INTEGRATIONS_MASTER_KEY: VALID_MASTER_KEY,
+      MFA_RECOVERY_CODE_PEPPER: "p".repeat(32),
       REDIS_URL: "rediss://redis.example.com:6380",
       PLATFORM_ROOT_HOST: "localhost:3000",
       PLATFORM_ADMIN_HOST: "admin.localhost:3000",
@@ -85,6 +87,23 @@ describe("parseServerEnv", () => {
     expect(() => parseServerEnv(baseValidEnv({ SUPABASE_JWT_SECRET: "too-short" }))).toThrow(
       /SUPABASE_JWT_SECRET/,
     );
+  });
+
+  it.each(["", "too-short", "   " + "a".repeat(20)])(
+    "rejects missing or short MFA_RECOVERY_CODE_PEPPER (%s)",
+    (value) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(() => parseServerEnv(baseValidEnv({ MFA_RECOVERY_CODE_PEPPER: value }))).toThrow(
+        /MFA_RECOVERY_CODE_PEPPER/,
+      );
+    },
+  );
+
+  it("rejects absent MFA_RECOVERY_CODE_PEPPER when key is deleted", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const env = baseValidEnv();
+    delete env.MFA_RECOVERY_CODE_PEPPER;
+    expect(() => parseServerEnv(env)).toThrow(/MFA_RECOVERY_CODE_PEPPER/);
   });
 
   it.each([

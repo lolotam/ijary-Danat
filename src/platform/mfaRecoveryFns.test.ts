@@ -336,6 +336,16 @@ describe("mfaRecoveryFns (platform)", () => {
         redeemPlatformMfaRecoveryCode({ data: { code: "WRONG-0000" } }),
       ),
     ).resolves.toEqual({ ok: false, reason: "rate_limited" });
+
+    expect(mocks.auditInsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "mfa_recovery_codes.failed",
+        entity: "platform_mfa_recovery_codes",
+        entity_id: adminId,
+        actor_id: adminId,
+        after: { count: 1, reason: "rate_limited" },
+      }),
+    );
   });
 
   it("returns ok: true when post-delete cleanup or used audit fails and logs without code or hash", async () => {
@@ -400,6 +410,36 @@ describe("mfaRecoveryFns (platform)", () => {
     const logged = JSON.stringify(consoleErrSpy.mock.calls);
     expect(logged).not.toContain(validCode);
     expect(logged).not.toContain(expectedHash);
+    consoleErrSpy.mockRestore();
+  });
+
+  it("returns rate_limited and logs without code when platform rate-limited audit write fails", async () => {
+    const adminId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const secretCode = "RATE-8888";
+    const consoleErrSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    stubBearerRequest(makeJwt({ sub: adminId, aal: "aal1" }));
+    mocks.getUser.mockResolvedValue({ data: { user: { id: adminId } }, error: null });
+    mocks.consumeMaybeSingle.mockResolvedValue({ data: null, error: null });
+
+    for (let i = 0; i < 5; i += 1) {
+      await expect(
+        runWithHostContext(PLATFORM_ADMIN_HOST, () =>
+          redeemPlatformMfaRecoveryCode({ data: { code: secretCode } }),
+        ),
+      ).resolves.toEqual({ ok: false, reason: "invalid" });
+    }
+
+    mocks.auditInsert.mockResolvedValueOnce({ error: { message: "audit down" } });
+    await expect(
+      runWithHostContext(PLATFORM_ADMIN_HOST, () =>
+        redeemPlatformMfaRecoveryCode({ data: { code: secretCode } }),
+      ),
+    ).resolves.toEqual({ ok: false, reason: "rate_limited" });
+
+    expect(consoleErrSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrSpy.mock.calls);
+    expect(logged).not.toContain(secretCode);
     consoleErrSpy.mockRestore();
   });
 });

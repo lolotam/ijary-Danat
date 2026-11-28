@@ -79,6 +79,7 @@ export function SecondFactorScreen({
   const started = useRef(false);
   const [step, setStep] = useState<Step>({ kind: "loading" });
   const [recovery, setRecovery] = useState(false);
+  const [redeemed, setRedeemed] = useState(false);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [codesError, setCodesError] = useState<string | null>(null);
 
@@ -196,11 +197,14 @@ export function SecondFactorScreen({
                   <RecoveryCodeForm
                     inputId={`${inputId}-recovery`}
                     onRedeem={onRedeemRecoveryCode}
+                    onRedeemed={() => setRedeemed(true)}
                     onVerified={onVerified}
                   />
-                  <Button type="button" variant="link" onClick={() => setRecovery(false)}>
-                    {t("mfa.recovery.back")}
-                  </Button>
+                  {!redeemed && (
+                    <Button type="button" variant="link" onClick={() => setRecovery(false)}>
+                      {t("mfa.recovery.back")}
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <>

@@ -15,6 +15,10 @@ export interface RecoveryCodeFormProps {
   /** يستبدل الرمز عند الخادم دون أن يثق بمعرّف المستخدم من المتصفح. */
   onRedeem: RedeemRecoveryCode;
   /**
+   * يُستدعى فور نجاح استهلاك الرمز عند الخادم، قبل انتظار زر المتابعة.
+   */
+  onRedeemed?: () => void;
+  /**
    * يُستدعى بعد إزالة العامل وتحديث الجلسة، حين يؤكد المستخدم أنه قرأ الإعلان.
    */
   onVerified: () => void;
@@ -47,7 +51,12 @@ function normalizeRecoveryCode(raw: string): string {
  * until GoTrue issues a new token, so a panel would otherwise send the user
  * straight back to a challenge that no longer exists.
  */
-export function RecoveryCodeForm({ inputId, onRedeem, onVerified }: RecoveryCodeFormProps) {
+export function RecoveryCodeForm({
+  inputId,
+  onRedeem,
+  onRedeemed,
+  onVerified,
+}: RecoveryCodeFormProps) {
   const { t } = useI18n();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -98,6 +107,7 @@ export function RecoveryCodeForm({ inputId, onRedeem, onVerified }: RecoveryCode
       return;
     }
     setCode("");
+    onRedeemed?.();
     if (!(await refreshSession())) {
       setNotice("refreshFailed");
       return;

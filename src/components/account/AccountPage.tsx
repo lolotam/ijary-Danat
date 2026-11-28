@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { KeyRound, UserRound } from "lucide-react";
+import type { ReactNode } from "react";
 
 import {
   TwoFactorSettings,
@@ -26,6 +27,8 @@ export interface AccountPageProps {
   twoFactorMandatory: boolean;
   /** ينشئ رموز استعادة جديدة؛ يمرّره كل مضيف إلى الدالة الخاصة به. */
   regenerateRecoveryCodes: RegenerateRecoveryCodes;
+  /** قسم كلمة مرور مخصّص يُعرض عندما يكون `passwordChangeNext` مساوياً `null`. */
+  passwordSection?: ReactNode;
 }
 
 /**
@@ -38,6 +41,7 @@ export function AccountPage({
   passwordChangeNext,
   twoFactorMandatory,
   regenerateRecoveryCodes,
+  passwordSection,
 }: AccountPageProps) {
   const { t } = useI18n();
   return (
@@ -75,7 +79,7 @@ export function AccountPage({
         regenerateRecoveryCodes={regenerateRecoveryCodes}
       />
 
-      {passwordChangeNext && (
+      {passwordChangeNext ? (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -92,6 +96,8 @@ export function AccountPage({
             </Button>
           </CardContent>
         </Card>
+      ) : (
+        passwordSection
       )}
     </div>
   );

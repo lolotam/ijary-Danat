@@ -372,6 +372,17 @@ describe("mfaRecoveryCodes server functions", () => {
         redeemMfaRecoveryCode({ data: { code: "WRONG-0000" } }),
       ),
     ).resolves.toEqual({ ok: false, reason: "rate_limited" });
+
+    expect(mocks.companyRpc).toHaveBeenLastCalledWith(
+      "write_audit",
+      expect.objectContaining({
+        p_action: "mfa_recovery_codes.failed",
+        p_entity_id: userId,
+        p_after: { count: 1, reason: "rate_limited" },
+        p_result: "failure",
+        p_error_code: "RATE_LIMITED",
+      }),
+    );
   });
 
   it("rejects with Unauthorized before any database read when getUser fails", async () => {
@@ -449,6 +460,35 @@ describe("mfaRecoveryCodes server functions", () => {
     const logged = JSON.stringify(consoleErrSpy.mock.calls);
     expect(logged).not.toContain(validCode);
     expect(logged).not.toContain(expectedHash);
+    consoleErrSpy.mockRestore();
+  });
+
+  it("returns rate_limited and logs without code when rate-limited audit write fails", async () => {
+    const userId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const secretCode = "RATE-9999";
+    const consoleErrSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    stubBearerRequest(makeJwt({ sub: userId, aal: "aal1" }));
+    mocks.getUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
+    mocks.profilesMaybeSingle.mockResolvedValue({ data: { id: userId }, error: null });
+    mocks.consumeMaybeSingle.mockResolvedValue({ data: null, error: null });
+
+    for (let i = 0; i < 5; i += 1) {
+      await expect(
+        runWithRequestCompany(COMPANY_A, () =>
+          redeemMfaRecoveryCode({ data: { code: secretCode } }),
+        ),
+      ).resolves.toEqual({ ok: false, reason: "invalid" });
+    }
+
+    mocks.companyRpc.mockResolvedValueOnce({ data: null, error: { message: "audit down" } });
+    await expect(
+      runWithRequestCompany(COMPANY_A, () => redeemMfaRecoveryCode({ data: { code: secretCode } })),
+    ).resolves.toEqual({ ok: false, reason: "rate_limited" });
+
+    expect(consoleErrSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(consoleErrSpy.mock.calls);
+    expect(logged).not.toContain(secretCode);
     consoleErrSpy.mockRestore();
   });
 });

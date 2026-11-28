@@ -125,6 +125,7 @@ async function writeCompanyRecoveryAudit(
     count: number;
     result: "success" | "failure";
     errorCode?: string;
+    reason?: string;
   },
 ): Promise<void> {
   const { error } = await client.rpc("write_audit", {
@@ -133,7 +134,9 @@ async function writeCompanyRecoveryAudit(
     // `write_audit` ignores `p_actor_id` for non-service_role callers, so `entity_id` preserves the user id.
     p_entity_id: params.userId,
     p_before: null,
-    p_after: { count: params.count },
+    p_after: params.reason
+      ? { count: params.count, reason: params.reason }
+      : { count: params.count },
     p_result: params.result,
     p_error_code: params.errorCode ?? null,
   });
@@ -222,6 +225,21 @@ export const redeemMfaRecoveryCode = createServerFn({ method: "POST" })
     }
 
     if (rateLimitPublicForm("mfa-recovery", userId)) {
+      try {
+        await writeCompanyRecoveryAudit(db, {
+          action: "mfa_recovery_codes.failed",
+          userId,
+          count: 1,
+          result: "failure",
+          errorCode: "RATE_LIMITED",
+          reason: "rate_limited",
+        });
+      } catch (auditErr) {
+        console.error(
+          "Failed to write MFA recovery rate-limited audit:",
+          auditErr instanceof Error ? auditErr.message : String(auditErr),
+        );
+      }
       return { ok: false as const, reason: "rate_limited" as const };
     }
 

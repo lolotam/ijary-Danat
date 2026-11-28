@@ -205,6 +205,29 @@ describe("recovery path on the second-factor screen", () => {
     expect(container.querySelector("#admin-mfa-code")).not.toBeNull();
     expect(container.querySelector("#admin-mfa-code-recovery")).toBeNull();
   });
+
+  it("hides the back-to-app-code link once a recovery code is redeemed", async () => {
+    redeem.mockResolvedValue({ ok: true });
+    await mount({ withRecovery: true });
+
+    await click("mfa.recovery.useLink");
+    expect(container.textContent).toContain("mfa.recovery.back");
+
+    const input = container.querySelector<HTMLInputElement>("#admin-mfa-code-recovery");
+    if (!input) throw new Error("No recovery input");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "ABCD-2345");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.form!.requestSubmit();
+    });
+    await settle();
+
+    expect(container.textContent).toContain("mfa.recovery.removed");
+    expect(container.textContent).not.toContain("mfa.recovery.back");
+  });
 });
 
 describe("enrolling the mandatory second factor", () => {

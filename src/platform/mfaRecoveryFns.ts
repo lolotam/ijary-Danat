@@ -72,6 +72,20 @@ export const redeemPlatformMfaRecoveryCode = createServerFn({ method: "POST" })
     }
 
     if (rateLimitPublicForm("platform-mfa-recovery", userId)) {
+      try {
+        await writePlatformAudit({
+          action: "mfa_recovery_codes.failed",
+          entity: "platform_mfa_recovery_codes",
+          entityId: userId,
+          actorId: userId,
+          after: { count: 1, reason: "rate_limited" },
+        });
+      } catch (auditErr) {
+        console.error(
+          "Failed to write platform MFA recovery rate-limited audit:",
+          auditErr instanceof Error ? auditErr.message : String(auditErr),
+        );
+      }
       return { ok: false as const, reason: "rate_limited" as const };
     }
 

@@ -36,6 +36,7 @@ import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
 import { Route as PlatformIndexRouteImport } from './routes/platform.index'
 import { Route as PlatformAccountRouteImport } from './routes/platform.account'
 import { Route as PlatformAuditRouteImport } from './routes/platform.audit'
+import { Route as PlatformEmailRouteImport } from './routes/platform.email'
 import { Route as PlatformGatewaysRouteImport } from './routes/platform.gateways'
 import { Route as PlatformLoginRouteImport } from './routes/platform.login'
 import { Route as PlatformMfaRouteImport } from './routes/platform.mfa'
@@ -212,6 +213,11 @@ const PlatformAccountRoute = PlatformAccountRouteImport.update({
 const PlatformAuditRoute = PlatformAuditRouteImport.update({
   id: '/audit',
   path: '/audit',
+  getParentRoute: () => PlatformRoute,
+} as any)
+const PlatformEmailRoute = PlatformEmailRouteImport.update({
+  id: '/email',
+  path: '/email',
   getParentRoute: () => PlatformRoute,
 } as any)
 const PlatformGatewaysRoute = PlatformGatewaysRouteImport.update({
@@ -460,6 +466,7 @@ export interface FileRoutesByFullPath {
   '/admin/settings': typeof AdminSettingsRouteWithChildren
   '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
+  '/platform/email': typeof PlatformEmailRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
@@ -527,6 +534,7 @@ export interface FileRoutesByTo {
   '/admin/reports': typeof AdminReportsRoute
   '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
+  '/platform/email': typeof PlatformEmailRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
@@ -598,6 +606,7 @@ export interface FileRoutesById {
   '/admin/settings': typeof AdminSettingsRouteWithChildren
   '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
+  '/platform/email': typeof PlatformEmailRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
@@ -671,6 +680,7 @@ export interface FileRouteTypes {
     | '/admin/settings'
     | '/platform/account'
     | '/platform/audit'
+    | '/platform/email'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
@@ -738,6 +748,7 @@ export interface FileRouteTypes {
     | '/admin/reports'
     | '/platform/account'
     | '/platform/audit'
+    | '/platform/email'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
@@ -808,6 +819,7 @@ export interface FileRouteTypes {
     | '/admin/settings'
     | '/platform/account'
     | '/platform/audit'
+    | '/platform/email'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
@@ -1066,6 +1078,13 @@ declare module '@tanstack/react-router' {
       path: '/audit'
       fullPath: '/platform/audit'
       preLoaderRoute: typeof PlatformAuditRouteImport
+      parentRoute: typeof PlatformRoute
+    }
+    '/platform/email': {
+      id: '/platform/email'
+      path: '/email'
+      fullPath: '/platform/email'
+      preLoaderRoute: typeof PlatformEmailRouteImport
       parentRoute: typeof PlatformRoute
     }
     '/platform/gateways': {
@@ -1464,6 +1483,7 @@ const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 interface PlatformRouteChildren {
   PlatformAccountRoute: typeof PlatformAccountRoute
   PlatformAuditRoute: typeof PlatformAuditRoute
+  PlatformEmailRoute: typeof PlatformEmailRoute
   PlatformGatewaysRoute: typeof PlatformGatewaysRoute
   PlatformLoginRoute: typeof PlatformLoginRoute
   PlatformMfaRoute: typeof PlatformMfaRoute
@@ -1475,6 +1495,7 @@ interface PlatformRouteChildren {
 const PlatformRouteChildren: PlatformRouteChildren = {
   PlatformAccountRoute: PlatformAccountRoute,
   PlatformAuditRoute: PlatformAuditRoute,
+  PlatformEmailRoute: PlatformEmailRoute,
   PlatformGatewaysRoute: PlatformGatewaysRoute,
   PlatformLoginRoute: PlatformLoginRoute,
   PlatformMfaRoute: PlatformMfaRoute,

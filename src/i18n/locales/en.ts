@@ -25,6 +25,7 @@ import { platformOverviewUsage } from "./en/platformOverviewUsage";
 import { importLimits } from "./en/importLimits";
 import { platformDomains } from "./en/platformDomains";
 import { emailSender } from "./en/emailSender";
+import { platformEmail } from "./en/platformEmail";
 import { whatsappSettings } from "./en/whatsappSettings";
 import { supportSession } from "./en/supportSession";
 import { marketing } from "./en/marketing";
@@ -69,6 +70,7 @@ export const en: Record<string, string> = {
   ...importLimits,
   ...platformDomains,
   ...emailSender,
+  ...platformEmail,
   ...whatsappSettings,
   ...supportSession,
   ...marketing,

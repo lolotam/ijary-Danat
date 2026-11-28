@@ -304,6 +304,10 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
   it.each([
     ["the host lives only in host_env", { host_env: "SMTP_HOST", port: "587" }],
     ["the port lives only in port_env", { host: "smtp.bayt.test", port_env: "SMTP_PORT" }],
+    ["the host is only tabs and line breaks", { host: "\t\n", port: "587" }],
+    // The transport refuses every port off ALLOWED_SMTP_PORTS on every send.
+    ["the port is off the transport's allowlist", { host: "smtp.bayt.test", port: "2526" }],
+    ["the port is not digits", { host: "smtp.bayt.test", port: "587abc" }],
   ])("does not count an own SMTP row as usable when %s", async (_label, config) => {
     db.company.email_sending_option = "smtp";
     db.providerConfigs = [

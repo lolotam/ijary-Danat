@@ -126,11 +126,12 @@ function formValuesFromStatus(status: EmailSenderStatus | undefined): EmailSetti
 function mapSaveError(error: unknown, t: (key: string) => string): string {
   const raw = error instanceof Error ? error.message : "";
   if (raw.includes("EMAIL_SECRET_REQUIRED")) return t("emailSender.error.secretRequired");
+  if (raw.includes("EMAIL_SETTINGS_CONFLICT")) return t("emailSender.error.settingsConflict");
   if (raw.includes("SMTP_HOST_FORBIDDEN")) return t("emailSender.error.hostForbidden");
   if (raw.includes("SMTP_PORT_NOT_ALLOWED")) return t("emailSender.error.invalidPort");
   if (raw.includes("PLATFORM_EMAIL_UNAVAILABLE"))
     return t("emailSender.option.platformUnavailable");
-  return raw || t("common.error");
+  return t("common.error");
 }
 
 /**

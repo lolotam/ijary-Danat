@@ -3,10 +3,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { companyClient } from "@/company/companyClient.server";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json, LocaleCode, Tables } from "@/integrations/supabase/database.types";
+import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 import {
-  configPortValue,
   configValue,
   DECRYPTED_SECRET_KEY,
+  effectiveSmtpPort,
   EmailSenderNotConfiguredError,
 } from "@/lib/providers/types";
 import { decryptSecret } from "@/lib/secrets.server";
@@ -216,7 +217,8 @@ export function isPlatformEmailAvailable(): boolean {
  * An SMTP row also needs a typed host, and a typed port when it names one
  * through `port_env`: company sends drop every `*_env` key (`ownConfigFields`),
  * so a host or port that lives only in the environment would never reach the
- * transport. Migration 344's backfill applies the same rule. A blank From is
+ * transport. The effective port must also be on the transport's allowlist, or
+ * every send would be refused. Migration 344's backfill applies the same rule. A blank From is
  * not checked here on purpose: the send then fails with "sender address is not
  * configured" (visible and retried) instead of being skipped; the status marks
  * it not configured. The credential row itself is checked where it is read.
@@ -225,7 +227,8 @@ export function ownRowUsable(row: EmailProviderRow): boolean {
   if (!row.is_enabled || (row.secrets_version ?? 0) <= 0) return false;
   if (row.provider !== "smtp") return true;
   if (!configValue(row.config, "host")) return false;
-  return Boolean(configPortValue(row.config)) || !configValue(row.config, "port_env");
+  const port = effectiveSmtpPort(row.config);
+  return port !== null && (ALLOWED_SMTP_PORTS as readonly number[]).includes(port);
 }
 
 /**

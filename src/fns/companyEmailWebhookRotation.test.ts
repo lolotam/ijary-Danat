@@ -17,6 +17,8 @@ const { state, COMPANY_ID } = vi.hoisted(() => ({
     rpcCalls: [] as Array<Record<string, unknown>>,
     /** يُفشل قراءة السرّ المشفّر وحدها، بعد نجاح قراءة أسماء الأسرار. */
     secretsReadError: null as { message: string } | null,
+    /** خطأ تعيده دالة الحفظ، كما يرفعه Postgres. */
+    rpcError: null as { message: string } | null,
   },
 }));
 
@@ -51,6 +53,7 @@ vi.mock("@/company/companyClient.server", () => {
     from: builder,
     rpc: async (_fn: string, args: Record<string, unknown>) => {
       state.rpcCalls.push(args);
+      if (state.rpcError) return { data: null, error: state.rpcError };
       return { data: { option: args.p_option, secrets_version: 2 }, error: null };
     },
   };
@@ -102,6 +105,7 @@ beforeEach(() => {
   state.secrets = [];
   state.rpcCalls = [];
   state.secretsReadError = null;
+  state.rpcError = null;
 });
 
 afterEach(() => {
@@ -143,5 +147,23 @@ describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
       "connection reset",
     );
     expect(state.rpcCalls).toEqual([]);
+  });
+
+  it("sends the version its verdict was computed against, so a lost race is refused", async () => {
+    seedStoredResend(STORED_WEBHOOK);
+    await rotatedFlagFor(`whsec_${randomBytes(24).toString("base64")}`);
+    expect(state.rpcCalls[0]).toMatchObject({ p_webhook_rotated: true, p_expected_version: 1 });
+  });
+
+  it("reports a conflicting concurrent save with the fixed code only", async () => {
+    seedStoredResend(STORED_WEBHOOK);
+    state.rpcError = {
+      message:
+        "EMAIL_SETTINGS_CONFLICT: the email settings changed since they were read (provider_configs)",
+    };
+
+    const failure = await rotatedFlagFor(STORED_WEBHOOK).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("EMAIL_SETTINGS_CONFLICT");
   });
 });

@@ -186,6 +186,14 @@ export interface ProviderResult {
   messageId: string;
 }
 
+/**
+ * يقرأ قيمة نصية من إعداد المزوّد بعد قصّ المسافات، أو null إن كانت فارغة أو ليست نصاً.
+ *
+ * Blank means `String.prototype.trim` leaves nothing: tabs, line breaks, NBSP
+ * and the other Unicode spaces count as blank too. Migration 344's backfill
+ * tests the same character set (`blank.ws`), so a value the backfill treats as
+ * typed is one the resolver and the transport read as typed.
+ */
 export function configValue(config: Json, key: string): string | null {
   if (!config || Array.isArray(config) || typeof config !== "object") return null;
   const value = config[key];
@@ -205,6 +213,20 @@ export function configPortValue(config: Json): string | null {
   const value = config.port;
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
   return configValue(config, "port");
+}
+
+/**
+ * يحسب منفذ SMTP الذي سيستخدمه إرسال الشركة فعلاً من الإعداد المحفوظ، أو null إن تعذّر.
+ *
+ * Shared rule with migration 344's backfill: a typed port must be digits only
+ * once trimmed, and an absent port falls back to 587 as the transport does. A
+ * port that exists only as a `port_env` reference is null: company sends drop
+ * every `*_env` key, so the port it names is never the one used.
+ */
+export function effectiveSmtpPort(config: Json): number | null {
+  const typed = configPortValue(config);
+  if (typed) return /^\d+$/.test(typed) ? Number(typed) : null;
+  return configValue(config, "port_env") ? null : 587;
 }
 
 /**

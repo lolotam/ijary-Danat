@@ -26,20 +26,6 @@ function stableMessageId(from: string, idempotencyKey?: string): string | undefi
   return idempotencyKey && domain ? `<${idempotencyKey}@${domain}>` : undefined;
 }
 
-/**
- * يحدّد هل انتهت مهلة SMTP بعد احتمال قبول الخادم للرسالة (فلا تُعاد تلقائياً).
- *
- * nodemailer reports three timeouts with code ETIMEDOUT. "Connection timeout"
- * and "Greeting never received" happen before any mail is handed over, so a
- * retry is safe. The socket idle "Timeout" can fire mid-transaction, after the
- * server has accepted the message but before its reply reached us. Anything
- * that is not one of the two safe ones is treated as ambiguous.
- */
-function isAmbiguousTimeout(error: unknown): boolean {
-  if (!(error instanceof Error) || (error as { code?: string }).code !== "ETIMEDOUT") return false;
-  return !/connection timeout|greeting never received/i.test(error.message);
-}
-
 /** رموز أخطاء Node التي تعني أن الاتصال TCP لم يُفتح أصلاً، فلا رسالة سُلّمت. */
 const NEVER_CONNECTED_CODES = /\b(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b/;
 
@@ -70,16 +56,85 @@ export function isPreGreetingConnectionError(error: unknown): boolean {
 }
 
 /**
+ * رموز nodemailer التي تعني أن الإرسال رُفض قبل أن تكتمل الرسالة، فلا رسالة سُلّمت.
+ *
+ * Each is raised either before DATA (authentication, the envelope, STARTTLS,
+ * DNS, REQUIRETLS) or as the server's own refusal of the message (`EMESSAGE`
+ * carries the reply to the final dot). `ESOCKET`, `ECONNECTION`, `EPROTOCOL`,
+ * `ESTREAM` and the idle `ETIMEDOUT` are absent: they can follow an accepted
+ * DATA whose reply never reached us.
+ */
+const REFUSED_BEFORE_DELIVERY_CODES: ReadonlySet<string> = new Set([
+  "EAUTH",
+  "EENVELOPE",
+  "EMESSAGE",
+  "ETLS",
+  "EDNS",
+  "EREQUIRETLS",
+]);
+
+/**
+ * هل يثبت خطأ SMTP أن الرسالة لم تُسلَّم، فيصحّ أن يعيد طابور الإشعارات إرسالها؟
+ *
+ * Proven undelivered: the connection never opened or never got a greeting,
+ * the server answered with a reply code (`responseCode`, set by nodemailer's
+ * `_formatError` from the server's line), or one of the refusal codes above.
+ * Everything else (a reset, an unexpected close, the idle timeout, an error
+ * nodemailer did not classify) happened on an open connection and may follow
+ * an accepted message, so the caller reports it as indeterminate.
+ */
+function provesNotDelivered(error: unknown): boolean {
+  if (isPreGreetingConnectionError(error)) return true;
+  if (!(error instanceof Error)) return false;
+  const { code, responseCode } = error as { code?: unknown; responseCode?: unknown };
+  if (typeof responseCode === "number" && responseCode > 0) return true;
+  return typeof code === "string" && REFUSED_BEFORE_DELIVERY_CODES.has(code);
+}
+
+/**
  * المهلة الكلية لكل محاولات الاتصال بعناوين الخادم الواحد، مشتركةً بينها.
  *
  * Each address used to get its own fresh connection and greeting timeout, so a
  * host with five dead addresses held a test request for about 100 s. Every
- * attempt now caps its timers at what is left of this budget.
+ * attempt now gets a share of what is left of this budget (`attemptAllowanceMs`).
  */
 export const SMTP_FAILOVER_BUDGET_MS = PROVIDER_TIMEOUT_MS;
 
 /** أقل وقت متبقٍّ يستحق فتح اتصال جديد؛ تحته يُعاد الخطأ الأخير بدل محاولة محكوم عليها. */
 const MIN_ATTEMPT_MS = 1_000;
+
+/**
+ * يحسب نصيب محاولة الاتصال الحالية من المهلة المتبقية.
+ *
+ * A non-final attempt gets an equal share of what is left across the
+ * addresses still to try, never less than `MIN_ATTEMPT_MS`, so one address
+ * that silently drops packets cannot spend the time a healthy later address
+ * needs. The final attempt gets everything left. Never below `MIN_ATTEMPT_MS`
+ * either: a zero timer is read by nodemailer as "use the 2-minute default".
+ */
+function attemptAllowanceMs(remainingMs: number, addressesLeft: number): number {
+  const remaining = Math.max(remainingMs, MIN_ATTEMPT_MS);
+  if (addressesLeft <= 1) return remaining;
+  return Math.min(remaining, Math.max(Math.floor(remaining / addressesLeft), MIN_ATTEMPT_MS));
+}
+
+/**
+ * يقسم نصيب المحاولة بين مؤقّت الاتصال ومؤقّت التحية بحيث لا يتجاوز مجموعهما النصيب.
+ *
+ * nodemailer starts the greeting timer only once the socket connects, so the
+ * two run one after the other: each given the whole allowance, a host that
+ * connects just before its timer fires and then never greets held the request
+ * for nearly twice the budget. Half each keeps the sum within the allowance;
+ * both are also capped at `PROVIDER_TIMEOUT_MS`, the per-phase limit.
+ */
+function connectTimers(allowanceMs: number): {
+  connectionTimeout: number;
+  greetingTimeout: number;
+} {
+  const connectionTimeout = Math.min(PROVIDER_TIMEOUT_MS, Math.floor(allowanceMs / 2));
+  const greetingTimeout = Math.min(PROVIDER_TIMEOUT_MS, allowanceMs - connectionTimeout);
+  return { connectionTimeout, greetingTimeout };
+}
 
 /** ما يلزم لفتح اتصال SMTP واحد إلى عنوان محدّد. */
 interface SmtpTarget {
@@ -89,12 +144,18 @@ interface SmtpTarget {
   companyTypedHost: boolean;
   user?: string;
   pass?: string;
-  /** أقصى مهلة للاتصال وللتحية في هذه المحاولة (ما تبقّى من المهلة الكلية). */
+  /** أقصى مدة للاتصال والتحية معاً في هذه المحاولة (نصيبها من المهلة الكلية). */
   connectBudgetMs: number;
 }
 
 /**
  * يرسل الرسالة عبر اتصال واحد إلى عنوان محدّد ويعيد معرّفها.
+ *
+ * A failure that does not prove the message undelivered becomes a
+ * `ProviderDeliveryError` with `DELIVERY_INDETERMINATE`: the dispatch then
+ * skips the fallback provider and the notification drain parks the row in
+ * `needs_review` instead of sending it again. A proven pre-greeting failure
+ * stays raw so the caller can still try the next vetted address.
  */
 async function sendOnce(
   nodemailer: Pick<typeof import("nodemailer"), "createTransport">,
@@ -115,8 +176,7 @@ async function sendOnce(
     // silence, long enough to stall the whole notification drain (audit H13).
     // The socket limit is idle time, not total time, so a large PDF upload
     // that keeps sending bytes is not cut off by it.
-    connectionTimeout: Math.min(PROVIDER_TIMEOUT_MS, connectBudgetMs),
-    greetingTimeout: Math.min(PROVIDER_TIMEOUT_MS, connectBudgetMs),
+    ...connectTimers(connectBudgetMs),
     socketTimeout: PROVIDER_TIMEOUT_MS * 3,
   });
 
@@ -141,9 +201,9 @@ async function sendOnce(
       })),
     })
     .catch((error: unknown) => {
-      if (!isAmbiguousTimeout(error)) throw error;
+      if (provesNotDelivered(error)) throw error;
       throw new ProviderDeliveryError(
-        "The SMTP server stopped answering mid-send; the message may have been delivered.",
+        "The SMTP connection failed mid-send; the message may have been delivered.",
         DELIVERY_INDETERMINATE,
       );
     });
@@ -206,7 +266,7 @@ export async function sendWithSmtp(message: EmailProviderMessage): Promise<Provi
           companyTypedHost,
           user,
           pass,
-          connectBudgetMs: Math.max(deadline - Date.now(), MIN_ATTEMPT_MS),
+          connectBudgetMs: attemptAllowanceMs(deadline - Date.now(), connectHosts.length - index),
         },
         message,
       );

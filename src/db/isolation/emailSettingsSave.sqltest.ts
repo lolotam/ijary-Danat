@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { PoolClient } from "pg";
 
 import { runAsCompanyService, seedTwoCompanies } from "@/db/isolation/twoCompanies";
-import { closePool, withRollback } from "@/db/testDb";
+import { captureRaise, closePool, withRollback } from "@/db/testDb";
 
 afterAll(closePool);
 
@@ -59,6 +59,20 @@ describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () 
       "platform",
     ],
     ["a non-string host", { host: 1234, port: "587" }, "platform"],
+    // JavaScript's trim, which the resolver uses, strips tabs and line breaks.
+    ["a tab-only host", { host: "\t\t", port: "587" }, "platform"],
+    ["a host of line breaks and NBSP", { host: "\n\u00a0\n", port: "587" }, "platform"],
+    [
+      "a tab-only port beside port_env",
+      { host: "smtp.bayt.test", port: "\t", port_env: "SMTP_PORT" },
+      "platform",
+    ],
+    ["a padded allowed port", { host: "smtp.bayt.test", port: "\t465\n" }, "smtp"],
+    // The transport refuses every port off ALLOWED_SMTP_PORTS.
+    ["a refused string port", { host: "smtp.bayt.test", port: "2526" }, "platform"],
+    ["a refused JSON number port", { host: "smtp.bayt.test", port: 6379 }, "platform"],
+    ["an allowed JSON number port", { host: "smtp.bayt.test", port: 2525 }, "smtp"],
+    ["a port that is not digits", { host: "smtp.bayt.test", port: "587abc" }, "platform"],
   ])("%s backfills to %s", async (_label, config, expected) => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
@@ -81,18 +95,21 @@ function secretItem(name: string) {
   };
 }
 
-/** يحفظ خيار Resend بالأسرار المعطاة وحكم التدوير، بصفة خادم الشركة. */
+/**
+ * يحفظ خيار Resend بالأسرار المعطاة وحكم التدوير والإصدار المتوقّع، بصفة خادم الشركة.
+ */
 function saveResend(
   client: PoolClient,
   companyId: string,
   actorId: string,
   names: string[],
   rotated: boolean,
+  expectedVersion: number | null = null,
 ) {
   return runAsCompanyService(client, companyId, () =>
     client.query(
-      `select public.save_company_email_settings('resend', 'billing@bayt.test', '{}'::jsonb, $1::jsonb, $2, $3)`,
-      [JSON.stringify(names.map(secretItem)), actorId, rotated],
+      `select public.save_company_email_settings('resend', 'billing@bayt.test', '{}'::jsonb, $1::jsonb, $2, $3, $4)`,
+      [JSON.stringify(names.map(secretItem)), actorId, rotated, expectedVersion],
     ),
   );
 }
@@ -149,6 +166,40 @@ describe("save_company_email_settings records the previous webhook key (migratio
         previous: 1,
         rotated_at: pinned,
       });
+    });
+  });
+});
+
+describe("save_company_email_settings refuses a stale rotation verdict (migration 344)", () => {
+  test("the second of two saves read at the same version writes nothing", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const actor = A.users.admin.id;
+      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0);
+
+      // Two admins both read version 1 and both supply the same new key.
+      await saveResend(client, A.id, actor, ["webhook_secret"], true, 1);
+      const message = await captureRaise(client, () =>
+        saveResend(client, A.id, actor, ["webhook_secret"], true, 1),
+      );
+
+      expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
+      // The grace window still points at version 1, which holds the real previous key.
+      expect(await rotationOf(client, A.id)).toMatchObject({ secrets_version: 2, previous: 1 });
+    });
+  });
+
+  test("a first setup read before the row existed conflicts once another save created it", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const actor = A.users.admin.id;
+      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0);
+
+      const message = await captureRaise(client, () =>
+        saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0),
+      );
+      expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
+      expect((await rotationOf(client, A.id)).secrets_version).toBe(1);
     });
   });
 });

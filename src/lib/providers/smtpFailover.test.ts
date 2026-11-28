@@ -93,21 +93,32 @@ describe("sendWithSmtp failover across vetted addresses", () => {
     },
   );
 
+  // Anything on an open connection may follow an accepted DATA, so it is
+  // reported as possibly delivered rather than as a connection failure.
+  const MAY_HAVE_DELIVERED = "may have been delivered";
   it.each([
-    ["a reset on the open socket", socketError("ESOCKET", "ECONNRESET", "read")],
-    ["a reset reported during connect", socketError("ESOCKET", "ECONNRESET", "connect")],
+    [
+      "a reset on the open socket",
+      socketError("ESOCKET", "ECONNRESET", "read"),
+      MAY_HAVE_DELIVERED,
+    ],
+    [
+      "a reset reported during connect",
+      socketError("ESOCKET", "ECONNRESET", "connect"),
+      MAY_HAVE_DELIVERED,
+    ],
     [
       "a refusal text with no connect syscall",
       Object.assign(new Error("connect ECONNREFUSED 93.184.215.14:587"), {
         code: "ESOCKET",
         command: "CONN",
       }),
+      MAY_HAVE_DELIVERED,
     ],
     [
-      // Reported as possibly delivered, never as a connection failure.
       "the idle socket timeout",
       Object.assign(new Error("Timeout"), { code: "ETIMEDOUT", command: "CONN" }),
-      "may have been delivered",
+      MAY_HAVE_DELIVERED,
     ],
     [
       "a close after the greeting",
@@ -115,16 +126,18 @@ describe("sendWithSmtp failover across vetted addresses", () => {
         code: "ECONNECTION",
         command: "CONN",
       }),
+      MAY_HAVE_DELIVERED,
     ],
     [
       "an authentication failure",
       Object.assign(new Error("Invalid login"), { code: "EAUTH", command: "AUTH PLAIN" }),
+      "Invalid login",
     ],
-  ])("never resends on another address after %s", async (_label, error, reported?: string) => {
+  ])("never resends on another address after %s", async (_label, error, reported) => {
     sendMail.mockRejectedValueOnce(error);
     sendMail.mockResolvedValueOnce({ messageId: "duplicate" });
 
-    await expect(sendWithSmtp(MESSAGE)).rejects.toThrow(reported ?? error.message);
+    await expect(sendWithSmtp(MESSAGE)).rejects.toThrow(reported);
     expect(createTransport).toHaveBeenCalledTimes(1);
   });
 
@@ -148,39 +161,78 @@ describe("sendWithSmtp failover across vetted addresses", () => {
 });
 
 describe("sendWithSmtp shared failover deadline", () => {
-  it("caps each attempt's timers at what is left and stops once the budget is spent", async () => {
+  /** مؤقّتا الاتصال والتحية اللذان أُعطيا لمحاولة. */
+  type Timers = { host: string; connectionTimeout: number; greetingTimeout: number };
+
+  /** يعيد مؤقّتات كل محاولة اتصال بالترتيب. */
+  function attemptTimers(): Timers[] {
+    return createTransport.mock.calls.map(([options]) => options as unknown as Timers);
+  }
+
+  /**
+   * يحاكي عنواناً يتّصل قبيل انتهاء مؤقّت الاتصال ثم لا يرسل التحية أبداً،
+   * فيستهلك مؤقّتيه كاملين على الساعة الوهمية قبل أن يفشل كما يفشل nodemailer.
+   */
+  function silentAfterConnect(host: string): Promise<never> {
+    const timers = attemptTimers().find((options) => options.host === host)!;
+    return new Promise((_resolve, reject) => {
+      setTimeout(
+        () =>
+          reject(
+            Object.assign(new Error("Greeting never received"), {
+              code: "ETIMEDOUT",
+              command: "CONN",
+            }),
+          ),
+        timers.connectionTimeout - 1 + timers.greetingTimeout,
+      );
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("still tries the second address after the first spends its full configured timers", async () => {
+    sendMail.mockImplementationOnce(silentAfterConnect);
+    sendMail.mockResolvedValueOnce({ messageId: "m2" });
+    const started = Date.now();
+
+    const sent = sendWithSmtp(MESSAGE);
+    await vi.runAllTimersAsync();
+
+    await expect(sent).resolves.toEqual({ messageId: "m2" });
+    expect(attemptedHosts()).toEqual(["93.184.215.14", "93.184.215.15"]);
+    const [first, second] = attemptTimers();
+    // The first of two addresses may use half the budget, connect and greeting together.
+    expect(first.connectionTimeout + first.greetingTimeout).toBeLessThanOrEqual(
+      SMTP_FAILOVER_BUDGET_MS / 2,
+    );
+    // The last address gets what is left, and the whole send stays inside the budget.
+    const left = SMTP_FAILOVER_BUDGET_MS - (first.connectionTimeout - 1 + first.greetingTimeout);
+    expect(second.connectionTimeout + second.greetingTimeout).toBe(left);
+    expect(Date.now() - started).toBeLessThan(SMTP_FAILOVER_BUDGET_MS);
+  });
+
+  it("never lets connect plus greeting of every attempt exceed the shared budget", async () => {
     lookup.mockResolvedValue([
       { address: "93.184.215.14", family: 4 },
       { address: "93.184.215.15", family: 4 },
       { address: "93.184.215.16", family: 4 },
     ]);
-    let now = 1_000_000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timeout = Object.assign(new Error("Connection timeout"), { code: "ETIMEDOUT" });
-    // The first address burns 60% of the budget, the second the rest.
-    sendMail.mockImplementationOnce(async () => {
-      now += SMTP_FAILOVER_BUDGET_MS * 0.6;
-      throw timeout;
-    });
-    sendMail.mockImplementationOnce(async () => {
-      now += SMTP_FAILOVER_BUDGET_MS * 0.4;
-      throw timeout;
-    });
+    sendMail.mockImplementation(silentAfterConnect);
+    const started = Date.now();
 
-    await expect(sendWithSmtp(MESSAGE)).rejects.toThrow("Connection timeout");
+    const sent = sendWithSmtp(MESSAGE).catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
 
-    expect(attemptedHosts()).toEqual(["93.184.215.14", "93.184.215.15"]);
-    const [first, second] = createTransport.mock.calls.map(
-      ([options]) => options,
-    ) as unknown as Array<{
-      connectionTimeout: number;
-      greetingTimeout: number;
-    }>;
-    expect(first.connectionTimeout).toBe(SMTP_FAILOVER_BUDGET_MS);
-    expect(second).toMatchObject({
-      connectionTimeout: SMTP_FAILOVER_BUDGET_MS * 0.4,
-      greetingTimeout: SMTP_FAILOVER_BUDGET_MS * 0.4,
-    });
+    expect(await sent).toMatchObject({ message: "Greeting never received" });
+    expect(attemptedHosts()).toHaveLength(3);
+    expect(Date.now() - started).toBeLessThanOrEqual(SMTP_FAILOVER_BUDGET_MS);
   });
 });
 

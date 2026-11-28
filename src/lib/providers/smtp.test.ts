@@ -39,7 +39,7 @@ describe("sendWithSmtp text alternative", () => {
 });
 
 describe("sendWithSmtp timeouts", () => {
-  it("bounds connect, greeting and idle time instead of nodemailer's 2 and 10 minute defaults", async () => {
+  it("bounds connect plus greeting by one budget and idle time instead of nodemailer's defaults", async () => {
     await sendWithSmtp({
       config: { host_env: "SMTP_HOST" },
       from: "no-reply@test",
@@ -50,8 +50,9 @@ describe("sendWithSmtp timeouts", () => {
 
     expect(createTransport).toHaveBeenCalledWith(
       expect.objectContaining({
-        connectionTimeout: PROVIDER_TIMEOUT_MS,
-        greetingTimeout: PROVIDER_TIMEOUT_MS,
+        // The two timers run one after the other, so together they fit the budget.
+        connectionTimeout: PROVIDER_TIMEOUT_MS / 2,
+        greetingTimeout: PROVIDER_TIMEOUT_MS / 2,
         socketTimeout: PROVIDER_TIMEOUT_MS * 3,
       }),
     );
@@ -83,34 +84,44 @@ describe("sendWithSmtp Message-ID", () => {
   );
 });
 
-describe("sendWithSmtp ambiguous timeouts", () => {
-  /** يبني خطأ nodemailer بالكود والرسالة كما يرميهما عند انتهاء المهلة. */
-  function smtpError(message: string, code: string): Error {
-    return Object.assign(new Error(message), { code });
+describe("sendWithSmtp failures that may follow delivery", () => {
+  /** يبني خطأ nodemailer بالكود والرسالة والحقول الإضافية كما يرميها. */
+  function smtpError(message: string, code: string, extra: object = {}): Error {
+    return Object.assign(new Error(message), { code, ...extra });
   }
 
   it.each([
     { error: smtpError("Timeout", "ETIMEDOUT"), parked: true },
+    { error: smtpError("read ECONNRESET", "ESOCKET", { syscall: "read" }), parked: true },
+    { error: smtpError("Connection closed unexpectedly", "ECONNECTION"), parked: true },
+    { error: smtpError("Unexpected response", "EPROTOCOL"), parked: true },
+    { error: smtpError("something nodemailer did not classify", "EUNKNOWN"), parked: true },
     { error: smtpError("Connection timeout", "ETIMEDOUT"), parked: false },
     { error: smtpError("Greeting never received", "ETIMEDOUT"), parked: false },
-    { error: smtpError("connect ECONNREFUSED", "ESOCKET"), parked: false },
-  ])(
-    "parks only a timeout that may follow acceptance ($error.message)",
-    async ({ error, parked }) => {
-      // A socket-idle timeout can fire after the server accepted the message;
-      // retrying it could deliver twice. Pre-send failures stay retryable.
-      sendMail.mockRejectedValue(error);
-
-      const failure = await sendWithSmtp({
-        config: { host_env: "SMTP_HOST" },
-        from: "no-reply@test",
-        to: ["tenant@test"],
-        subject: "s",
-        body: "<p>x</p>",
-      } as never).catch((caught: unknown) => caught);
-
-      if (parked) expect(failure).toMatchObject({ code: DELIVERY_INDETERMINATE });
-      else expect(failure).toBe(error);
+    {
+      error: smtpError("connect ECONNREFUSED", "ESOCKET", { syscall: "connect" }),
+      parked: false,
     },
-  );
+    { error: smtpError("Invalid login", "EAUTH"), parked: false },
+    { error: smtpError("Message failed: 552 too big", "EMESSAGE"), parked: false },
+    {
+      error: smtpError("Data command failed: 451 try later", "EPROTOCOL", { responseCode: 451 }),
+      parked: false,
+    },
+  ])("parks every failure not proven undelivered ($error.message)", async ({ error, parked }) => {
+    // A reset, a close or the idle timeout can follow an accepted DATA;
+    // retrying could deliver twice. Proven refusals stay retryable.
+    sendMail.mockRejectedValue(error);
+
+    const failure = await sendWithSmtp({
+      config: { host_env: "SMTP_HOST" },
+      from: "no-reply@test",
+      to: ["tenant@test"],
+      subject: "s",
+      body: "<p>x</p>",
+    } as never).catch((caught: unknown) => caught);
+
+    if (parked) expect(failure).toMatchObject({ code: DELIVERY_INDETERMINATE });
+    else expect(failure).toBe(error);
+  });
 });

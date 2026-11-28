@@ -102,6 +102,8 @@ interface EmailOptionPayload {
   secrets: EncryptedSecretRpcItem[];
   /** هل تغيّرت بايتات مفتاح توقيع الويب هوك فعلاً (وليس مجرد كتابته بشكل آخر). */
   webhookRotated: boolean;
+  /** إصدار أسرار صف المزوّد الذي قُرئ وبُني عليه الحكم؛ null لخيار المنصة. */
+  expectedVersion: number | null;
 }
 
 /**
@@ -184,6 +186,7 @@ async function resendPayload(
     config: {},
     secrets,
     webhookRotated: await webhookKeyChanged(companyId, stored, webhookSecret),
+    expectedVersion: stored.version,
   };
 }
 
@@ -206,6 +209,7 @@ async function smtpPayload(
     config: { host, port: String(input.port), user: input.user.trim() },
     secrets: password ? [buildEncryptedSecretItem(EMAIL_SECRET_NAMES.smtp, password)] : [],
     webhookRotated: false,
+    expectedVersion: stored.version,
   };
 }
 
@@ -214,6 +218,9 @@ async function smtpPayload(
  *
  * First save of an own option must supply all required secrets; subsequent
  * saves may omit a secret to copy the stored one forward inside the RPC.
+ * The rotation verdict is only true of the version it was computed against,
+ * so that version travels with it: a save that lost a race to another one
+ * fails with the fixed `EMAIL_SETTINGS_CONFLICT` and the admin reloads.
  */
 export async function saveCompanyEmailSettingsForCompany(
   companyId: string,
@@ -231,7 +238,13 @@ export async function saveCompanyEmailSettingsForCompany(
       ? await resendPayload(companyId, input)
       : input.option === "smtp"
         ? await smtpPayload(companyId, input)
-        : { fromEmail: null, config: {}, secrets: [], webhookRotated: false };
+        : {
+            fromEmail: null,
+            config: {},
+            secrets: [],
+            webhookRotated: false,
+            expectedVersion: null,
+          };
 
   const { data, error } = await db.rpc("save_company_email_settings", {
     p_option: input.option,
@@ -240,9 +253,16 @@ export async function saveCompanyEmailSettingsForCompany(
     p_secrets: payload.secrets as unknown as Json,
     p_actor_id: actorId,
     p_webhook_rotated: payload.webhookRotated,
+    p_expected_version: payload.expectedVersion,
   });
 
-  if (error) throw new Error(`Failed to save email settings: ${error.message}`);
+  if (error?.message.includes("EMAIL_SETTINGS_CONFLICT"))
+    throw new Error("EMAIL_SETTINGS_CONFLICT");
+  if (error) {
+    // Raw Postgres text can name constraints and columns; keep it in the server log only.
+    console.error("EMAIL_SETTINGS_SAVE_FAILED", { companyId, code: error.code });
+    throw new Error("EMAIL_SETTINGS_SAVE_FAILED");
+  }
   const result = (data ?? {}) as { option?: string; secrets_version?: number };
   return {
     option: input.option,

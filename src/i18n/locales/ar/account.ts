@@ -18,6 +18,20 @@ export const account: Record<string, string> = {
   "mfa.error.code": "أدخل رمزاً مكوّناً من ستة أرقام.",
   "mfa.error.generic": "تعذّر التحقق. تأكد من الرمز وحاول مرة أخرى.",
   "mfa.signOut": "تسجيل الخروج",
+  "mfa.recovery.useLink": "لا أملك رمز التطبيق؟ استخدم رمز استعادة",
+  "mfa.recovery.back": "العودة إلى رمز التطبيق",
+  "mfa.recovery.hint": "أدخل رمز الاستعادة المكوّن من ثماني خانات، مع الشرطة أو بدونها.",
+  "mfa.recovery.code": "رمز الاستعادة",
+  "mfa.recovery.submit": "تأكيد رمز الاستعادة",
+  "mfa.recovery.error.code": "أدخل رمز استعادة صحيحاً من ثماني خانات.",
+  "mfa.recovery.error.invalid": "رمز الاستعادة غير صالح أو مستخدم من قبل.",
+  "mfa.recovery.error.rateLimited": "محاولات كثيرة. حاول مرة أخرى بعد ساعة.",
+  "mfa.recovery.removed": "تمت إزالة التحقق بخطوتين. أعد إعداده من حسابك.",
+  "mfa.recovery.refreshFailed":
+    "تم استبدال الرمز، لكن تعذّر تحديث الجلسة. أعد تحميل الصفحة والمحاولة مرة أخرى.",
+  "mfa.recovery.generateFailed":
+    "تعذّر إنشاء رموز الاستعادة. يمكنك المتابعة وإنشائها لاحقاً من حسابك.",
+  "mfa.recovery.continue": "متابعة",
 
   "account.menu.open": "قائمة الحساب",
   "account.menu.settings": "حسابي / الإعدادات",
@@ -50,4 +64,16 @@ export const account: Record<string, string> = {
   "account.2fa.retry": "إعادة المحاولة",
   "account.2fa.supportSession":
     "لا يمكن تغيير التحقق بخطوتين أثناء جلسة دعم. يغيّره صاحب الحساب من حسابه.",
+  "account.2fa.regenerate": "إنشاء رموز استعادة جديدة",
+  "account.2fa.regenerateConfirm": "ستتوقف رموز الاستعادة القديمة عن العمل. هل تريد المتابعة؟",
+  "account.2fa.recoveryFailed": "تعذّر إنشاء رموز الاستعادة. حاول مرة أخرى.",
+
+  "account.recoveryCodes.title": "رموز الاستعادة",
+  "account.recoveryCodes.warning":
+    "تُعرض هذه الرموز مرة واحدة فقط. انسخها أو نزّلها واحتفظ بها في مكان آمن، ولن تظهر مجدداً.",
+  "account.recoveryCodes.copy": "نسخ الكل",
+  "account.recoveryCodes.copied": "تم النسخ",
+  "account.recoveryCodes.copyFailed": "تعذّر النسخ. نزّل الملف بدلاً من ذلك.",
+  "account.recoveryCodes.download": "تنزيل ملف نصوص",
+  "account.recoveryCodes.saved": "حفظت الرموز",
 };

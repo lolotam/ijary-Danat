@@ -75,6 +75,13 @@ async function flushMicrotasks() {
   });
 }
 
+/** يبني رمز جلسة يحمل دعوى جلسة دعم، كما يقرأها GoTrue من `getSession`. */
+function supportSessionJwt(): string {
+  const encode = (value: object) =>
+    btoa(JSON.stringify(value)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  return `${encode({ alg: "HS256" })}.${encode({ impersonation_session: "imp-1", aal: "aal1" })}.signature`;
+}
+
 /** ينشئ وعداً قابلاً للحل من الخارج لاختبار الحالة أثناء الانتظار. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -102,6 +109,7 @@ afterEach(() => {
     });
     container.remove();
   }
+  vi.restoreAllMocks();
 });
 
 describe("useSecondFactorGate", () => {
@@ -209,5 +217,41 @@ describe("useSecondFactorGate", () => {
     await flushMicrotasks();
 
     expect(readGate(container)).toBe("pass");
+  });
+
+  test("confirms the host company for a support token with a verified factor", async () => {
+    const check = deferred<boolean>();
+    mocks.assuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal2" },
+      error: null,
+    });
+    mocks.getSession.mockResolvedValue({
+      data: { session: { user: { id: "user-a" }, access_token: supportSessionJwt() } },
+    });
+    mocks.confirmHostCompany.mockReturnValue(check.promise);
+
+    const { container } = mountGate();
+    await flushMicrotasks();
+
+    // The token is minted at `aal1` on purpose, but the account still owns a
+    // verified factor, so the host company has to be confirmed before the
+    // panel opens.
+    expect(mocks.confirmHostCompany).toHaveBeenCalledTimes(1);
+    expect(readGate(container)).toBe("checking");
+
+    check.resolve(true);
+    await flushMicrotasks();
+
+    expect(readGate(container)).toBe("pass");
+  });
+
+  test("falls back to challenge when currentSecondFactorGate rejects", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.assuranceLevel.mockRejectedValue(new Error("assurance unavailable"));
+
+    const { container } = mountGate();
+    await flushMicrotasks();
+
+    expect(readGate(container)).toBe("challenge");
   });
 });

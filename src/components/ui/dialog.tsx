@@ -30,10 +30,24 @@ const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+/**
+ * محتوى النافذة: يغلّفها بطبقة وحاجز، ويضع زر الإغلاق في الأعلى.
+ *
+ * `showCloseButton` يخفي ذلك الزر للنوافذ التي لا يجوز إغلاقها إلا
+ * بتأكيد صريح، مثل نافذة رموز الاستعادة التي تُعرض مرة واحدة.
+ */
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+    /**
+     * يعرض زر الإغلاق في أعلى النافذة.
+     *
+     * A dialog whose content cannot be recovered — one-time codes, for
+     * instance — turns it off and closes only through its own button.
+     */
+    showCloseButton?: boolean;
+  }
+>(({ className, children, showCloseButton = true, ...props }, ref) => {
   // Optional, not `useI18n`: this primitive must not throw if it is ever
   // rendered outside the provider.
   const i18n = useOptionalI18n();
@@ -51,13 +65,15 @@ const DialogContent = React.forwardRef<
         {...props}
       >
         {children}
-        <DialogPrimitive.Close
-          title={closeLabel}
-          aria-label={closeLabel}
-          className="absolute end-4 top-4 cursor-pointer rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground"
-        >
-          <X className="h-4 w-4" />
-        </DialogPrimitive.Close>
+        {showCloseButton && (
+          <DialogPrimitive.Close
+            title={closeLabel}
+            aria-label={closeLabel}
+            className="absolute end-4 top-4 cursor-pointer rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground"
+          >
+            <X className="h-4 w-4" />
+          </DialogPrimitive.Close>
+        )}
       </DialogPrimitive.Content>
     </DialogPortal>
   );

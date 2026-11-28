@@ -8,6 +8,9 @@ import {
   verifyTotpCode,
   type TotpEnrollment,
 } from "@/auth/mfa";
+import { RecoveryCodesDialog } from "@/components/account/RecoveryCodesDialog";
+import type { RegenerateRecoveryCodes } from "@/components/account/TwoFactorSettings";
+import { RecoveryCodeForm, type RedeemRecoveryCode } from "@/components/auth/RecoveryCodeForm";
 import { TotpCodeForm, TotpEnrollmentDetails } from "@/components/auth/TotpCodeForm";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/provider";
@@ -23,10 +26,30 @@ export interface SecondFactorScreenProps {
    * them a missing factor is an error, not an invitation to enrol.
    */
   enrollWhenMissing: boolean;
-  /** يُستدعى بعد قبول الرمز وارتفاع الجلسة إلى `aal2`. */
+  /**
+   * يُستدعى بعد قبول الرمز وارتفاع الجلسة إلى `aal2`.
+   *
+   * After an enrolment it waits for the recovery codes: the hand-over runs
+   * when the user confirms they saved them, or when their generation failed.
+   */
   onVerified: () => void;
   /** يُنهي الجلسة لمن لا يستطيع إكمال الخطوة. */
   onSignOut: () => Promise<void>;
+  /**
+   * يستبدل رمز استعادة حين لا يتوفر تطبيق المصادقة.
+   *
+   * Absent means the panel does not offer a recovery path; the link is then
+   * hidden instead of leading to a form that cannot submit anything.
+   */
+  onRedeemRecoveryCode?: RedeemRecoveryCode;
+  /**
+   * ينشئ رموز استعادة جديدة بعد نجاح تسجيل العامل الثاني.
+   *
+   * Injected so the screen never imports a server file: the platform route
+   * passes its own server function, and a panel that issues no recovery
+   * codes simply leaves the prop out.
+   */
+  regenerateRecoveryCodes?: RegenerateRecoveryCodes;
 }
 
 /** ما تعرضه الشاشة بعد قراءة عوامل المستخدم. */
@@ -49,10 +72,15 @@ export function SecondFactorScreen({
   enrollWhenMissing,
   onVerified,
   onSignOut,
+  onRedeemRecoveryCode,
+  regenerateRecoveryCodes,
 }: SecondFactorScreenProps) {
   const { t, dir } = useI18n();
   const started = useRef(false);
   const [step, setStep] = useState<Step>({ kind: "loading" });
+  const [recovery, setRecovery] = useState(false);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [codesError, setCodesError] = useState<string | null>(null);
 
   useEffect(() => {
     if (started.current) return;
@@ -85,6 +113,11 @@ export function SecondFactorScreen({
 
   /**
    * يتحقق من الرمز بالعامل الجاهز ثم يبلغ المستدعي.
+   *
+   * After an enrolment the user still owes the platform a set of recovery
+   * codes, so the hand-over to the caller waits for the codes dialog; the
+   * screen would otherwise open a panel whose owner has no way back in if
+   * the phone is lost.
    */
   async function onCode(code: string) {
     const factorId =
@@ -95,7 +128,34 @@ export function SecondFactorScreen({
           : null;
     if (!factorId) throw new Error("No TOTP factor is ready for verification");
     await verifyTotpCode(factorId, code);
-    onVerified();
+    if (step.kind !== "enroll" || !regenerateRecoveryCodes) {
+      onVerified();
+      return;
+    }
+    await issueRecoveryCodes(regenerateRecoveryCodes);
+  }
+
+  /**
+   * ينشئ رموز الاستعادة بعد التسجيل ويعرضها مرة واحدة، ويسمح بالمتابعة إن فشل الإنشاء.
+   *
+   * A failed generation must not lock the user out of the panel they just
+   * secured: the codes can be created later from the account page, so the
+   * screen reports the failure and lets the user carry on.
+   */
+  async function issueRecoveryCodes(generate: RegenerateRecoveryCodes) {
+    let newCodes: string[] = [];
+    try {
+      ({ codes: newCodes } = await generate());
+    } catch (cause) {
+      console.warn("[mfa] recovery codes could not be created", cause);
+    }
+    // An empty set would leave the screen waiting for a dialog that never
+    // opens, so it counts as a failure the user can carry on from.
+    if (newCodes.length === 0) {
+      setCodesError(t("mfa.recovery.generateFailed"));
+      return;
+    }
+    setCodes(newCodes);
   }
 
   return (
@@ -126,14 +186,57 @@ export function SecondFactorScreen({
           </p>
         )}
 
-        {(step.kind === "challenge" || step.kind === "enroll") && (
-          <div className="mt-7 space-y-6">
-            {step.kind === "enroll" ? (
-              <TotpEnrollmentDetails enrollment={step.enrollment} />
-            ) : (
-              <p className="text-sm leading-6">{t("mfa.verifiedHint")}</p>
-            )}
-            <TotpCodeForm inputId={inputId} submitLabel={t("mfa.submit")} onCode={onCode} />
+        {(step.kind === "challenge" || step.kind === "enroll") &&
+          codes === null &&
+          codesError === null && (
+            <div className="mt-7 space-y-6">
+              {recovery && step.kind === "challenge" && onRedeemRecoveryCode ? (
+                <div className="space-y-4">
+                  <p className="text-sm leading-6">{t("mfa.recovery.hint")}</p>
+                  <RecoveryCodeForm
+                    inputId={`${inputId}-recovery`}
+                    onRedeem={onRedeemRecoveryCode}
+                    onVerified={onVerified}
+                  />
+                  <Button type="button" variant="link" onClick={() => setRecovery(false)}>
+                    {t("mfa.recovery.back")}
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  {step.kind === "enroll" ? (
+                    <TotpEnrollmentDetails enrollment={step.enrollment} />
+                  ) : (
+                    <p className="text-sm leading-6">{t("mfa.verifiedHint")}</p>
+                  )}
+                  <TotpCodeForm inputId={inputId} submitLabel={t("mfa.submit")} onCode={onCode} />
+                  {/*
+                   * A recovery code belongs to a setup that already exists.
+                   * While enrolling there is none, and the codes of the setup
+                   * that was removed died with it, so the link would lead to a
+                   * form whose every code is already invalid.
+                   */}
+                  {step.kind === "challenge" && onRedeemRecoveryCode && (
+                    <Button type="button" variant="link" onClick={() => setRecovery(true)}>
+                      {t("mfa.recovery.useLink")}
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+        {codesError && (
+          <div className="mt-7 space-y-4">
+            <p
+              className="rounded-[12px] border border-destructive/35 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              role="alert"
+            >
+              {codesError}
+            </p>
+            <Button type="button" onClick={onVerified}>
+              {t("mfa.recovery.continue")}
+            </Button>
           </div>
         )}
 
@@ -141,6 +244,16 @@ export function SecondFactorScreen({
           {t("mfa.signOut")}
         </Button>
       </section>
+
+      {codes && (
+        <RecoveryCodesDialog
+          codes={codes}
+          onSaved={() => {
+            setCodes(null);
+            onVerified();
+          }}
+        />
+      )}
     </div>
   );
 }

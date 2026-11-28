@@ -26,6 +26,7 @@ The web server (`src/server.ts`) and the worker (`src/worker/main.ts`) validate 
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-only key for the lint-allowlisted platform files; bypasses RLS.         |
 | `SUPABASE_JWT_SECRET`       | Server-only secret used to sign and verify company and support-session tokens. |
 | `INTEGRATIONS_MASTER_KEY`   | Server-only AES-256-GCM key that encrypts `company_secrets`.                   |
+| `MFA_RECOVERY_CODE_PEPPER`  | Server-only HMAC-SHA256 pepper for two-step verification recovery codes. Checked when first used (not at startup by `env.server.ts`) and fails closed: recovery codes stop working without it. |
 | `REDIS_URL`                 | Redis connection for the worker. Compose sets it to the private service URL.   |
 | `PLATFORM_ROOT_HOST`        | Root platform host used by host resolution.                                    |
 | `PLATFORM_ADMIN_HOST`       | Super admin host used by host resolution.                                      |

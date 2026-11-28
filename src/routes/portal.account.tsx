@@ -2,6 +2,7 @@ import { createFileRoute, Navigate } from "@tanstack/react-router";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { AccountPage } from "@/components/account/AccountPage";
+import { regenerateMfaRecoveryCodes } from "@/fns/mfaRecoveryCodes";
 import { usePortalIdentity } from "@/hooks/usePortalData";
 import { useI18n } from "@/i18n/provider";
 import { tenantDisplayName } from "@/lib/tenantDisplayName";
@@ -32,6 +33,7 @@ function PortalAccountPage() {
       roleLabel={t("roles.tenant")}
       passwordChangeNext="/portal"
       twoFactorMandatory={false}
+      regenerateRecoveryCodes={() => regenerateMfaRecoveryCodes()}
     />
   );
 }

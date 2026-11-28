@@ -18,6 +18,20 @@ export const account: Record<string, string> = {
   "mfa.error.code": "Enter a six-digit code.",
   "mfa.error.generic": "Verification failed. Check the code and try again.",
   "mfa.signOut": "Sign out",
+  "mfa.recovery.useLink": "No authenticator code? Use a recovery code",
+  "mfa.recovery.back": "Back to the authenticator code",
+  "mfa.recovery.hint": "Enter the eight-character recovery code, with or without the dash.",
+  "mfa.recovery.code": "Recovery code",
+  "mfa.recovery.submit": "Verify recovery code",
+  "mfa.recovery.error.code": "Enter a valid eight-character recovery code.",
+  "mfa.recovery.error.invalid": "That recovery code is invalid or has already been used.",
+  "mfa.recovery.error.rateLimited": "Too many attempts. Try again in an hour.",
+  "mfa.recovery.removed": "Two-step verification was removed. Set it up again from your account.",
+  "mfa.recovery.refreshFailed":
+    "The code was redeemed, but the session could not be refreshed. Reload the page and try again.",
+  "mfa.recovery.generateFailed":
+    "Could not create recovery codes. You can continue and create them later from your account.",
+  "mfa.recovery.continue": "Continue",
 
   "account.menu.open": "Account menu",
   "account.menu.settings": "My account / Settings",
@@ -50,4 +64,17 @@ export const account: Record<string, string> = {
   "account.2fa.retry": "Try again",
   "account.2fa.supportSession":
     "Two-step verification can't be changed during a support session. The account owner changes it from their own account.",
+  "account.2fa.regenerate": "Generate new recovery codes",
+  "account.2fa.regenerateConfirm":
+    "Your old recovery codes will stop working. Do you want to continue?",
+  "account.2fa.recoveryFailed": "Could not generate recovery codes. Please try again.",
+
+  "account.recoveryCodes.title": "Recovery codes",
+  "account.recoveryCodes.warning":
+    "These codes are shown only once. Copy or download them and keep them somewhere safe; they will not appear again.",
+  "account.recoveryCodes.copy": "Copy all",
+  "account.recoveryCodes.copied": "Copied",
+  "account.recoveryCodes.copyFailed": "Copying failed. Download the file instead.",
+  "account.recoveryCodes.download": "Download text file",
+  "account.recoveryCodes.saved": "I saved them",
 };

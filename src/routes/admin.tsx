@@ -6,6 +6,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { useSecondFactorGate } from "@/auth/useSecondFactorGate";
 import { AccountMenu } from "@/components/account/AccountMenu";
 import { SecondFactorScreen } from "@/components/auth/SecondFactorScreen";
+import { redeemMfaRecoveryCode } from "@/fns/mfaRecoveryCodes";
 import { primaryStaffRole } from "@/lib/primaryStaffRole";
 import { useI18n } from "@/i18n/provider";
 import { useHostBrandName } from "@/hooks/useHostBrandName";
@@ -109,6 +110,7 @@ function AdminLayout() {
         enrollWhenMissing={false}
         onVerified={handleSecondFactorVerified}
         onSignOut={signOutToAuth}
+        onRedeemRecoveryCode={(code) => redeemMfaRecoveryCode({ data: { code } })}
       />
     );
   }

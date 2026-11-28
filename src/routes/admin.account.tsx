@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { AccountPage } from "@/components/account/AccountPage";
+import { regenerateMfaRecoveryCodes } from "@/fns/mfaRecoveryCodes";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useI18n } from "@/i18n/provider";
 import { primaryStaffRole } from "@/lib/primaryStaffRole";
@@ -26,6 +27,7 @@ function AdminAccountPage() {
       roleLabel={role ? t(`roles.${role}`) : ""}
       passwordChangeNext="/admin"
       twoFactorMandatory={false}
+      regenerateRecoveryCodes={() => regenerateMfaRecoveryCodes()}
     />
   );
 }

@@ -1,5 +1,5 @@
 import type { Factor } from "@supabase/supabase-js";
-import { ShieldCheck, ShieldOff } from "lucide-react";
+import { KeyRound, ShieldCheck, ShieldOff } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { useAuth } from "@/auth/AuthProvider";
@@ -12,12 +12,16 @@ import {
   verifyTotpCode,
   type TotpEnrollment,
 } from "@/auth/mfa";
+import { RecoveryCodesDialog } from "@/components/account/RecoveryCodesDialog";
 import { TotpCodeForm, TotpEnrollmentDetails } from "@/components/auth/TotpCodeForm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { FormattedDate } from "@/components/ui/formatted-date";
 import { useI18n } from "@/i18n/provider";
+
+/** ما يعيده الخادم بعد إنشاء مجموعة جديدة من رموز الاستعادة. */
+export type RegenerateRecoveryCodes = () => Promise<{ codes: string[] }>;
 
 export interface TwoFactorSettingsProps {
   /**
@@ -27,6 +31,13 @@ export interface TwoFactorSettingsProps {
    * the only factor would lock the account out of the panel it is used from.
    */
   mandatory: boolean;
+  /**
+   * ينشئ عشرة رموز استعادة جديدة عند التفعيل أو عند طلب المستخدم.
+   *
+   * Injected so the company and platform account routes can pass their own
+   * server function; the settings section itself never imports a server file.
+   */
+  regenerateRecoveryCodes: RegenerateRecoveryCodes;
 }
 
 /** ما يعرضه قسم التحقق بخطوتين. */
@@ -46,6 +57,8 @@ type View =
  * Enabling shows a QR code and the text secret, and only counts once the first
  * code is accepted; disabling asks for a fresh code first, so a session left
  * open on someone else's screen cannot switch the protection off on its own.
+ * Every new setup also produces recovery codes, shown once in a dialog; an
+ * existing setup can replace them after an explicit confirmation.
  *
  * A support session — a super admin signed in as a company staff member —
  * never touches the account's sign-in factors: the section shows the notice
@@ -55,11 +68,13 @@ type View =
  * another person's sign-in from a session that exists to look at their
  * account, not to administer it.
  */
-export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
+export function TwoFactorSettings({ mandatory, regenerateRecoveryCodes }: TwoFactorSettingsProps) {
   const { t } = useI18n();
   const { session, loading } = useAuth();
   const [factorsView, setFactorsView] = useState<View>({ kind: "loading" });
   const [notice, setNotice] = useState<string | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [codesError, setCodesError] = useState<string | null>(null);
 
   const supportSession = isSupportSessionToken(session?.access_token);
   // What is on screen: a support session shows the notice instead of the
@@ -78,6 +93,23 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
       setFactorsView({ kind: "failed" });
     }
   }, []);
+
+  /**
+   * ينشئ رموزاً جديدة ويعرضها، أو يوضح أن الإنشاء لم يتم.
+   *
+   * Regenerating wipes the previous set, so a failed call must never leave the
+   * dialog open with codes that are no longer valid.
+   */
+  const openNewCodes = useCallback(async () => {
+    setCodesError(null);
+    try {
+      const { codes: newCodes } = await regenerateRecoveryCodes();
+      setCodes(newCodes);
+    } catch (cause) {
+      console.warn("[account/2fa] generating recovery codes failed", cause);
+      setCodesError(t("account.2fa.recoveryFailed"));
+    }
+  }, [regenerateRecoveryCodes, t]);
 
   useEffect(() => {
     // The session is still resolving, so it is not yet known whether this is a
@@ -157,6 +189,7 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
             submitLabel={t("account.2fa.confirmEnable")}
             onCode={async (code) => {
               await verifyTotpCode(view.enrollment.factorId, code);
+              await openNewCodes();
               setNotice(t("account.2fa.enabled"));
               await reload();
             }}
@@ -220,6 +253,17 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
               </Button>
             </div>
           )}
+          {view.kind === "on" && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (window.confirm(t("account.2fa.regenerateConfirm"))) void openNewCodes();
+              }}
+            >
+              <KeyRound className="size-4" />
+              {t("account.2fa.regenerate")}
+            </Button>
+          )}
         </div>
       );
       break;
@@ -246,8 +290,16 @@ export function TwoFactorSettings({ mandatory }: TwoFactorSettingsProps) {
             {notice}
           </p>
         )}
+        {view.kind !== "supportSession" && codesError && (
+          <p className="text-sm text-destructive" role="alert">
+            {codesError}
+          </p>
+        )}
         {body}
       </CardContent>
+      {!supportSession && codes && (
+        <RecoveryCodesDialog codes={codes} onSaved={() => setCodes(null)} />
+      )}
     </Card>
   );
 }

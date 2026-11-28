@@ -18,6 +18,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { useSecondFactorGate } from "@/auth/useSecondFactorGate";
 import { AccountMenu } from "@/components/account/AccountMenu";
 import { SecondFactorScreen } from "@/components/auth/SecondFactorScreen";
+import { redeemMfaRecoveryCode } from "@/fns/mfaRecoveryCodes";
 import { BrandLogo } from "@/components/BrandLogo";
 import { requirePasswordChange } from "@/components/auth/passwordChangeGuard";
 import { AnnouncementBanner } from "@/components/portal/AnnouncementBanner";
@@ -208,6 +209,7 @@ function PortalLayout() {
         enrollWhenMissing={false}
         onVerified={handleSecondFactorVerified}
         onSignOut={signOutToPortalAuth}
+        onRedeemRecoveryCode={(code) => redeemMfaRecoveryCode({ data: { code } })}
       />
     );
   }

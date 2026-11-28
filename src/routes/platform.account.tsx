@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { AccountPage } from "@/components/account/AccountPage";
+import { regeneratePlatformMfaRecoveryCodes } from "@/platform/mfaRecoveryFns";
 import { useI18n } from "@/i18n/provider";
 
 export const Route = createFileRoute("/platform/account")({
@@ -26,6 +27,7 @@ function PlatformAccountPage() {
       roleLabel={t("account.role.superAdmin")}
       passwordChangeNext={null}
       twoFactorMandatory
+      regenerateRecoveryCodes={() => regeneratePlatformMfaRecoveryCodes()}
     />
   );
 }

@@ -1,7 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { KeyRound, UserRound } from "lucide-react";
 
-import { TwoFactorSettings } from "@/components/account/TwoFactorSettings";
+import {
+  TwoFactorSettings,
+  type RegenerateRecoveryCodes,
+} from "@/components/account/TwoFactorSettings";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useI18n } from "@/i18n/provider";
@@ -21,6 +24,8 @@ export interface AccountPageProps {
   passwordChangeNext: "/admin" | "/portal" | null;
   /** التحقق بخطوتين إلزامي لهذا الحساب (المشرف العام). */
   twoFactorMandatory: boolean;
+  /** ينشئ رموز استعادة جديدة؛ يمرّره كل مضيف إلى الدالة الخاصة به. */
+  regenerateRecoveryCodes: RegenerateRecoveryCodes;
 }
 
 /**
@@ -32,6 +37,7 @@ export function AccountPage({
   roleLabel,
   passwordChangeNext,
   twoFactorMandatory,
+  regenerateRecoveryCodes,
 }: AccountPageProps) {
   const { t } = useI18n();
   return (
@@ -64,7 +70,10 @@ export function AccountPage({
         </CardContent>
       </Card>
 
-      <TwoFactorSettings mandatory={twoFactorMandatory} />
+      <TwoFactorSettings
+        mandatory={twoFactorMandatory}
+        regenerateRecoveryCodes={regenerateRecoveryCodes}
+      />
 
       {passwordChangeNext && (
         <Card>

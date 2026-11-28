@@ -16,7 +16,7 @@ All ports, including the dev server, bind to `127.0.0.1`.
 - Git Bash (the scripts are bash)
 - `dev-local/.env` with the local secrets: `JWT_SECRET`, `ANON_KEY`,
   `SERVICE_ROLE_KEY`, `POSTGRES_PASSWORD`, `SECRET_KEY_BASE`,
-  `INTEGRATIONS_MASTER_KEY`. It is git-ignored and holds local-only values.
+  `INTEGRATIONS_MASTER_KEY`, `MFA_RECOVERY_CODE_PEPPER`. It is git-ignored and holds local-only values.
 
 ## Start
 

@@ -19,7 +19,6 @@ import { useEffect, useMemo } from "react";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { SkipLink } from "../components/SkipLink";
 import { PostHogProvider, usePostHog } from "posthog-js/react";
 import { redactEventUrls, redactReplayRequestUrl } from "../lib/posthogPrivacy";
 import { maskReplayAttribute } from "../lib/posthogReplayAttributes";
@@ -169,10 +168,7 @@ function RootShell({ children }: { children: ReactNode }) {
         <HeadContent />
       </head>
       <body>
-        <PostHogRoot>
-          <SkipLink />
-          {children}
-        </PostHogRoot>
+        <PostHogRoot>{children}</PostHogRoot>
         <Scripts />
       </body>
     </html>

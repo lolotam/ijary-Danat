@@ -1746,6 +1746,8 @@ export interface Database {
           invoice_footer_en: string | null;
           logo_url: string | null;
           email_logo_url: string | null;
+          /** Migration 344 — which sender the company uses; saved via `save_company_email_settings`. */
+          email_sending_option: "platform" | "resend" | "smtp";
           map_url: string | null;
           max_visible_unpaid_invoices: number;
           name_ar: string;
@@ -1791,6 +1793,7 @@ export interface Database {
           invoice_footer_en?: string | null;
           logo_url?: string | null;
           email_logo_url?: string | null;
+          email_sending_option?: "platform" | "resend" | "smtp";
           map_url?: string | null;
           max_visible_unpaid_invoices?: number;
           name_ar: string;
@@ -1836,6 +1839,7 @@ export interface Database {
           invoice_footer_en?: string | null;
           logo_url?: string | null;
           email_logo_url?: string | null;
+          email_sending_option?: "platform" | "resend" | "smtp";
           map_url?: string | null;
           max_visible_unpaid_invoices?: number;
           name_ar?: string;
@@ -3291,6 +3295,17 @@ export interface Database {
       update_contract_portal_visibility: {
         Args: { p_contract_id: string; p_hide_from_portal: boolean };
         Returns: ContractRow;
+      };
+      /** Migration 344 — atomic save of the company email option and its encrypted secrets. */
+      save_company_email_settings: {
+        Args: {
+          p_option: "platform" | "resend" | "smtp";
+          p_from_email: string | null;
+          p_config: Json;
+          p_secrets: Json;
+          p_actor_id: string | null;
+        };
+        Returns: Json;
       };
       save_contract_with_units: {
         Args: {

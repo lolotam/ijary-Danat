@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import { encryptSecret } from "@/lib/secrets.server";
 
 vi.mock("@tanstack/react-start", () => {
   const fn: {
@@ -65,6 +68,7 @@ vi.mock("@/company/companyClient.server", () => {
   function from(table: string) {
     const api: Record<string, unknown> = {
       eq: () => api,
+      in: () => api,
       limit: () => api,
       order: () => api,
       maybeSingle: async () => resolve(table),
@@ -75,23 +79,69 @@ vi.mock("@/company/companyClient.server", () => {
         insertedRows.push(row);
         return { error: null };
       },
-      then: (onOk: (value: unknown) => unknown) => Promise.resolve(resolve(table)).then(onOk),
+      then: (onOk: (value: unknown) => unknown) => Promise.resolve(resolveList(table)).then(onOk),
     };
     return api;
   }
 
-  function resolve(table: string) {
-    if (table === "option_lists") return { data: { id: "list-1" }, error: null };
+  function resolveList(table: string) {
     if (table === "option_list_items") {
       return { data: state.senderValues.map((value) => ({ value })), error: null };
     }
     if (table === "provider_configs") {
       return {
-        data: { config: { secret_env: "TEST_KEY" }, is_enabled: state.providerEnabled },
+        data: state.providerEnabled
+          ? [
+              {
+                id: "pc-resend",
+                company_id: TEST_COMPANY.id,
+                provider: "resend",
+                config: {},
+                is_enabled: true,
+                is_primary: true,
+                from_email: "ceo@danat-future.com",
+                secrets_version: 1,
+              },
+            ]
+          : [],
         error: null,
       };
     }
-    if (table === "companies") return { data: { id: "company-1" }, error: null };
+    if (table === "company_secrets") {
+      const enc = encryptSecret("re_test_key");
+      return {
+        data: [
+          {
+            owner_kind: "email",
+            owner_id: "pc-resend",
+            name: "api_key",
+            version: 1,
+            ciphertext: encodeByteaHex(enc.ciphertext),
+            iv: encodeByteaHex(enc.iv),
+            auth_tag: encodeByteaHex(enc.authTag),
+            key_version: enc.keyVersion,
+          },
+        ],
+        error: null,
+      };
+    }
+    return { data: [], error: null };
+  }
+
+  function resolve(table: string) {
+    if (table === "option_lists") return { data: { id: "list-1" }, error: null };
+    if (table === "companies") {
+      return {
+        data: {
+          id: TEST_COMPANY.id,
+          name_ar: "دانة",
+          name_en: "Danat",
+          email: null,
+          email_sending_option: "resend",
+        },
+        error: null,
+      };
+    }
     return { data: null, error: null };
   }
 
@@ -140,12 +190,17 @@ const DATA = {
 
 describe("resendMailboxSend handler", () => {
   beforeEach(() => {
+    vi.stubEnv("INTEGRATIONS_MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
     sendWithResend.mockReset();
     sendWithResend.mockResolvedValue({ messageId: "resend-1" });
     insertedRows.length = 0;
     state.insertFails = false;
     state.providerEnabled = true;
     state.senderValues = ["ceo@danat-future.com"];
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("refuses a caller without notifications.send and never reaches Resend", async () => {
@@ -176,7 +231,7 @@ describe("resendMailboxSend handler", () => {
     state.providerEnabled = false;
 
     await expect(invoke({ context: contextWith(true), data: DATA })).rejects.toThrow(
-      /not enabled/i,
+      /MAILBOX_NEEDS_OWN_RESEND/,
     );
 
     expect(sendWithResend).not.toHaveBeenCalled();

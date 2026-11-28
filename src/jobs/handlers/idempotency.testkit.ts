@@ -1,3 +1,6 @@
+import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import { encryptSecret } from "@/lib/secrets.server";
+
 /**
  * عدّة اختبار مشتركة لاختبارات تكرار تنفيذ معالجات المهام: جداول وهمية تحفظ
  * صفوفها بين النداءات، وتخزين وهمي، وسجلّ نداءات RPC.
@@ -349,6 +352,7 @@ function companyRow(): FakeRow {
     name_ar: "دانة",
     name_en: "Danat",
     email: "company@example.test",
+    email_sending_option: "resend",
     invoice_footer_ar: "شكراً",
     invoice_footer_en: "Thanks",
   };
@@ -424,11 +428,39 @@ function scheduleRow(): FakeRow {
  */
 function providerConfigRow(): FakeRow {
   return {
+    id: "pc-resend",
+    company_id: COMPANY_ID,
     provider: "resend",
     is_enabled: true,
     is_primary: true,
-    config: { secret_env: "RESEND_API_KEY" },
+    config: {},
+    secrets_version: 1,
     from_email: "billing@example.test",
+  };
+}
+
+/** مفتاح تشفير ثابت للاختبار؛ يُشفَّر به سرّ Resend المزروع ويفكّه المُرسِل. */
+const TEST_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+
+/**
+ * يبني صف سرّ Resend المشفّر لشركة الاختبار.
+ *
+ * Sets the master key itself: suites that share this kit (events, idempotency)
+ * do not all stub it, and the resolver decrypts with the same env value.
+ */
+function resendSecretRow(): FakeRow {
+  process.env.INTEGRATIONS_MASTER_KEY ||= TEST_MASTER_KEY;
+  const enc = encryptSecret("re_key");
+  return {
+    owner_kind: "email",
+    owner_id: "pc-resend",
+    name: "api_key",
+    version: 1,
+    ciphertext: encodeByteaHex(enc.ciphertext),
+    iv: encodeByteaHex(enc.iv),
+    auth_tag: encodeByteaHex(enc.authTag),
+    key_version: enc.keyVersion,
+    last4: "_key",
   };
 }
 
@@ -448,6 +480,7 @@ function seedTables(): void {
     receipts: [],
     notification_templates: [],
     provider_configs: [providerConfigRow()],
+    company_secrets: [resendSecretRow()],
     cron_jobs: [],
     user_roles: [],
     profiles: [],

@@ -11,23 +11,20 @@ import {
 import { decryptSecret } from "@/lib/secrets.server";
 
 /*
- * مُرسِل البريد لكل شركة (قصة المستخدم 10).
+ * مُرسِل البريد لكل شركة (قصة المستخدم 10، والترحيل 344).
  *
- * Three sources, in this order:
- *   1. the company's own sender — an enabled `provider_configs` row whose
- *      credential lives encrypted in `company_secrets` (owner_kind `email`);
- *   2. the platform's default sender — the environment configuration, used by
- *      every company that has no sender of its own;
- *   3. nothing — the send is refused with a clear reason, and the row is
- *      never retried, because no retry configures a sender that is not there.
+ * The company's `companies.email_sending_option` is the single source of truth:
+ *   1. `platform` — IJARY's platform Resend sender only (never platform SMTP),
+ *      requiring `PLATFORM_EMAIL_PROVIDER === "resend"`, `PLATFORM_EMAIL_FROM`,
+ *      and `RESEND_API_KEY`; otherwise `none` (`platform_unavailable`).
+ *   2. `resend` / `smtp` — that specific `provider_configs` row only, which must
+ *      be enabled and have `secrets_version > 0` with encrypted credentials in
+ *      `company_secrets`; otherwise `none` (`own_not_configured`), with no
+ *      silent fallback to the platform sender or env references.
  *
  * The platform sender shows the company's name as the display name and the
  * company's address as the reply-to, so the renter sees their landlord rather
  * than the platform's no-reply address (FR-068).
- *
- * The credential is decrypted here, at the moment of use, and the status
- * function that feeds the settings screen returns the sender address and
- * nothing else.
  */
 
 /** المزوّدان اللذان يرسلان البريد. */
@@ -35,46 +32,67 @@ const EMAIL_PROVIDERS = ["resend", "smtp"] as const;
 
 export type EmailProviderKind = (typeof EMAIL_PROVIDERS)[number];
 
+/** خيار إرسال البريد المحفوظ للشركة. */
+export type EmailSendingOption = "platform" | "resend" | "smtp";
+
+/** سبب عدم توفّر مُرسِل عند `mode === "none"`. */
+export type EmailSenderFailureReason = "platform_unavailable" | "own_not_configured";
+
 /**
  * اسم السر الذي يحمله كل مزوّد في `company_secrets`.
  *
  * Migration 332 documents the convention; the row's `owner_id` is the
  * `provider_configs` row that owns the sender.
  */
-const EMAIL_SECRET_NAMES: Record<EmailProviderKind, string> = {
+export const EMAIL_SECRET_NAMES: Record<EmailProviderKind, string> = {
   resend: "api_key",
   smtp: "password",
 };
 
+/** اسم سرّ توقيع ويب هوك Resend الخاص بالشركة داخل `company_secrets`. */
+export const RESEND_WEBHOOK_SECRET_NAME = "webhook_secret";
+
 /**
- * إعداد كل مزوّد في المُرسِل الافتراضي للمنصة: متغيّرات البيئة التي تحمله.
+ * إعداد مزوّد المنصة للشركات: Resend فقط عبر متغيّر البيئة.
  *
- * The platform's own credential never enters `company_secrets`: it belongs to
- * the platform, not to a company, and the environment is where it already is.
+ * IJARY's SMTP is never offered to companies (shared reputation and Gmail
+ * volume limits), so only Resend appears here.
  */
-const PLATFORM_PROVIDER_CONFIG: Record<EmailProviderKind, Json> = {
-  resend: { secret_env: "RESEND_API_KEY" },
-  smtp: {
-    host_env: "SMTP_HOST",
-    port_env: "SMTP_PORT",
-    user_env: "SMTP_USER",
-    secret_env: "SMTP_PASS",
-  },
-};
+const PLATFORM_RESEND_CONFIG: Json = { secret_env: "RESEND_API_KEY" };
 
 /** كيف يرسل الشركة بريدها. */
 export type EmailSenderMode = "own" | "platform" | "none";
 
 /**
- * حالة مُرسِل البريد كما تُعرض في إعدادات الإشعارات: بلا أي سرّ.
+ * حالة مُرسِل البريد كما تُعرض في إعدادات الإشعارات: بلا أي سرّ (آخر 4 محارف فقط).
  */
 export interface EmailSenderStatus {
+  /** الخيار المحفوظ للشركة (`platform` | `resend` | `smtp`). */
+  option: EmailSendingOption;
   /** `own`: مُرسِل الشركة، `platform`: مُرسّل المنصة، `none`: لا مُرسّل. */
   mode: EmailSenderMode;
+  /** سبب غياب المُرسّل عند `mode === "none"`. */
+  reason?: EmailSenderFailureReason;
   /** العنوان الذي تُرسَل منه الرسالة، أو null إن لم يكن هناك مُرسّل. */
   from: string | null;
   /** عنوان الشركة الذي تصل إليه الردود. */
   replyTo: string | null;
+  /** هل المُرسّل المختار جاهز للإرسال فعلاً. */
+  configured: boolean;
+  /** آخر 4 محارف من الأسرار المحفوظة للإصدار الحالي فقط. */
+  last4: {
+    apiKey?: string;
+    webhookSecret?: string;
+    password?: string;
+  };
+  /** إعدادات خادم SMTP غير السرية إن وُجدت. */
+  smtp?: {
+    host: string;
+    port: number;
+    user: string;
+  };
+  /** مسار ويب هوك الشركة عند اختيار Resend الخاص. */
+  webhookPath?: string;
 }
 
 /** مزوّد جاهز للإرسال: إعداداته وبيانات اعتماده مفكوكة التشفير. */
@@ -88,8 +106,10 @@ export interface EmailSenderProvider {
 
 /** المُرسِل المحسوم للشركة: من يرسل، ومن أين، وإلى أين تصل الردود. */
 export interface ResolvedEmailSender {
+  option: EmailSendingOption;
   mode: EmailSenderMode;
-  /** المزوّدون بالترتيب: الأساسي أولاً، ثم الاحتياطي. */
+  reason?: EmailSenderFailureReason;
+  /** المزوّدون الجاهزون للإرسال. */
   providers: EmailSenderProvider[];
   from: string | null;
   replyTo: string | null;
@@ -98,25 +118,36 @@ export interface ResolvedEmailSender {
 /** صف مُرسِل البريد، ومعه عمود إصدار الأسرار الذي يضيفه الترحيل 332. */
 export type EmailProviderRow = Tables<"provider_configs">;
 
-/** هوية الشركة التي يحتاجها المُرسِل: الاسم الذي يُعرض، والعنوان الذي تُرد إليه. */
+/** هوية الشركة التي يحتاجها المُرسِل: الاسم، والعنوان، وخيار الإرسال. */
 interface CompanyIdentity {
   displayName: string;
   email: string | null;
+  option: EmailSendingOption;
 }
 
 /** ما خطّته وحدة الإرسال قبل فكّ الأسرار: من يرسل، وبأي مزوّد. */
 interface SenderPlan {
+  option: EmailSendingOption;
   mode: EmailSenderMode;
+  reason?: EmailSenderFailureReason;
   from: string | null;
   replyTo: string | null;
-  /** صفوف مُرسّل الشركة، الأساسي أولاً. */
-  ownRows: EmailProviderRow[];
-  /** مزوّد المنصة حين يكون المُرسّل الافتراضي هو الساري. */
-  platform: EmailProviderKind | null;
+  /** صف مُرسّل الشركة المختار عندما يكون `mode === "own"`. */
+  ownRow: EmailProviderRow | null;
+  /** مزوّد المنصة حين يكون `mode === "platform"`. */
+  platform: "resend" | null;
 }
 
 /**
- * يقرأ اسم الشركة وعنوانها: الاسم يُعرض على الرسالة، والعنوان تصل إليه الردود.
+ * يتحقق من صلاحية قيمة خيار الإرسال ويعيد `"platform"` كافتراضي آمن.
+ */
+function normalizeOption(value: unknown): EmailSendingOption {
+  if (value === "resend" || value === "smtp") return value;
+  return "platform";
+}
+
+/**
+ * يقرأ اسم الشركة وعنوانها وخيار الإرسال المحفوظ لها.
  */
 async function readCompanyIdentity(
   db: SupabaseClient<Database>,
@@ -125,7 +156,7 @@ async function readCompanyIdentity(
 ): Promise<CompanyIdentity> {
   const { data, error } = await db
     .from("companies")
-    .select("name_ar, name_en, email")
+    .select("name_ar, name_en, email, email_sending_option")
     .eq("id", companyId)
     .maybeSingle();
   if (error) throw new Error(`company identity read failed: ${error.message}`);
@@ -133,6 +164,7 @@ async function readCompanyIdentity(
   return {
     displayName: (locale === "en" ? data.name_en : data.name_ar) || data.name_ar,
     email: data.email?.trim() || null,
+    option: normalizeOption(data.email_sending_option),
   };
 }
 
@@ -147,22 +179,21 @@ function displayFrom(displayName: string, address: string): string {
 }
 
 /**
- * يقرأ مُرسّل المنصة من البيئة، أو null إن لم يكن مُرسّل افتراضي مُهيّأ.
+ * يقرأ مُرسّل Resend للمنصة من البيئة، أو null إن لم يكن مُهيّأً بالكامل.
  *
- * Both variables are optional: the owner of the platform has not chosen an
- * address yet, and until they do a company without a sender of its own has
- * nowhere to send from — the send says so instead of pretending to have
- * delivered.
+ * Platform SMTP is intentionally excluded: companies on the `platform` option
+ * may only send through platform Resend when `RESEND_API_KEY` is configured.
  */
-function platformSender(): { address: string; provider: EmailProviderKind } | null {
-  const provider = process.env.PLATFORM_EMAIL_PROVIDER;
+function platformResendSender(): { address: string } | null {
+  const provider = process.env.PLATFORM_EMAIL_PROVIDER?.trim();
   const address = process.env.PLATFORM_EMAIL_FROM?.trim();
-  if ((provider !== "resend" && provider !== "smtp") || !address) return null;
-  return { address, provider };
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (provider !== "resend" || !address || !apiKey) return null;
+  return { address };
 }
 
 /**
- * يخطّط الإرسال: مُرسّل الشركة إن وُجد، وإلا مُرسّل المنصة، وإلا لا مُرسّل.
+ * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
  */
 async function planSender(
   db: SupabaseClient<Database>,
@@ -172,25 +203,51 @@ async function planSender(
 ): Promise<SenderPlan> {
   const identity = await readCompanyIdentity(db, companyId, locale);
 
-  if (ownProviders.length) {
-    const first = ownProviders[0];
-    const from =
-      first.from_email?.trim() ||
-      process.env[first.provider === "resend" ? "RESEND_FROM" : "SMTP_FROM"]?.trim() ||
-      "";
-    return { mode: "own", from, replyTo: identity.email, ownRows: ownProviders, platform: null };
+  if (identity.option === "platform") {
+    const platform = platformResendSender();
+    if (!platform) {
+      return {
+        option: "platform",
+        mode: "none",
+        reason: "platform_unavailable",
+        from: null,
+        replyTo: identity.email,
+        ownRow: null,
+        platform: null,
+      };
+    }
+    return {
+      option: "platform",
+      mode: "platform",
+      from: displayFrom(identity.displayName, platform.address),
+      replyTo: identity.email,
+      ownRow: null,
+      platform: "resend",
+    };
   }
 
-  const platform = platformSender();
-  if (!platform) {
-    return { mode: "none", from: null, replyTo: identity.email, ownRows: [], platform: null };
+  const ownRow = ownProviders.find(
+    (row) => row.provider === identity.option && row.is_enabled && (row.secrets_version ?? 0) > 0,
+  );
+  if (!ownRow) {
+    return {
+      option: identity.option,
+      mode: "none",
+      reason: "own_not_configured",
+      from: null,
+      replyTo: identity.email,
+      ownRow: null,
+      platform: null,
+    };
   }
+
   return {
-    mode: "platform",
-    from: displayFrom(identity.displayName, platform.address),
+    option: identity.option,
+    mode: "own",
+    from: ownRow.from_email?.trim() || null,
     replyTo: identity.email,
-    ownRows: [],
-    platform: platform.provider,
+    ownRow,
+    platform: null,
   };
 }
 
@@ -201,7 +258,7 @@ async function planSender(
  * payment gateways' credentials (migration 319), so a rotated secret never
  * leaves the previous version readable by the running send.
  */
-async function readCompanySecret(
+export async function readCompanySecret(
   db: SupabaseClient<Database>,
   ownerId: string,
   name: string,
@@ -227,13 +284,11 @@ async function readCompanySecret(
 }
 
 /**
- * يبني إعدادات مزوّد الشركة: سرّه المشفّر مفكوك، أو مرجع البيئة إن لم يكن له سرّ خاص.
+ * يبني إعدادات مزوّد الشركة من سرّه المشفّر في `company_secrets` حصراً.
  *
- * `secrets_version` says which credential the row sends with: zero — the row
- * the platform seeded, which still points at the platform's environment
- * variable — or the version of the company's own encrypted credential. The
- * read is skipped in the first case, so a row that never stored a credential
- * of its own touches no secret at all.
+ * Env-reference fallbacks (`config.secret_env`) are intentionally forbidden for
+ * company sends: a company's own option must hold its own encrypted secret
+ * (`secrets_version > 0`), never borrow platform credentials.
  */
 async function ownProvider(
   db: SupabaseClient<Database>,
@@ -243,51 +298,61 @@ async function ownProvider(
   const version = row.secrets_version ?? 0;
   const secret =
     version > 0 ? await readCompanySecret(db, row.id, EMAIL_SECRET_NAMES[provider], version) : null;
-  const base = (row.config ?? {}) as Record<string, unknown>;
-  if (!secret && !configValue(base as Json, "secret_env")) {
-    // A sender with no credential at all cannot authenticate, and no retry
-    // gives it one: the company has to store the key in Settings →
-    // Notifications, or go back to the platform's default sender.
+  if (!secret) {
     throw new EmailSenderNotConfiguredError(
-      `The company's ${provider} sender has no credential. Store it in Settings → Notifications, or disable that sender to use the platform's default sender.`,
+      `The company's ${provider} sender has no encrypted credential.`,
     );
   }
-  const config = (secret ? { ...base, [DECRYPTED_SECRET_KEY]: secret } : base) as Json;
-  const from =
-    row.from_email?.trim() ||
-    process.env[provider === "resend" ? "RESEND_FROM" : "SMTP_FROM"]?.trim() ||
-    "";
+  const base = (row.config ?? {}) as Record<string, unknown>;
+  const config = { ...base, [DECRYPTED_SECRET_KEY]: secret } as Json;
+  const from = row.from_email?.trim() || "";
   return { provider, config, from };
 }
 
 /**
  * يحسم مُرسِل البريد للشركة مع أسرارها مفكوكة، جاهزاً للإرسال.
  *
- * The company's own sender wins; a company without one sends through the
- * platform's default sender, showing the company's name and reply address.
- * `mode: "none"` means nothing is configured — the caller must refuse the send
- * rather than drop the message.
+ * Reads `companies.email_sending_option` and resolves only that path — no
+ * silent fallback between an own option and the platform sender.
  */
 export async function resolveEmailSender(input: {
   companyId: string;
   locale: LocaleCode;
-  ownProviders: EmailProviderRow[];
+  ownProviders?: EmailProviderRow[];
 }): Promise<ResolvedEmailSender> {
   const db = companyClient(input.companyId);
-  const plan = await planSender(db, input.companyId, input.locale, input.ownProviders);
+  let ownProviders = input.ownProviders;
+  if (!ownProviders) {
+    const { data, error } = await db
+      .from("provider_configs")
+      .select("*")
+      .eq("is_enabled", true)
+      .in("provider", [...EMAIL_PROVIDERS]);
+    if (error) throw new Error(`provider_configs read failed: ${error.message}`);
+    ownProviders = (data ?? []) as EmailProviderRow[];
+  }
 
-  if (plan.mode === "own") {
-    const providers = await Promise.all(plan.ownRows.map((row) => ownProvider(db, row)));
-    return { mode: "own", providers, from: plan.from, replyTo: plan.replyTo };
+  const plan = await planSender(db, input.companyId, input.locale, ownProviders);
+
+  if (plan.mode === "own" && plan.ownRow) {
+    const provider = await ownProvider(db, plan.ownRow);
+    return {
+      option: plan.option,
+      mode: "own",
+      providers: [provider],
+      from: plan.from,
+      replyTo: plan.replyTo,
+    };
   }
 
   if (plan.mode === "platform" && plan.platform) {
     return {
+      option: "platform",
       mode: "platform",
       providers: [
         {
-          provider: plan.platform,
-          config: PLATFORM_PROVIDER_CONFIG[plan.platform],
+          provider: "resend",
+          config: PLATFORM_RESEND_CONFIG,
           from: plan.from ?? "",
         },
       ],
@@ -296,14 +361,73 @@ export async function resolveEmailSender(input: {
     };
   }
 
-  return { mode: "none", providers: [], from: null, replyTo: plan.replyTo };
+  return {
+    option: plan.option,
+    mode: "none",
+    reason: plan.reason,
+    providers: [],
+    from: null,
+    replyTo: plan.replyTo,
+  };
 }
 
 /**
- * يقرأ حالة مُرسِل البريد للشركة: هل تملك مُرسّلاً، ومن أين ترسل، وأين تصل الردود.
+ * يقرأ آخر 4 محارف من أسرار البريد المحفوظة عند الإصدار الحالي لكل صف مزوّد.
  *
- * The status never carries a secret: it exists so the settings screen can say
- * which sender is in use, and the credential stays where it was written.
+ * Selects only `name` and `last4` — never ciphertext or plaintext.
+ */
+async function readEmailLast4(
+  db: SupabaseClient<Database>,
+  rows: EmailProviderRow[],
+): Promise<EmailSenderStatus["last4"]> {
+  const result: EmailSenderStatus["last4"] = {};
+  for (const row of rows) {
+    if ((row.secrets_version ?? 0) <= 0) continue;
+    const { data, error } = await db
+      .from("company_secrets")
+      .select("name, last4")
+      .eq("owner_kind", "email")
+      .eq("owner_id", row.id)
+      .eq("version", row.secrets_version);
+    if (error) throw new Error(`company_secrets last4 read failed: ${error.message}`);
+    for (const secret of data ?? []) {
+      if (!secret.last4) continue;
+      if (row.provider === "resend" && secret.name === EMAIL_SECRET_NAMES.resend) {
+        result.apiKey = secret.last4;
+      }
+      if (row.provider === "resend" && secret.name === RESEND_WEBHOOK_SECRET_NAME) {
+        result.webhookSecret = secret.last4;
+      }
+      if (row.provider === "smtp" && secret.name === EMAIL_SECRET_NAMES.smtp) {
+        result.password = secret.last4;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * يستخرج إعدادات SMTP غير السرية للعرض في واجهة الإعدادات.
+ */
+function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | undefined {
+  const smtpRow = rows.find((row) => row.provider === "smtp");
+  if (!smtpRow) return undefined;
+  const host = configValue(smtpRow.config, "host");
+  if (!host) return undefined;
+  const portRaw = configValue(smtpRow.config, "port");
+  const port = portRaw ? Number(portRaw) : 587;
+  const user = configValue(smtpRow.config, "user") ?? "";
+  return {
+    host,
+    port: Number.isFinite(port) ? port : 587,
+    user,
+  };
+}
+
+/**
+ * يقرأ حالة مُرسِل البريد للشركة: الخيار، والوضع، والسبب، وآخر 4 محارف فقط.
+ *
+ * Never selects or returns ciphertext or plaintext secrets.
  */
 export async function getEmailSenderStatus(
   companyId: string,
@@ -313,10 +437,25 @@ export async function getEmailSenderStatus(
   const { data, error } = await db
     .from("provider_configs")
     .select("*")
-    .eq("is_enabled", true)
     .in("provider", [...EMAIL_PROVIDERS]);
   if (error) throw new Error(`provider_configs read failed: ${error.message}`);
 
-  const plan = await planSender(db, companyId, locale, (data ?? []) as EmailProviderRow[]);
-  return { mode: plan.mode, from: plan.from, replyTo: plan.replyTo };
+  const rows = (data ?? []) as EmailProviderRow[];
+  const plan = await planSender(db, companyId, locale, rows);
+  const last4 = await readEmailLast4(db, rows);
+  const smtp = readSmtpPreview(rows);
+
+  return {
+    option: plan.option,
+    mode: plan.mode,
+    ...(plan.reason ? { reason: plan.reason } : {}),
+    from: plan.from,
+    replyTo: plan.replyTo,
+    configured: plan.mode !== "none",
+    last4,
+    ...(smtp ? { smtp } : {}),
+    ...(plan.option === "resend"
+      ? { webhookPath: `/api/public/webhooks/resend/${companyId}` }
+      : {}),
+  };
 }

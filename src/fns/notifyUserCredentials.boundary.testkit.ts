@@ -1,5 +1,8 @@
 import { vi } from "vitest";
 
+import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import { encryptSecret } from "@/lib/secrets.server";
+
 import { SMTP } from "./dispatchNotification.testkit";
 
 /**
@@ -47,6 +50,7 @@ interface CredentialBoundaryStore {
   adminRoles: Array<{ user_id: string }>;
   company: {
     email: string;
+    email_sending_option: "platform" | "resend" | "smtp";
     email_logo_url: string | null;
     favicon_url: string | null;
     logo_url: string | null;
@@ -58,6 +62,7 @@ interface CredentialBoundaryStore {
   jobs: EnqueuedJob[];
   notifications: StoredNotification[];
   providers: Record<string, unknown>[];
+  secrets: Record<string, unknown>[];
   tenant: {
     email: string;
     id: string;
@@ -69,10 +74,14 @@ interface CredentialBoundaryStore {
   };
 }
 
+// emptyStore() encrypts the seeded SMTP password, so the master key must exist
+// before the store is first built at import time.
+vi.stubEnv("INTEGRATIONS_MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 export const credentialBoundary: CredentialBoundaryStore = emptyStore();
 
 /** يعيد المخزن إلى مستأجر عنوانه يخالف بريد الحساب، ومزوّد SMTP فقط. */
 export function resetCredentialBoundary() {
+  vi.stubEnv("INTEGRATIONS_MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
   Object.assign(credentialBoundary, emptyStore());
 }
 
@@ -140,11 +149,13 @@ export function dispatchJobsFor(notificationId: string | undefined): EnqueuedJob
 
 /** يبدأ المخزن بعنوان مستأجر يخالف بريد الحساب حتى يظهر توسيع المستلمين إن حدث. */
 function emptyStore(): CredentialBoundaryStore {
+  const encryptedSmtpPass = encryptSecret("smtp-pass");
   return {
     adminProfiles: [{ email: "ops@example.test" }],
     adminRoles: [{ user_id: "admin-1" }],
     company: {
       email: "company@example.test",
+      email_sending_option: "smtp",
       email_logo_url: null,
       favicon_url: null,
       logo_url: null,
@@ -155,6 +166,18 @@ function emptyStore(): CredentialBoundaryStore {
     jobs: [],
     notifications: [],
     providers: [SMTP],
+    secrets: [
+      {
+        owner_kind: "email",
+        owner_id: SMTP.id,
+        name: "password",
+        version: 1,
+        ciphertext: encodeByteaHex(encryptedSmtpPass.ciphertext),
+        iv: encodeByteaHex(encryptedSmtpPass.iv),
+        auth_tag: encodeByteaHex(encryptedSmtpPass.authTag),
+        key_version: encryptedSmtpPass.keyVersion,
+      },
+    ],
     tenant: {
       email: "record@example.test",
       id: "tenant-1",
@@ -218,6 +241,9 @@ function tableChain(table: string) {
 function resolveList(table: string) {
   if (table === "provider_configs") {
     return { data: credentialBoundary.providers, error: null };
+  }
+  if (table === "company_secrets") {
+    return { data: credentialBoundary.secrets, error: null };
   }
   if (table === "user_roles") {
     return { data: credentialBoundary.adminRoles, error: null };

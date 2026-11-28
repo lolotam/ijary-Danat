@@ -29,6 +29,7 @@ const { db, sendMail, createTransport, fetchMock, COMPANY_ID } = vi.hoisted(() =
         name_ar: "شركة البيت",
         name_en: "Bayt Real Estate",
         email: "hello@bayt.test",
+        email_sending_option: "platform" as "platform" | "resend" | "smtp",
       },
       providerConfigs: [] as Record<string, unknown>[],
       secrets: [] as Record<string, unknown>[],
@@ -180,6 +181,7 @@ function resendRequest() {
 
 describe("email sender per company (US10)", () => {
   beforeEach(() => {
+    db.company.email_sending_option = "platform";
     db.providerConfigs = [];
     db.secrets = [];
     db.gmailMessages = [];
@@ -226,6 +228,7 @@ describe("email sender per company (US10)", () => {
     vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "resend");
     vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
     vi.stubEnv("RESEND_API_KEY", "re_platform_key");
+    db.company.email_sending_option = "resend";
     db.secrets = [secretRow("pc-1", "api_key", "re_company_key")];
 
     const outcome = await sendEmailChannel(
@@ -245,10 +248,11 @@ describe("email sender per company (US10)", () => {
 
   it("does not send the message a second time when the provider may have delivered it", async () => {
     // The default provider stopped answering mid-send: the message may be on
-    // its way, so the fallback must stay unused — a second attempt would
+    // its way, so the message must not be retried — a second attempt would
     // deliver it twice.
     // The company's own sender carries its own stored password; the
     // platform's SMTP_PASS is never sent to a host the company typed.
+    db.company.email_sending_option = "smtp";
     db.secrets = [secretRow("pc-smtp", "password", "company-smtp-password")];
     sendMail.mockRejectedValue(Object.assign(new Error("Timeout"), { code: "ETIMEDOUT" }));
 
@@ -295,16 +299,17 @@ describe("email sender per company (US10)", () => {
   it("refuses a company's sender that has no credential at all", async () => {
     // Nothing can authenticate the request, and no retry gives the row a key:
     // the company has to store one, or go back to the platform's sender.
+    db.company.email_sending_option = "resend";
     const failure = await sendEmailChannel(
       channelInput({
         configs: new Map<NotificationProvider, Tables<"provider_configs">>([
-          ["resend", providerRow({ config: {} })],
+          ["resend", providerRow({ config: {}, secrets_version: 1 })],
         ]),
       }),
     ).catch((error: unknown) => error);
 
     expect(failure).toMatchObject({ name: "EmailSenderNotConfiguredError" });
-    expect((failure as Error).message).toMatch(/no credential/i);
+    expect((failure as Error).message).toMatch(/no encrypted credential/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

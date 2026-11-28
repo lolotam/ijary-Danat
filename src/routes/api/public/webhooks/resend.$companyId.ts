@@ -10,46 +10,44 @@ import { decryptSecret } from "@/lib/secrets.server";
 const companyIdSchema = z.string().uuid();
 
 /**
- * يقرأ سرّ توقيع ويب هوك Resend الخاص بالشركة من `company_secrets`.
+ * يقرأ سرّ توقيع ويب هوك Resend الخاص بالشركة (الإصدار الحالي والسابق) من `company_secrets`.
  *
- * The secret belongs to the company's own sender, so it lives beside that
- * sender's credential (owner_kind `email`, owner_id the provider row). A
- * company that never configured a sender has no secret here — its mail goes
- * through the platform's default sender and its own endpoint stays closed.
+ * D14: does not require `is_enabled = true` and reads both `secrets_version`
+ * and `secrets_version - 1` so delayed bounces from messages sent just before
+ * switching options or rotating the secret still verify and land.
  */
-async function readCompanyWebhookSecret(companyId: string): Promise<string | null> {
+async function readCompanyWebhookSecrets(companyId: string): Promise<string[]> {
   const db = companyClient(companyId, { allowSuspended: true });
 
   const provider = await db
     .from("provider_configs")
-    .select("*")
+    .select("id, secrets_version")
     .eq("provider", "resend")
-    .eq("is_enabled", true)
     .maybeSingle();
   if (provider.error) throw new Error(`provider_configs read failed: ${provider.error.message}`);
-  if (!provider.data) return null;
+  if (!provider.data || (provider.data.secrets_version ?? 0) <= 0) return [];
 
-  // Zero means the row still uses the platform's environment reference, and no
-  // company secret is stored for it — hence no webhook secret either.
-  const version = provider.data.secrets_version;
+  const currentVersion = provider.data.secrets_version;
+  const versions = currentVersion > 1 ? [currentVersion, currentVersion - 1] : [currentVersion];
 
   const secrets = await db
     .from("company_secrets")
-    .select("ciphertext, iv, auth_tag, key_version")
+    .select("ciphertext, iv, auth_tag, key_version, version")
     .eq("owner_kind", "email")
     .eq("owner_id", provider.data.id)
     .eq("name", RESEND_WEBHOOK_SECRET_NAME)
-    .eq("version", version);
+    .in("version", versions);
   if (secrets.error) throw new Error(`company secret read failed: ${secrets.error.message}`);
 
-  const row = secrets.data?.[0];
-  if (!row) return null;
-  return decryptSecret({
-    ciphertext: decodeByteaHex(row.ciphertext),
-    iv: decodeByteaHex(row.iv),
-    authTag: decodeByteaHex(row.auth_tag),
-    keyVersion: row.key_version,
-  });
+  const rows = [...(secrets.data ?? [])].sort((a, b) => b.version - a.version);
+  return rows.map((row) =>
+    decryptSecret({
+      ciphertext: decodeByteaHex(row.ciphertext),
+      iv: decodeByteaHex(row.iv),
+      authTag: decodeByteaHex(row.auth_tag),
+      keyVersion: row.key_version,
+    }),
+  );
 }
 
 /**
@@ -68,8 +66,8 @@ export async function handleCompanyResendWebhook(
     return Response.json({ error: "Not found." }, { status: 404 });
   }
 
-  const secret = await readCompanyWebhookSecret(parsed.data);
-  if (!secret) {
+  const secrets = await readCompanyWebhookSecrets(parsed.data);
+  if (!secrets.length) {
     // The endpoint exists for every company, but a company without its own
     // sender has no secret to verify with; answering 503 says the endpoint is
     // not configured here rather than that the request was wrong.
@@ -79,7 +77,7 @@ export async function handleCompanyResendWebhook(
   return respondToResendWebhook(request, {
     kind: "company",
     companyId: parsed.data,
-    secret,
+    secret: secrets,
   });
 }
 

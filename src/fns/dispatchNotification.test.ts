@@ -88,9 +88,8 @@ describe("dispatchNotificationRecord", () => {
     expect(body.to).toEqual(["ops@example.com", "finance@example.com"]);
   });
 
-  it("sends through Resend when both are enabled and neither is marked primary", async () => {
-    // Both on is legitimate since migration 225 (default + fallback); with no
-    // `is_primary` row the pre-225 preference still decides the sender.
+  it("sends through Resend when email_sending_option is resend even if both rows are enabled", async () => {
+    db.companyEmailOption = "resend";
     db.providers = [SMTP, RESEND];
     vi.mocked(globalThis.fetch).mockResolvedValue(
       new Response(JSON.stringify({ id: "resend-2" }), { status: 200 }),
@@ -410,8 +409,10 @@ describe("dispatchNotificationRecord", () => {
 
   it("records a disabled email provider as skipped, not failed", async () => {
     // Same class of configuration gap: enabling a provider is an admin
-    // action, and three retries cannot perform it.
+    // action, and three retries cannot perform it. Option `platform` with no
+    // platform Resend configured is that gap under the one-option contract.
     db.providers = [];
+    vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "");
 
     const result = await dispatchNotificationRecord("n-1");
 

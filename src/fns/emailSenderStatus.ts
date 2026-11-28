@@ -17,14 +17,15 @@ import { requirePermission } from "@/fns/requirePermission";
 export type {
   EmailProviderKind,
   EmailProviderRow,
+  EmailSenderFailureReason,
   EmailSenderMode,
   EmailSenderProvider,
   EmailSenderStatus,
+  EmailSendingOption,
   ResolvedEmailSender,
 } from "@/fns/emailSender.server";
 
-/** اسم سرّ توقيع 웹 هوك Resend داخل `company_secrets`. */
-export const RESEND_WEBHOOK_SECRET_NAME = "webhook_secret";
+export { RESEND_WEBHOOK_SECRET_NAME } from "@/fns/emailSender.server";
 
 const statusInput = z.object({ locale: z.enum(["ar", "en"]) });
 

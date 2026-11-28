@@ -28,7 +28,13 @@ const { db, COMPANY_ID } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/company/companyClient.server", () => {
-  function resultFor(table: string, filters: Array<[string, unknown]>) {
+  function resultFor(
+    table: string,
+    filters: Array<
+      | { kind: "eq"; column: string; value: unknown }
+      | { kind: "in"; column: string; values: unknown[] }
+    >,
+  ) {
     const rows =
       table === "companies"
         ? [db.company]
@@ -41,11 +47,20 @@ vi.mock("@/company/companyClient.server", () => {
               : table === "email_webhook_events"
                 ? db.webhookEvents
                 : [];
-    return rows.filter((row) => filters.every(([column, value]) => row[column] === value));
+    return rows.filter((row) =>
+      filters.every((filter) =>
+        filter.kind === "eq"
+          ? row[filter.column] === filter.value
+          : filter.values.includes(row[filter.column]),
+      ),
+    );
   }
 
   function builder(table: string) {
-    const filters: Array<[string, unknown]> = [];
+    const filters: Array<
+      | { kind: "eq"; column: string; value: unknown }
+      | { kind: "in"; column: string; values: unknown[] }
+    > = [];
     let update: Record<string, unknown> | null = null;
     const chain: Record<string, unknown> = {
       select: () => chain,
@@ -58,7 +73,11 @@ vi.mock("@/company/companyClient.server", () => {
         return chain;
       },
       eq: (column: string, value: unknown) => {
-        filters.push([column, value]);
+        filters.push({ kind: "eq", column, value });
+        return chain;
+      },
+      in: (column: string, values: unknown[]) => {
+        filters.push({ kind: "in", column, values });
         return chain;
       },
       like: () => chain,

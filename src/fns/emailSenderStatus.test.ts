@@ -1,10 +1,17 @@
+import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import { DECRYPTED_SECRET_KEY } from "@/lib/providers/types";
+import { encryptSecret } from "@/lib/secrets.server";
+
 /**
- * حالة مُرسِل البريد كما تُعرض في إعدادات الإشعارات (قصة المستخدم 10).
+ * حالة مُرسِل البريد وحسمه بناءً على `companies.email_sending_option` (الترحيل 344).
  *
- * The status answers one question — which sender is in use — and it must
- * answer it without ever carrying a credential: it is shown on a screen.
+ * Verifies every option (`platform`, `resend`, `smtp`), every failure reason
+ * (`platform_unavailable`, `own_not_configured`), that platform SMTP is never
+ * used for companies, that env fallbacks are gone for own rows, and that
+ * `getEmailSenderStatus` returns only `last4` and never ciphertext or plaintext.
  */
 
 const { db, COMPANY_ID } = vi.hoisted(() => ({
@@ -15,6 +22,7 @@ const { db, COMPANY_ID } = vi.hoisted(() => ({
       name_ar: "شركة البيت",
       name_en: "Bayt Real Estate",
       email: "hello@bayt.test",
+      email_sending_option: "platform" as "platform" | "resend" | "smtp",
     },
     providerConfigs: [] as Record<string, unknown>[],
     secrets: [] as Record<string, unknown>[],
@@ -39,7 +47,13 @@ vi.mock("@tanstack/react-start", () => ({
 vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: vi.fn() }));
 
 vi.mock("@/company/companyClient.server", () => {
-  function resultFor(table: string, filters: Array<[string, unknown]>) {
+  function resultFor(
+    table: string,
+    filters: Array<
+      | { kind: "eq"; column: string; value: unknown }
+      | { kind: "in"; column: string; values: unknown[] }
+    >,
+  ) {
     const rows =
       table === "companies"
         ? [db.company]
@@ -48,18 +62,30 @@ vi.mock("@/company/companyClient.server", () => {
           : table === "company_secrets"
             ? db.secrets
             : [];
-    return rows.filter((row) => filters.every(([column, value]) => row[column] === value));
+    return rows.filter((row) =>
+      filters.every((filter) =>
+        filter.kind === "eq"
+          ? row[filter.column] === filter.value
+          : filter.values.includes(row[filter.column]),
+      ),
+    );
   }
 
   function builder(table: string) {
-    const filters: Array<[string, unknown]> = [];
+    const filters: Array<
+      | { kind: "eq"; column: string; value: unknown }
+      | { kind: "in"; column: string; values: unknown[] }
+    > = [];
     const chain: Record<string, unknown> = {
       select: () => chain,
       eq: (column: string, value: unknown) => {
-        filters.push([column, value]);
+        filters.push({ kind: "eq", column, value });
         return chain;
       },
-      in: () => chain,
+      in: (column: string, values: unknown[]) => {
+        filters.push({ kind: "in", column, values });
+        return chain;
+      },
       maybeSingle: () =>
         Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
       single: () => Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
@@ -79,14 +105,34 @@ vi.mock("@/company/companyClient.server", () => {
   };
 });
 
-const { getEmailSenderStatus } = await import("./emailSender.server");
+const { getEmailSenderStatus, resolveEmailSender } = await import("./emailSender.server");
 
-describe("emailSenderStatus", () => {
+const MASTER_KEY = randomBytes(32).toString("base64");
+
+function storeEncryptedSecret(ownerId: string, name: string, plain: string, version: number) {
+  const enc = encryptSecret(plain);
+  db.secrets.push({
+    owner_kind: "email",
+    owner_id: ownerId,
+    name,
+    version,
+    ciphertext: encodeByteaHex(enc.ciphertext),
+    iv: encodeByteaHex(enc.iv),
+    auth_tag: encodeByteaHex(enc.authTag),
+    key_version: enc.keyVersion,
+    last4: plain.slice(-4),
+  });
+}
+
+describe("getEmailSenderStatus & resolveEmailSender", () => {
   beforeEach(() => {
+    db.company.email_sending_option = "platform";
     db.providerConfigs = [];
     db.secrets = [];
+    vi.stubEnv("INTEGRATIONS_MASTER_KEY", MASTER_KEY);
     vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "");
     vi.stubEnv("PLATFORM_EMAIL_FROM", "");
+    vi.stubEnv("RESEND_API_KEY", "");
   });
 
   afterEach(() => {
@@ -94,74 +140,182 @@ describe("emailSenderStatus", () => {
     vi.restoreAllMocks();
   });
 
-  it("reports the company's own sender when it configured one", async () => {
-    db.providerConfigs = [
-      {
-        id: "pc-1",
-        company_id: COMPANY_ID,
-        provider: "resend",
-        is_enabled: true,
-        is_primary: true,
-        from_email: "billing@bayt.test",
-        config: {},
-        secrets_version: 1,
-      },
-    ];
+  it("uses platform Resend when option is platform and Resend env is configured", async () => {
+    vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "resend");
+    vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
+    vi.stubEnv("RESEND_API_KEY", "re_platform_12345");
 
-    const status = await getEmailSenderStatus(COMPANY_ID, "ar");
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+    expect(status).toMatchObject({
+      option: "platform",
+      mode: "platform",
+      from: '"Bayt Real Estate" <notifications@ijary.app>',
+      replyTo: "hello@bayt.test",
+      configured: true,
+      last4: {},
+    });
+    expect(status.reason).toBeUndefined();
+    expect(status.webhookPath).toBeUndefined();
 
-    expect(status.mode).toBe("own");
-    expect(status.from).toBe("billing@bayt.test");
-    expect(status.replyTo).toBe("hello@bayt.test");
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
+    expect(resolved.mode).toBe("platform");
+    expect(resolved.providers).toHaveLength(1);
+    expect(resolved.providers[0].provider).toBe("resend");
   });
 
-  it("reports the platform sender, showing the company's name, when it has none", async () => {
+  it("refuses platform SMTP for companies with reason platform_unavailable", async () => {
+    vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "smtp");
+    vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "ar");
+    expect(status).toMatchObject({
+      option: "platform",
+      mode: "none",
+      reason: "platform_unavailable",
+      from: null,
+      configured: false,
+    });
+
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "ar" });
+    expect(resolved.mode).toBe("none");
+    expect(resolved.reason).toBe("platform_unavailable");
+    expect(resolved.providers).toEqual([]);
+  });
+
+  it("reports platform_unavailable when RESEND_API_KEY is missing", async () => {
     vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "resend");
     vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
 
-    const status = await getEmailSenderStatus(COMPANY_ID, "en");
-
-    expect(status.mode).toBe("platform");
-    expect(status.from).toBe('"Bayt Real Estate" <notifications@ijary.app>');
-    expect(status.replyTo).toBe("hello@bayt.test");
-  });
-
-  it("reports no sender when neither the company nor the platform has one", async () => {
     const status = await getEmailSenderStatus(COMPANY_ID, "ar");
-
     expect(status.mode).toBe("none");
-    expect(status.from).toBeNull();
+    expect(status.reason).toBe("platform_unavailable");
+    expect(status.configured).toBe(false);
   });
 
-  it("never carries a credential", async () => {
+  it("resolves own Resend with decrypted secret, last4, and webhookPath", async () => {
+    db.company.email_sending_option = "resend";
     db.providerConfigs = [
       {
-        id: "pc-1",
+        id: "pc-resend",
         company_id: COMPANY_ID,
         provider: "resend",
         is_enabled: true,
         is_primary: true,
         from_email: "billing@bayt.test",
         config: {},
+        secrets_version: 2,
+      },
+    ];
+    storeEncryptedSecret("pc-resend", "api_key", "re_live_secret_9876", 2);
+    storeEncryptedSecret("pc-resend", "webhook_secret", "whsec_abcdef1234", 2);
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "ar");
+    expect(status).toEqual({
+      option: "resend",
+      mode: "own",
+      from: "billing@bayt.test",
+      replyTo: "hello@bayt.test",
+      configured: true,
+      last4: { apiKey: "9876", webhookSecret: "1234" },
+      webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
+    });
+    expect(JSON.stringify(status)).not.toMatch(/re_live_secret_9876|whsec_abcdef1234|ciphertext/i);
+
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "ar" });
+    expect(resolved.mode).toBe("own");
+    expect(resolved.providers).toHaveLength(1);
+    expect(resolved.providers[0].provider).toBe("resend");
+    expect((resolved.providers[0].config as Record<string, unknown>)[DECRYPTED_SECRET_KEY]).toBe(
+      "re_live_secret_9876",
+    );
+  });
+
+  it("resolves own SMTP with decrypted password, last4, and smtp preview", async () => {
+    db.company.email_sending_option = "smtp";
+    db.providerConfigs = [
+      {
+        id: "pc-smtp",
+        company_id: COMPANY_ID,
+        provider: "smtp",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "mail@bayt.test",
+        config: { host: "smtp.bayt.test", port: "587", user: "mailer@bayt.test" },
         secrets_version: 1,
       },
     ];
-    db.secrets = [
+    storeEncryptedSecret("pc-smtp", "password", "super_smtp_pass_4321", 1);
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+    expect(status).toEqual({
+      option: "smtp",
+      mode: "own",
+      from: "mail@bayt.test",
+      replyTo: "hello@bayt.test",
+      configured: true,
+      last4: { password: "4321" },
+      smtp: { host: "smtp.bayt.test", port: 587, user: "mailer@bayt.test" },
+    });
+
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
+    expect(resolved.mode).toBe("own");
+    expect(resolved.providers[0].provider).toBe("smtp");
+    expect((resolved.providers[0].config as Record<string, unknown>)[DECRYPTED_SECRET_KEY]).toBe(
+      "super_smtp_pass_4321",
+    );
+  });
+
+  it("returns own_not_configured and does not fall back to platform or env secret_env", async () => {
+    vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "resend");
+    vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
+    vi.stubEnv("RESEND_API_KEY", "re_platform_key");
+
+    db.company.email_sending_option = "resend";
+    db.providerConfigs = [
       {
-        owner_kind: "email",
-        owner_id: "pc-1",
-        name: "api_key",
-        version: 1,
-        ciphertext: "\\x00",
-        iv: "\\x00",
-        auth_tag: "\\x00",
-        key_version: 1,
+        id: "pc-resend",
+        company_id: COMPANY_ID,
+        provider: "resend",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "billing@bayt.test",
+        config: { secret_env: "RESEND_API_KEY" },
+        secrets_version: 0,
       },
     ];
 
     const status = await getEmailSenderStatus(COMPANY_ID, "ar");
+    expect(status.mode).toBe("none");
+    expect(status.reason).toBe("own_not_configured");
+    expect(status.configured).toBe(false);
 
-    expect(Object.keys(status).sort()).toEqual(["from", "mode", "replyTo"]);
-    expect(JSON.stringify(status)).not.toMatch(/api_key|ciphertext/i);
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "ar" });
+    expect(resolved.mode).toBe("none");
+    expect(resolved.reason).toBe("own_not_configured");
+    expect(resolved.providers).toEqual([]);
+  });
+
+  it("ignores disabled own rows even if platform is configured", async () => {
+    vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "resend");
+    vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
+    vi.stubEnv("RESEND_API_KEY", "re_platform_key");
+
+    db.company.email_sending_option = "smtp";
+    db.providerConfigs = [
+      {
+        id: "pc-smtp",
+        company_id: COMPANY_ID,
+        provider: "smtp",
+        is_enabled: false,
+        is_primary: false,
+        from_email: "mail@bayt.test",
+        config: { host: "smtp.bayt.test", port: "587", user: "mailer@bayt.test" },
+        secrets_version: 1,
+      },
+    ];
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "ar");
+    expect(status.mode).toBe("none");
+    expect(status.reason).toBe("own_not_configured");
   });
 });

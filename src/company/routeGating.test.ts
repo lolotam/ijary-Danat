@@ -109,19 +109,30 @@ describe("isRouteAllowedForHost", () => {
     },
   );
 
-  it.each(["/", "/auth", "/terms"])(
-    "unguarded path %s is served on the platform root",
+  it.each(["/auth", "/auth/forgot-password", "/AUTH", "/%61uth", "//auth"])(
+    "auth path %s is refused on root and admin hosts and served on a company host",
     (pathname) => {
-      expect(isRouteAllowedForHost(ROOT_RESOLUTION, pathname)).toBe(true);
+      expect(isRouteAllowedForHost(ROOT_RESOLUTION, pathname)).toBe(false);
+      expect(isRouteAllowedForHost(ADMIN_RESOLUTION, pathname)).toBe(false);
+      expect(isRouteAllowedForHost(COMPANY_RESOLUTION, pathname)).toBe(true);
     },
   );
 
-  it.each(["/", "/auth", "/terms"])("unguarded path %s is served on a company host", (pathname) => {
-    expect(isRouteAllowedForHost(COMPANY_RESOLUTION, pathname)).toBe(true);
+  it("look-alike /authx is not gated as a company auth path", () => {
+    expect(isRouteAllowedForHost(ROOT_RESOLUTION, "/authx")).toBe(true);
+    expect(isRouteAllowedForHost(ADMIN_RESOLUTION, "/authx")).toBe(true);
+    expect(isRouteAllowedForHost(COMPANY_RESOLUTION, "/authx")).toBe(true);
   });
 
-  it.each(["/", "/auth", "/terms"])("unguarded path %s is served on the admin host", (pathname) => {
-    expect(isRouteAllowedForHost(ADMIN_RESOLUTION, pathname)).toBe(true);
+  it.each([
+    ["/", "platform root", ROOT_RESOLUTION],
+    ["/terms", "platform root", ROOT_RESOLUTION],
+    ["/", "company host", COMPANY_RESOLUTION],
+    ["/terms", "company host", COMPANY_RESOLUTION],
+    ["/", "admin host", ADMIN_RESOLUTION],
+    ["/terms", "admin host", ADMIN_RESOLUTION],
+  ] as const)("unguarded path %s is served on the %s", (pathname, _host, resolution) => {
+    expect(isRouteAllowedForHost(resolution, pathname)).toBe(true);
   });
 });
 

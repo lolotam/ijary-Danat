@@ -93,7 +93,7 @@ function stringAt(source: unknown, path: string): string | null {
  * from the message id.
  */
 export type ResendWebhookTarget =
-  | { kind: "company"; companyId: string; secret: string }
+  | { kind: "company"; companyId: string; secret: string | readonly string[] }
   | { kind: "platform" };
 
 /**
@@ -521,7 +521,7 @@ function isWithinRaceWindow(details: ResendEventDetails, now: number): boolean {
 }
 
 /**
- * يؤر”事件ً ليس فشلاً نهائياً: تسليم أو فتح أو ارتداد مؤقّت.
+ * يؤرشف حدثاً ليس فشلاً نهائياً: تسليم أو فتح أو ارتداد مؤقّت.
  *
  * Nothing is written to a notification; the archive keeps the event so the
  * "was this a soft bounce?" question has an answer.
@@ -603,6 +603,29 @@ async function applyDeliveryFailure(
 }
 
 /**
+ * يتحقق من توقيع Svix مقابل سرّ واحد أو قائمة أسرار (الحالي والسابق أثناء التدوير).
+ */
+async function verifyAgainstSecrets(input: {
+  headers: SvixHeaders;
+  now: number;
+  rawBody: string;
+  secrets: readonly string[];
+}): Promise<SvixVerification> {
+  let lastResult: SvixVerification = { reason: "signature_mismatch", valid: false };
+  for (const secret of input.secrets) {
+    const result = await verifySvixSignature({
+      headers: input.headers,
+      now: input.now,
+      rawBody: input.rawBody,
+      secret,
+    });
+    if (result.valid) return result;
+    lastResult = result;
+  }
+  return lastResult;
+}
+
+/**
  * يستقبل أحداث تسليم البريد من Resend ويحوّل الفشل النهائي إلى مراجعة بشرية.
  *
  * WHY `needs_review` AND NOT `failed`
@@ -624,9 +647,13 @@ export async function respondToResendWebhook(
   target: ResendWebhookTarget,
   now: number = Date.now(),
 ): Promise<Response> {
-  const secret =
-    target.kind === "company" ? target.secret : process.env.PLATFORM_RESEND_WEBHOOK_SECRET;
-  if (!secret) {
+  const secrets =
+    target.kind === "company"
+      ? (typeof target.secret === "string" ? [target.secret] : target.secret).filter(Boolean)
+      : process.env.PLATFORM_RESEND_WEBHOOK_SECRET
+        ? [process.env.PLATFORM_RESEND_WEBHOOK_SECRET]
+        : [];
+  if (!secrets.length) {
     // Fail closed, and say so. Resend disables an endpoint that keeps failing,
     // so an unconfigured secret must be loud in the logs rather than look like
     // an endpoint nobody ever called.
@@ -649,7 +676,7 @@ export async function respondToResendWebhook(
   const payload = parsedPayload(rawBody);
   const details = resendEventDetails(payload);
 
-  const verification = await verifySvixSignature({ headers, now, rawBody, secret });
+  const verification = await verifyAgainstSecrets({ headers, now, rawBody, secrets });
   if (!verification.valid) {
     // The reason is logged but never the expected signature: echoing that would
     // let anyone who can read the logs have a payload of their choosing signed.

@@ -36,25 +36,21 @@ function smtpMidSendTimeout(): Error {
 }
 
 /**
- * Migration 225: SMTP and Resend may both be enabled; `is_primary` picks the
- * default and the other is tried only after a refusal that proves the default
- * did not deliver.
+ * عقد اختيار مُرسِل البريد الواحد للشركة (A3 / الترحيل 344):
+ * الشركة تختار مزوّداً واحداً (`platform` أو `resend` أو `smtp`) ولا يوجد
+ * تراجع صامت بين مزوّد خاص وآخر أو إلى المنصة.
  */
-describe("email default and fallback provider", () => {
+describe("single-provider email option (no cross-provider fallback)", () => {
   beforeEach(() => {
     resetDispatchFixtures();
-    vi.stubEnv("SMTP_HOST", "smtp.test");
-    vi.stubEnv("SMTP_PASS", "smtp-pass");
     sendMail.mockReset();
     sendMail.mockResolvedValue({ messageId: "smtp-1" });
   });
   afterEach(restoreDispatchFixtures);
 
-  it("sends through SMTP alone when SMTP is the default and succeeds", async () => {
-    db.providers = [
-      { ...RESEND, is_primary: false },
-      { ...SMTP, is_primary: true },
-    ];
+  it("sends through SMTP alone when email_sending_option is smtp and succeeds", async () => {
+    db.companyEmailOption = "smtp";
+    db.providers = [RESEND, SMTP];
 
     const result = await dispatchNotificationRecord("n-1");
 
@@ -64,28 +60,21 @@ describe("email default and fallback provider", () => {
     expect(result.sender_address).toBe(SMTP.from_email);
   });
 
-  it("falls back to SMTP when the default Resend refuses the send", async () => {
-    db.providers = [
-      { ...RESEND, is_primary: true },
-      { ...SMTP, is_primary: false },
-    ];
+  it("fails without falling back to SMTP when email_sending_option is resend and Resend refuses", async () => {
+    db.companyEmailOption = "resend";
+    db.providers = [RESEND, SMTP];
     vi.mocked(globalThis.fetch).mockResolvedValue(RESEND_REFUSES());
 
     const result = await dispatchNotificationRecord("n-1");
 
-    expect(sendMail).toHaveBeenCalledTimes(1);
-    expect(result.state).toBe("sent");
-    expect(result.provider).toBe("smtp");
-    expect(result.provider_message_id).toBe("smtp-1");
-    expect(result.sender_address).toBe(SMTP.from_email);
-    expect(result.failure_reason).toMatch(/resend: .*domain not verified.*smtp fallback/);
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(result.state).toBe("failed");
+    expect(result.failure_reason).toMatch(/domain not verified/);
   });
 
-  it("does not fall back when the default Resend times out, since it may have delivered", async () => {
-    db.providers = [
-      { ...RESEND, is_primary: true },
-      { ...SMTP, is_primary: false },
-    ];
+  it("does not fall back when Resend times out, since it may have delivered", async () => {
+    db.companyEmailOption = "resend";
+    db.providers = [RESEND, SMTP];
     vi.mocked(globalThis.fetch).mockRejectedValue(
       new DOMException("The operation timed out.", "TimeoutError"),
     );
@@ -96,11 +85,9 @@ describe("email default and fallback provider", () => {
     expect(result.state).toBe("failed");
   });
 
-  it("does not fall back when the default SMTP stops answering mid-send", async () => {
-    db.providers = [
-      { ...RESEND, is_primary: false },
-      { ...SMTP, is_primary: true },
-    ];
+  it("does not fall back when SMTP stops answering mid-send", async () => {
+    db.companyEmailOption = "smtp";
+    db.providers = [RESEND, SMTP];
     sendMail.mockRejectedValue(smtpMidSendTimeout());
 
     const result = await dispatchNotificationRecord("n-1");
@@ -110,32 +97,15 @@ describe("email default and fallback provider", () => {
     expect(result.error_code).toBe(DELIVERY_INDETERMINATE);
   });
 
-  it("names both providers and keeps the fallback's code when both fail", async () => {
-    db.providers = [
-      { ...RESEND, is_primary: true },
-      { ...SMTP, is_primary: false },
-    ];
-    vi.mocked(globalThis.fetch).mockResolvedValue(RESEND_REFUSES());
-    sendMail.mockRejectedValue(smtpMidSendTimeout());
-
-    const result = await dispatchNotificationRecord("n-1");
-
-    expect(result.state).toBe("failed");
-    expect(result.failure_reason).toMatch(/resend: .*domain not verified.*smtp fallback: /);
-    expect(result.error_code).toBe(DELIVERY_INDETERMINATE);
-  });
-
-  it("falls back when the default has no sender address configured", async () => {
-    vi.stubEnv("RESEND_FROM", "");
-    db.providers = [
-      { ...RESEND, from_email: null, is_primary: true },
-      { ...SMTP, is_primary: false },
-    ];
+  it("fails without falling back to SMTP or platform when own resend has no from_email", async () => {
+    db.companyEmailOption = "resend";
+    db.providers = [{ ...RESEND, from_email: null }, SMTP];
 
     const result = await dispatchNotificationRecord("n-1");
 
     expect(globalThis.fetch).not.toHaveBeenCalled();
-    expect(result.state).toBe("sent");
-    expect(result.provider).toBe("smtp");
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(result.state).toBe("failed");
+    expect(result.failure_reason).toMatch(/sender address is not configured/i);
   });
 });

@@ -30,7 +30,5 @@ export const platformEmail: Record<string, string> = {
   "platformEmail.testRecipient": "البريد المستلم",
   "platformEmail.testSend": "إرسال بريد اختباري",
   "platformEmail.testSuccess": "تم إرسال بريد الاختبار بنجاح.",
-  "platformEmail.testRateLimited":
-    "تم تجاوز الحد الأقصى لرسائل الاختبار (5 في الساعة). حاول لاحقاً.",
   "platformEmail.testError": "فشل إرسال بريد الاختبار.",
 };

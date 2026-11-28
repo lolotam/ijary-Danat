@@ -1,8 +1,8 @@
-import { Link } from "@tanstack/react-router";
 import { Building2, CreditCard, MessageSquare } from "lucide-react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { CompanySignInEntry } from "@/components/platform/CompanySignInEntry";
 import { brandNameFor, brandStyleFor, type PublicBranding } from "@/fns/publicBranding";
 import { useI18n } from "@/i18n/provider";
 
@@ -29,16 +29,19 @@ const FEATURES = [
 
 interface MarketingPageProps {
   branding?: PublicBranding;
+  /** مضيف المنصة الجذري الذي تُبنى تحته عناوين الشركات (`<slug>.<root>`). */
+  rootHost: string;
 }
 
 /**
  * صفحة التسويق الرئيسية لمنصة إيجاري (IJARY) على المضيف الجذري للمنصة.
  *
  * Replaces the temporary platform home page (T196): presents the product
- * value statement, three core capability blocks, and the sign-in entry link
- * without exposing any company's landing content.
+ * value statement, three core capability blocks, and the company sign-in entry
+ * without exposing any company's landing content. `/auth` is served only on
+ * company hosts, so sign-in asks for the company address instead of linking.
  */
-export function MarketingPage({ branding }: MarketingPageProps) {
+export function MarketingPage({ branding, rootHost }: MarketingPageProps) {
   const { t, dir, toggle, locale } = useI18n();
   const brandName = branding ? brandNameFor(branding, locale) : "IJARY";
 
@@ -61,12 +64,12 @@ export function MarketingPage({ branding }: MarketingPageProps) {
           >
             {t("nav.language")}
           </button>
-          <Link
-            to="/auth"
+          <a
+            href="#marketing-sign-in"
             className="inline-flex min-h-10 items-center rounded-full bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-highlight"
           >
             {t("marketing.signIn")}
-          </Link>
+          </a>
         </div>
       </header>
 
@@ -82,12 +85,7 @@ export function MarketingPage({ branding }: MarketingPageProps) {
             {t("marketing.heroTitle")}
           </h1>
           <p className="text-lg leading-8 text-white/80 sm:text-xl">{t("marketing.heroTagline")}</p>
-          <Link
-            to="/auth"
-            className="inline-flex min-h-11 items-center rounded-full bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-highlight"
-          >
-            {t("marketing.signIn")}
-          </Link>
+          <CompanySignInEntry id="marketing-sign-in" rootHost={rootHost} />
         </section>
 
         <section aria-labelledby="marketing-features-heading" className="flex flex-col gap-6">

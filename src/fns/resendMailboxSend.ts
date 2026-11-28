@@ -97,9 +97,11 @@ async function allowedSenders(): Promise<string[]> {
  * Mailbox sending is allowed only when the company has selected its own
  * `resend` option; `platform` and `smtp` are refused with
  * `MAILBOX_NEEDS_OWN_RESEND` so platform credentials are never used here.
+ * `requiredOption` makes the resolver refuse any other option before it reads
+ * or decrypts a credential.
  */
 async function ownResendConfig(companyId: string) {
-  const sender = await resolveEmailSender({ companyId, locale: "ar" });
+  const sender = await resolveEmailSender({ companyId, locale: "ar", requiredOption: "resend" });
   const provider = sender.providers[0];
   if (sender.option !== "resend" || sender.mode !== "own" || provider?.provider !== "resend") {
     throw new Error("MAILBOX_NEEDS_OWN_RESEND");

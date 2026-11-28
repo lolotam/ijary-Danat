@@ -105,7 +105,8 @@ vi.mock("@/company/companyClient.server", () => {
   };
 });
 
-const { getEmailSenderStatus, resolveEmailSender } = await import("./emailSender.server");
+const { resolveEmailSender } = await import("./emailSender.server");
+const { getEmailSenderStatus } = await import("./emailSenderStatus.server");
 
 const MASTER_KEY = randomBytes(32).toString("base64");
 
@@ -218,6 +219,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       configured: true,
       platformAvailable: false,
       last4: { apiKey: "9876", webhookSecret: "1234" },
+      savedFrom: { resend: "billing@bayt.test" },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
     expect(JSON.stringify(status)).not.toMatch(/re_live_secret_9876|whsec_abcdef1234|ciphertext/i);
@@ -256,6 +258,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       configured: true,
       platformAvailable: false,
       last4: { password: "4321" },
+      savedFrom: { smtp: "mail@bayt.test" },
       smtp: { host: "smtp.bayt.test", port: 587, user: "mailer@bayt.test" },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
@@ -278,7 +281,13 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
         is_enabled: true,
         is_primary: true,
         from_email: "mail@bayt.test",
-        config: { host_env: "SMTP_HOST", port_env: "SMTP_PORT", user: "mailer@bayt.test" },
+        config: {
+          host: "smtp.bayt.test",
+          port: "587",
+          host_env: "SMTP_HOST",
+          secret_env: "SMTP_PASS",
+          user: "mailer@bayt.test",
+        },
         secrets_version: 1,
       },
     ];
@@ -287,8 +296,142 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
     const config = resolved.providers[0].config as Record<string, unknown>;
     expect(config).not.toHaveProperty("host_env");
-    expect(config).not.toHaveProperty("port_env");
+    expect(config).not.toHaveProperty("secret_env");
+    expect(config.host).toBe("smtp.bayt.test");
     expect(config.user).toBe("mailer@bayt.test");
+  });
+
+  it.each([
+    ["the host lives only in host_env", { host_env: "SMTP_HOST", port: "587" }],
+    ["the port lives only in port_env", { host: "smtp.bayt.test", port_env: "SMTP_PORT" }],
+  ])("does not count an own SMTP row as usable when %s", async (_label, config) => {
+    db.company.email_sending_option = "smtp";
+    db.providerConfigs = [
+      {
+        id: "pc-smtp",
+        company_id: COMPANY_ID,
+        provider: "smtp",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "mail@bayt.test",
+        config: { ...config, user: "mailer@bayt.test" },
+        secrets_version: 1,
+      },
+    ];
+    storeEncryptedSecret("pc-smtp", "password", "super_smtp_pass_4321", 1);
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+    expect(status).toMatchObject({ mode: "none", reason: "own_not_configured", configured: false });
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
+    expect(resolved.mode).toBe("none");
+  });
+
+  it("does not count an own Resend row with a blank From as configured", async () => {
+    db.company.email_sending_option = "resend";
+    db.providerConfigs = [
+      {
+        id: "pc-resend",
+        company_id: COMPANY_ID,
+        provider: "resend",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "   ",
+        config: {},
+        secrets_version: 1,
+      },
+    ];
+    storeEncryptedSecret("pc-resend", "api_key", "re_live_secret_9876", 1);
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+    expect(status).toMatchObject({ mode: "none", reason: "own_not_configured", configured: false });
+  });
+
+  it("does not count an own row as configured when its credential is missing at the current version", async () => {
+    db.company.email_sending_option = "resend";
+    db.providerConfigs = [
+      {
+        id: "pc-resend",
+        company_id: COMPANY_ID,
+        provider: "resend",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "billing@bayt.test",
+        config: {},
+        secrets_version: 3,
+      },
+    ];
+    // Only an older version holds the key; version 3 carries the webhook secret alone.
+    storeEncryptedSecret("pc-resend", "api_key", "re_live_secret_9876", 2);
+    storeEncryptedSecret("pc-resend", "webhook_secret", "whsec_abcdef1234", 3);
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+    expect(status).toMatchObject({
+      mode: "none",
+      reason: "own_not_configured",
+      from: null,
+      configured: false,
+    });
+    await expect(resolveEmailSender({ companyId: COMPANY_ID, locale: "en" })).rejects.toMatchObject(
+      {
+        code: "email_sender_not_configured",
+      },
+    );
+  });
+
+  it("returns each own provider's saved From separately", async () => {
+    db.company.email_sending_option = "resend";
+    db.providerConfigs = [
+      {
+        id: "pc-resend",
+        company_id: COMPANY_ID,
+        provider: "resend",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "billing@bayt.test",
+        config: {},
+        secrets_version: 1,
+      },
+      {
+        id: "pc-smtp",
+        company_id: COMPANY_ID,
+        provider: "smtp",
+        is_enabled: false,
+        is_primary: false,
+        from_email: "mail@bayt.test",
+        config: { host: "smtp.bayt.test", port: "587", user: "mailer@bayt.test" },
+        secrets_version: 1,
+      },
+    ];
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+    expect(status.savedFrom).toEqual({ resend: "billing@bayt.test", smtp: "mail@bayt.test" });
+  });
+
+  it("returns none for a mismatched requiredOption before reading any credential", async () => {
+    db.company.email_sending_option = "smtp";
+    db.providerConfigs = [
+      {
+        id: "pc-smtp",
+        company_id: COMPANY_ID,
+        provider: "smtp",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "mail@bayt.test",
+        config: { host: "smtp.bayt.test", port: "587", user: "mailer@bayt.test" },
+        secrets_version: 1,
+      },
+    ];
+    // An unreadable credential: decrypting it would throw.
+    storeEncryptedSecret("pc-smtp", "password", "super_smtp_pass_4321", 1);
+    db.secrets[0].auth_tag = encodeByteaHex(Buffer.alloc(16));
+
+    await expect(resolveEmailSender({ companyId: COMPANY_ID, locale: "en" })).rejects.toThrow();
+    const resolved = await resolveEmailSender({
+      companyId: COMPANY_ID,
+      locale: "en",
+      requiredOption: "resend",
+    });
+    expect(resolved).toMatchObject({ option: "smtp", mode: "none", providers: [] });
   });
 
   it("returns own_not_configured and does not fall back to platform or env secret_env", async () => {

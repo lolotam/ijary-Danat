@@ -14,7 +14,7 @@ const { lookup, createTransport } = vi.hoisted(() => ({
 vi.mock("node:dns/promises", () => ({ lookup }));
 vi.mock("nodemailer", () => ({ default: { createTransport } }));
 
-const { isForbiddenSmtpAddress, resolveSafeSmtpAddress } =
+const { isForbiddenSmtpAddress, resolveSafeSmtpAddresses } =
   await import("@/lib/providers/smtpHostGuard.server");
 const { sendWithSmtp } = await import("@/lib/providers/smtp");
 const { DECRYPTED_SECRET_KEY } = await import("@/lib/providers/types");
@@ -58,10 +58,16 @@ describe("isForbiddenSmtpAddress", () => {
   });
 });
 
-describe("resolveSafeSmtpAddress", () => {
-  it("returns the public address a host resolves to", async () => {
-    lookup.mockResolvedValue([{ address: "93.184.215.14", family: 4 }]);
-    await expect(resolveSafeSmtpAddress("smtp.company.test", 587)).resolves.toBe("93.184.215.14");
+describe("resolveSafeSmtpAddresses", () => {
+  it("returns every public address a host resolves to, in DNS order", async () => {
+    lookup.mockResolvedValue([
+      { address: "93.184.215.14", family: 4 },
+      { address: "2a00:1450:4001::1", family: 6 },
+    ]);
+    await expect(resolveSafeSmtpAddresses("smtp.company.test", 587)).resolves.toEqual([
+      "93.184.215.14",
+      "2a00:1450:4001::1",
+    ]);
   });
 
   it("refuses a name with any private answer, even beside a public one", async () => {
@@ -69,18 +75,18 @@ describe("resolveSafeSmtpAddress", () => {
       { address: "93.184.215.14", family: 4 },
       { address: "10.0.0.5", family: 4 },
     ]);
-    await expect(resolveSafeSmtpAddress("mixed.company.test", 587)).rejects.toThrow(
+    await expect(resolveSafeSmtpAddresses("mixed.company.test", 587)).rejects.toThrow(
       "SMTP_HOST_FORBIDDEN",
     );
   });
 
   it("refuses a private IP literal without a DNS lookup", async () => {
-    await expect(resolveSafeSmtpAddress("127.0.0.1", 25)).rejects.toThrow("SMTP_HOST_FORBIDDEN");
+    await expect(resolveSafeSmtpAddresses("127.0.0.1", 25)).rejects.toThrow("SMTP_HOST_FORBIDDEN");
     expect(lookup).not.toHaveBeenCalled();
   });
 
   it.each([6379, 5432, 80])("refuses non-SMTP port %i", async (port) => {
-    await expect(resolveSafeSmtpAddress("93.184.215.14", port)).rejects.toThrow(
+    await expect(resolveSafeSmtpAddresses("93.184.215.14", port)).rejects.toThrow(
       "SMTP_HOST_FORBIDDEN",
     );
   });
@@ -121,5 +127,42 @@ describe("sendWithSmtp with a company-typed host", () => {
         ...tls,
       }),
     );
+  });
+  it("authenticates with the saved password verbatim, edge spaces included", async () => {
+    lookup.mockResolvedValue([{ address: "93.184.215.14", family: 4 }]);
+    await sendWithSmtp({
+      config: {
+        host: "smtp.company.test",
+        port: "587",
+        user: "mailer",
+        [DECRYPTED_SECRET_KEY]: " pass word ",
+      },
+      from: "a@company.test",
+      to: ["b@company.test"],
+      subject: "s",
+      body: "<p>x</p>",
+    } as never);
+    expect(createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({ auth: { user: "mailer", pass: " pass word " } }),
+    );
+  });
+
+  it("treats a whitespace-only saved password as no password at all", async () => {
+    lookup.mockResolvedValue([{ address: "93.184.215.14", family: 4 }]);
+    await expect(
+      sendWithSmtp({
+        config: {
+          host: "smtp.company.test",
+          port: "587",
+          user: "mailer",
+          [DECRYPTED_SECRET_KEY]: "   ",
+        },
+        from: "a@company.test",
+        to: ["b@company.test"],
+        subject: "s",
+        body: "<p>x</p>",
+      } as never),
+    ).rejects.toThrow("A platform credential can only be sent to the platform's own endpoint.");
+    expect(createTransport).not.toHaveBeenCalled();
   });
 });

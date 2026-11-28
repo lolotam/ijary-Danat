@@ -20,6 +20,8 @@ const { state, COMPANY_ID, USER_ID, sendWithResendMock, sendWithSmtpMock, dnsLoo
       providerConfigs: [] as Record<string, unknown>[],
       secrets: [] as Record<string, unknown>[],
       auditLogsCount: 0,
+      rpcErrors: {} as Record<string, string>,
+      resolveError: null as Error | null,
       rpcCalls: [] as Array<{ fn: string; args: Record<string, unknown> }>,
       resolvedSender: {
         option: "resend" as "platform" | "resend" | "smtp",
@@ -89,22 +91,30 @@ vi.mock("@/fns/emailSender.server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/fns/emailSender.server")>();
   return {
     ...actual,
-    resolveEmailSender: vi.fn(async () => state.resolvedSender),
+    resolveEmailSender: vi.fn(async () => {
+      if (state.resolveError) throw state.resolveError;
+      return state.resolvedSender;
+    }),
   };
 });
 
-vi.mock("@/lib/providers/resend", () => ({ sendWithResend: sendWithResendMock }));
+vi.mock("@/lib/providers/resend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/providers/resend")>()),
+  sendWithResend: sendWithResendMock,
+}));
 vi.mock("@/lib/providers/smtp", () => ({ sendWithSmtp: sendWithSmtpMock }));
 vi.mock("node:dns/promises", () => ({ lookup: dnsLookup }));
 
 vi.mock("@/company/companyClient.server", () => {
   function resultFor(table: string, filters: Array<{ column: string; value: unknown }>) {
     const rows =
-      table === "provider_configs"
-        ? state.providerConfigs
-        : table === "company_secrets"
-          ? state.secrets
-          : [];
+      table === "companies"
+        ? [{ id: COMPANY_ID, email_sending_option: state.resolvedSender.option }]
+        : table === "provider_configs"
+          ? state.providerConfigs
+          : table === "company_secrets"
+            ? state.secrets
+            : [];
     return rows.filter((row) => filters.every((f) => row[f.column] === f.value));
   }
 
@@ -137,6 +147,7 @@ vi.mock("@/company/companyClient.server", () => {
     from: (table: string) => builder(table),
     rpc: async (fn: string, args: Record<string, unknown>) => {
       state.rpcCalls.push({ fn, args });
+      if (state.rpcErrors[fn]) return { data: null, error: { message: state.rpcErrors[fn] } };
       if (fn === "save_company_email_settings") {
         return { data: { option: args.p_option, secrets_version: 1 }, error: null };
       }
@@ -151,6 +162,8 @@ vi.mock("@/company/companyClient.server", () => {
   return { companyClient: () => client };
 });
 
+const { ResendRequestError } = await import("@/lib/providers/resend");
+const { EmailSenderNotConfiguredError } = await import("@/lib/providers/types");
 const {
   saveCompanyEmailSettings,
   saveCompanyEmailSettingsSchema,
@@ -167,6 +180,8 @@ describe("companyEmailSettings", () => {
     state.providerConfigs = [];
     state.secrets = [];
     state.auditLogsCount = 0;
+    state.rpcErrors = {};
+    state.resolveError = null;
     state.rpcCalls = [];
     state.resolvedSender = {
       option: "resend",
@@ -305,45 +320,111 @@ describe("companyEmailSettings", () => {
     expect(sendWithResendMock).not.toHaveBeenCalled();
   });
 
-  it("enforces the 5/hour rate limit on sendCompanyTestEmail", async () => {
+  it("returns EMAIL_TEST_RATE_LIMITED at 5 per hour and sends nothing", async () => {
     state.auditLogsCount = 5;
-    await expect(sendCompanyTestEmail({ data: { to: "admin@bayt.test" } })).rejects.toThrow(
-      "EMAIL_TEST_RATE_LIMITED",
-    );
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+    expect(result).toEqual({ ok: false, error: "EMAIL_TEST_RATE_LIMITED" });
     expect(sendWithResendMock).not.toHaveBeenCalled();
   });
 
-  it("sends test email, writes audit row, and redacts any secret-like text on failure", async () => {
-    const okRes = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
-    expect(okRes).toEqual({ ok: true });
-    expect(sendWithResendMock).toHaveBeenCalledTimes(1);
-    expect(state.rpcCalls[0]).toMatchObject({
-      fn: "reserve_company_email_test",
-      args: { p_to: "admin@bayt.test", p_option: "resend", p_limit: 5 },
-    });
-    expect(state.rpcCalls[1]).toMatchObject({
-      fn: "write_audit",
-      args: {
-        p_action: "email_settings.test",
-        p_result: "success",
-        p_after: { to: "admin@bayt.test", option: "resend", ok: true },
-        p_actor_id: USER_ID,
-      },
-    });
+  it("returns a fixed code when the reservation fails and logs no database text", async () => {
+    state.rpcErrors.reserve_company_email_test = 'relation "secret_table" does not exist';
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
-    sendWithResendMock.mockRejectedValueOnce(new Error("Rejected Bearer re_secret_abc123"));
-    const failRes = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
-    expect(failRes.ok).toBe(false);
-    expect(failRes.error).not.toContain("re_secret_abc123");
-    expect(state.rpcCalls[3]).toMatchObject({
-      fn: "write_audit",
-      args: {
-        p_action: "email_settings.test",
-        p_result: "failure",
-        p_after: { to: "admin@bayt.test", option: "resend", ok: false },
-      },
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toEqual({ ok: false, error: "EMAIL_TEST_RESERVATION_FAILED" });
+    expect(sendWithResendMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain("secret_table");
+    expect(errorLog).toHaveBeenCalledWith("EMAIL_TEST_RESERVATION_FAILED", {
+      companyId: COMPANY_ID,
     });
   });
+
+  it("reserves in the admin's name, sends, and audits who started the test", async () => {
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toEqual({ ok: true });
+    expect(sendWithResendMock).toHaveBeenCalledTimes(1);
+    expect(state.rpcCalls.map((call) => call.fn)).toEqual([
+      "reserve_company_email_test",
+      "write_audit",
+    ]);
+    expect(state.rpcCalls[0].args).toEqual({
+      p_actor_id: USER_ID,
+      p_to: "admin@bayt.test",
+      p_option: "resend",
+      p_limit: 5,
+    });
+    expect(state.rpcCalls[1].args).toMatchObject({
+      p_action: "email_settings.test",
+      p_result: "success",
+      p_error_code: null,
+      p_after: { to: "admin@bayt.test", option: "resend", ok: true, initiated_by: USER_ID },
+    });
+  });
+
+  it.each([
+    [
+      "a Resend 401",
+      () => new ResendRequestError("Resend rejected (401): re_secret_abc123", 401, null),
+      "EMAIL_TEST_AUTH_FAILED",
+    ],
+    [
+      "an unverified Resend domain",
+      () => new ResendRequestError("Resend rejected (403)", 403, "validation_error"),
+      "EMAIL_TEST_SENDER_REJECTED",
+    ],
+    [
+      "provider text carrying a key",
+      () => new Error("Rejected Bearer re_secret_abc123"),
+      "EMAIL_TEST_PROVIDER_ERROR",
+    ],
+  ])("maps %s to a fixed code and audits it", async (_label, makeError, code) => {
+    sendWithResendMock.mockRejectedValueOnce(makeError());
+
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toEqual({ ok: false, error: code });
+    expect(state.rpcCalls[1].args).toMatchObject({ p_result: "failure", p_error_code: code });
+    expect(JSON.stringify(state.rpcCalls)).not.toContain("re_secret_abc123");
+  });
+
+  it.each([
+    [
+      "a missing credential",
+      () => new EmailSenderNotConfiguredError("no encrypted credential"),
+      "EMAIL_TEST_NOT_CONFIGURED",
+    ],
+    [
+      "an undecryptable credential",
+      () => new Error("bad auth tag"),
+      "EMAIL_TEST_CREDENTIAL_UNREADABLE",
+    ],
+  ])("counts and audits %s found while resolving the sender", async (_label, makeError, code) => {
+    state.resolveError = makeError();
+
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toEqual({ ok: false, error: code });
+    expect(state.rpcCalls.map((call) => call.fn)).toEqual([
+      "reserve_company_email_test",
+      "write_audit",
+    ]);
+    expect(state.rpcCalls[1].args).toMatchObject({ p_error_code: code });
+    expect(sendWithResendMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a delivered test successful when the outcome audit fails to write", async () => {
+    state.rpcErrors.write_audit = "audit insert failed";
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toEqual({ ok: true });
+    expect(errorLog).toHaveBeenCalledWith("EMAIL_TEST_AUDIT_FAILED", { companyId: COMPANY_ID });
+  });
+
   it("refuses to store an SMTP host that resolves to a private address (SSRF)", async () => {
     dnsLookup.mockResolvedValue([{ address: "172.18.0.4", family: 4 }]);
     await expect(
@@ -376,7 +457,7 @@ describe("companyEmailSettings", () => {
   it.each([
     [
       Object.assign(new Error("connect ECONNREFUSED 10.0.0.5:587"), { code: "ESOCKET" }),
-      "EMAIL_TEST_FAILED",
+      "EMAIL_TEST_PROVIDER_ERROR",
     ],
     [
       Object.assign(new Error("535 AUTH failed for pass Hunter2-plain"), { code: "EAUTH" }),
@@ -384,7 +465,7 @@ describe("companyEmailSettings", () => {
     ],
     [
       new Error("SMTP_HOST_FORBIDDEN: the SMTP host points to a private address."),
-      "SMTP_HOST_FORBIDDEN",
+      "EMAIL_TEST_HOST_FORBIDDEN",
     ],
   ])(
     "reports an SMTP test failure as the fixed code %#, never the library text",

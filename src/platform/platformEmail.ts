@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import type { EmailTestErrorCode, EmailTestResult } from "@/lib/emailTestErrors";
+import { emailTestFailureCode } from "@/lib/providers/emailTestFailure.server";
 import { sendWithResend } from "@/lib/providers/resend";
 import { sendWithSmtp } from "@/lib/providers/smtp";
 import { last4 } from "@/lib/secrets.server";
@@ -49,26 +51,6 @@ function readPlatformProvider(): PlatformEmailProvider {
   const raw = process.env.PLATFORM_EMAIL_PROVIDER?.trim();
   if (raw === "resend" || raw === "smtp") return raw;
   return "none";
-}
-
-/**
- * يزيل قيم الأسرار الفعلية وأي نمط سرّي من رسالة الخطأ قبل إعادتها أو تسجيلها.
- */
-function sanitizePlatformEmailError(error: unknown): string {
-  let raw = error instanceof Error ? error.message : String(error);
-  const secrets = [
-    process.env.RESEND_API_KEY?.trim(),
-    process.env.SMTP_PASS?.trim(),
-    process.env.PLATFORM_RESEND_WEBHOOK_SECRET?.trim(),
-  ].filter((value): value is string => Boolean(value));
-
-  for (const secret of secrets) {
-    raw = raw.split(secret).join("[redacted]");
-  }
-  return raw
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/re_[A-Za-z0-9_]+/g, "[redacted]")
-    .replace(/whsec_[A-Za-z0-9+/=]+/g, "[redacted]");
 }
 
 /**
@@ -140,16 +122,14 @@ export async function getPlatformEmailConfig(): Promise<PlatformEmailConfig> {
   };
 }
 
-/** نتيجة إرسال بريد عبر مُرسِل المنصة؛ رسالة الخطأ منقّاة من الأسرار. */
-export type PlatformEmailDelivery =
-  | { ok: true }
-  | { ok: false; code: "not_configured" | "send_failed"; message: string };
+/** نتيجة إرسال بريد عبر مُرسِل المنصة؛ الفشل يحمل رمزاً ثابتاً فقط، بلا نص المزوّد. */
+export type PlatformEmailDelivery = { ok: true } | { ok: false; error: EmailTestErrorCode };
 
 /**
  * يرسل بريداً واحداً عبر مُرسِل المنصة المهيّأ في البيئة (Resend أو SMTP).
  *
  * Shared by the test email and the super admin password reset code, so both
- * read the same environment and scrub the same secrets from a failure.
+ * read the same environment and map a failure to the same fixed codes.
  */
 export async function deliverPlatformEmail(message: {
   to: string;
@@ -160,11 +140,7 @@ export async function deliverPlatformEmail(message: {
   const provider = readPlatformProvider();
   const from = process.env.PLATFORM_EMAIL_FROM?.trim() || "";
   if (provider === "none" || !from) {
-    return {
-      ok: false,
-      code: "not_configured",
-      message: "Platform email sender is not configured.",
-    };
+    return { ok: false, error: "EMAIL_TEST_NOT_CONFIGURED" };
   }
   const request = {
     from,
@@ -189,17 +165,22 @@ export async function deliverPlatformEmail(message: {
     }
     return { ok: true };
   } catch (error) {
-    return { ok: false, code: "send_failed", message: sanitizePlatformEmailError(error) };
+    return { ok: false, error: emailTestFailureCode(error) };
   }
 }
 
 /**
  * يرسل رسالة اختبار متزامنة عبر مُرسِل المنصة فقط، بحد 5 رسائل في الساعة لكل مشرف،
  * ويكتب سجل تدقيق في كلتا الحالتين (النجاح والفشل).
+ *
+ * Returns only `{ ok }` or a fixed `EMAIL_TEST_*` code. The attempt row is
+ * written by the reservation before delivery, so when the outcome audit fails
+ * after a delivered test the result stays a success and a fixed code is
+ * logged: the mail has gone out, and reporting failure would invite a resend.
  */
 export async function sendPlatformTestEmail(
   input: SendPlatformTestEmailInput,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<EmailTestResult> {
   const { userId: actorId } = await requirePlatformAdmin();
   const { to } = sendPlatformTestEmailSchema.parse(input);
 
@@ -212,31 +193,34 @@ export async function sendPlatformTestEmail(
   });
   if (reserveError) {
     if (reserveError.message.includes("EMAIL_TEST_RATE_LIMITED")) {
-      throw new Error("EMAIL_TEST_RATE_LIMITED");
+      return { ok: false, error: "EMAIL_TEST_RATE_LIMITED" };
     }
-    throw new Error(`Platform email rate limit reservation failed: ${reserveError.message}`);
+    // The database message is neither returned nor logged.
+    console.error("PLATFORM_EMAIL_TEST_RESERVATION_FAILED");
+    return { ok: false, error: "EMAIL_TEST_RESERVATION_FAILED" };
   }
 
   const provider = readPlatformProvider();
-  const delivery = await deliverPlatformEmail({ to, ...buildPlatformTestEmail() });
-  const ok = delivery.ok;
-  const errorCode = delivery.ok ? undefined : delivery.code;
-  const errorMessage = delivery.ok ? undefined : delivery.message;
+  const result: EmailTestResult = await deliverPlatformEmail({ to, ...buildPlatformTestEmail() });
 
-  await writePlatformAudit({
-    action: "platform.email.test",
-    entity: "platform_email",
-    entityId: provider,
-    actorId,
-    after: {
-      to,
-      provider,
-      ok,
-      // Only a code is audited: provider error text can echo hosts or
-      // credentials, and audit rows are kept forever.
-      ...(errorCode ? { error_code: errorCode } : {}),
-    },
-  });
+  try {
+    await writePlatformAudit({
+      action: "platform.email.test",
+      entity: "platform_email",
+      entityId: provider,
+      actorId,
+      after: {
+        to,
+        provider,
+        ok: result.ok,
+        // Only a code is audited: provider error text can echo hosts or
+        // credentials, and audit rows are kept forever.
+        ...(result.ok ? {} : { error_code: result.error }),
+      },
+    });
+  } catch {
+    console.error("PLATFORM_EMAIL_TEST_AUDIT_FAILED");
+  }
 
-  return ok ? { ok: true } : { ok: false, error: errorMessage };
+  return result;
 }

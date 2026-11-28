@@ -56,4 +56,23 @@ export const emailSender: Record<string, string> = {
   "emailSender.test.sending": "Sending...",
   "emailSender.test.success": "Test email sent successfully.",
   "emailSender.test.failed": "Failed to send test email.",
+  "emailSender.testError.EMAIL_TEST_AUTH_FAILED":
+    "The provider rejected the credentials. Check the API key or the SMTP username and password.",
+  "emailSender.testError.EMAIL_TEST_SENDER_REJECTED":
+    "The provider rejected the sender. Verify the sending domain or the From address.",
+  "emailSender.testError.EMAIL_TEST_RATE_LIMITED":
+    "Too many test emails. You can send up to 5 per hour; try again later.",
+  "emailSender.testError.EMAIL_TEST_NOT_CONFIGURED":
+    "The selected email option is not fully configured. Save its settings first.",
+  "emailSender.testError.EMAIL_TEST_HOST_FORBIDDEN":
+    "The SMTP host points to a private or blocked address. Use a public server.",
+  "emailSender.testError.EMAIL_TEST_CREDENTIAL_UNREADABLE":
+    "The saved credential could not be read. Enter it again and save.",
+  "emailSender.testError.EMAIL_TEST_RESERVATION_FAILED":
+    "The test could not be started. Try again in a moment.",
+  "emailSender.testError.EMAIL_TEST_PROVIDER_ERROR":
+    "The email provider refused the message. Check the settings and try again.",
+  "emailSender.logo.save": "Save logo",
+  "emailSender.logo.saved": "Email logo saved.",
+  "emailSender.logo.saveError": "Failed to save the email logo.",
 };

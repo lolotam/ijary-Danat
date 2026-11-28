@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { supabase } from "@/integrations/supabase/client";
 import { parseServerInput } from "@/lib/parseServerInput";
+import type { EmailTestResult } from "@/lib/emailTestErrors";
 import {
   getPlatformEmailConfig,
   sendPlatformTestEmail as sendPlatformTestEmailServer,
@@ -54,8 +55,6 @@ export function fetchPlatformEmailConfig(): Promise<PlatformEmailConfig> {
 }
 
 /** يرسل بريد اختباري للمنصة من المتصفح مع رمز الجلسة. */
-export function sendPlatformTestEmail(
-  input: SendPlatformTestEmailInput,
-): Promise<{ ok: boolean; error?: string }> {
+export function sendPlatformTestEmail(input: SendPlatformTestEmailInput): Promise<EmailTestResult> {
   return callPlatformEmailOperation(sendPlatformTestEmailFn, input);
 }

@@ -30,7 +30,5 @@ export const platformEmail: Record<string, string> = {
   "platformEmail.testRecipient": "Recipient email",
   "platformEmail.testSend": "Send test email",
   "platformEmail.testSuccess": "Test email sent successfully.",
-  "platformEmail.testRateLimited":
-    "Test email rate limit reached (5 per hour). Please try again later.",
   "platformEmail.testError": "Test email failed.",
 };

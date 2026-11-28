@@ -202,7 +202,10 @@ generic "الرمز غير صحيح أو منتهي".
 - Both are sent **directly and synchronously** through the company's resolved
   sender (email) or active WhatsApp provider (WhatsApp, respecting the WhatsApp
   quota), not through the notifications outbox, so the code is never persisted.
-  A send failure returns the generic error and is logged without the code.
+  A send failure returns the **same success shape** as a real send and a
+  decoy (review of PR A: a distinct error would reveal that the account
+  exists whenever the provider fails); the failure is logged and audited on
+  the server only, without the code.
 - Timing (review of PR A): a real send waits for the provider while a decoy
   does no delivery work, so response time alone could reveal that an account
   exists. Every request-a-code response (real, decoy, refused) is therefore
@@ -346,7 +349,13 @@ tests assert that this function is the only `public` function that deletes from
   password-policy error), and only if no other reset of that user succeeded
   since (the compensation checks `password_reset_events`). A timeout, network
   error or 5xx is ambiguous: the request stays consumed, the user requests a
-  new code, and the outcome is audited as `…ambiguous`. Session revocation /
+  new code, and the outcome is audited as `…ambiguous`. Because a timed-out
+  GoTrue update may still commit later, an ambiguous outcome also records an
+  `ambiguous` event for that user, and for `RESET_AMBIGUOUS_HOLD` (2 minutes,
+  far above the GoTrue call timeout of 10 s set on that request) every consume
+  for that user (code or link) returns `held` without consuming, so a late
+  write of the earlier attempt can never land after a newer reset. The user
+  is told to try again in a few minutes. Session revocation /
   flag clear / audit failures after the
   password changed are logged and audited as `…success` with
   `cleanup_failed: true`; the response is still success.

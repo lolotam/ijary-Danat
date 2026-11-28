@@ -2164,6 +2164,34 @@ export interface Database {
         };
         Relationships: [];
       };
+      /** Migration 344 — حجوزات بريد الاختبار للشركة؛ عدّاد الحد الساعي، يكتبها الخادم وحده. */
+      email_test_reservations: {
+        Row: {
+          actor_id: string;
+          company_id: string;
+          created_at: string;
+          id: string;
+          option: "platform" | "resend" | "smtp";
+          recipient: string;
+        };
+        Insert: {
+          actor_id: string;
+          company_id: string;
+          created_at?: string;
+          id?: string;
+          option: "platform" | "resend" | "smtp";
+          recipient: string;
+        };
+        Update: {
+          actor_id?: string;
+          company_id?: string;
+          created_at?: string;
+          id?: string;
+          option?: "platform" | "resend" | "smtp";
+          recipient?: string;
+        };
+        Relationships: [];
+      };
       /** Migration 343 — رموز استرداد التحقق بخطوتين لمشرفي المنصة؛ يصل إليها `service_role` وحده. */
       /** Migration 345 — استعادة كلمة المرور برمز؛ للخادم فقط. */
       password_reset_codes: {
@@ -3525,7 +3553,7 @@ export interface Database {
         Returns: boolean;
       };
       reserve_company_email_test: {
-        Args: { p_to: string; p_option: string; p_limit: number };
+        Args: { p_actor_id: string; p_to: string; p_option: string; p_limit: number };
         Returns: undefined;
       };
       /** Migration 344 — the same reservation for a platform admin's test send. */

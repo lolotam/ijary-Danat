@@ -258,8 +258,7 @@ describe("platform reset steps", () => {
   it("hides a delivery failure and audits it without the code", async () => {
     mocks.deliverPlatformEmail.mockResolvedValue({
       ok: false,
-      code: "send_failed",
-      message: "smtp down",
+      error: "EMAIL_TEST_PROVIDER_ERROR",
     });
     const started = await startPlatformResetCode(context(), { email: ADMIN_EMAIL });
     if (!started.ok) throw new Error("start failed");

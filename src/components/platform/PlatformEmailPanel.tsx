@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { useI18n } from "@/i18n/provider";
 import type { PlatformEmailConfig } from "@/platform/platformEmail";
 import { fetchPlatformEmailConfig, sendPlatformTestEmail } from "@/platform/platformEmailFns";
+import { emailTestErrorKey } from "@/lib/emailTestErrors";
 
 const testRecipientSchema = z.string().trim().email();
 
@@ -92,14 +93,11 @@ export function PlatformEmailPanel() {
       if (response.ok) {
         setTestResult({ ok: true, message: t("platformEmail.testSuccess") });
       } else {
-        setTestResult({ ok: false, message: response.error || t("platformEmail.testError") });
+        setTestResult({ ok: false, message: t(emailTestErrorKey(response.error)) });
       }
-    } catch (error) {
-      const raw = error instanceof Error ? error.message : "";
-      const message = raw.includes("EMAIL_TEST_RATE_LIMITED")
-        ? t("platformEmail.testRateLimited")
-        : raw || t("platformEmail.testError");
-      setTestResult({ ok: false, message });
+    } catch {
+      // A thrown error (network, permission) carries no code worth showing.
+      setTestResult({ ok: false, message: t("platformEmail.testError") });
     } finally {
       setSending(false);
     }

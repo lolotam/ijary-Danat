@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 
 import { companyClient } from "@/company/companyClient.server";
+import { platformRootHost } from "@/company/hostCompany.server";
 import { DEFAULT_MODULE_ENABLED } from "@/company/modules";
 import { getRequestHostResolution } from "@/company/requestCompany.server";
 import type { HostResolution } from "@/company/requestCompany.server";
@@ -129,4 +130,15 @@ export const getRootPageDecision = createServerFn({ method: "GET" }).handler(
  */
 export const getLandingCompanyId = createServerFn({ method: "GET" }).handler(
   async (): Promise<string | null> => landingCompanyId(getRequestHostResolution() ?? UNKNOWN_HOST),
+);
+
+/**
+ * يعيد مضيف المنصة الجذري لتبني صفحة التسويق منه رابط دخول الشركة `<slug>.<root>/auth`.
+ *
+ * Read from the same `PLATFORM_ROOT_HOST` the host resolver uses, so a typed
+ * address always points at a host the server can resolve. Public on purpose:
+ * the root host is the address the visitor is already on.
+ */
+export const getPlatformRootHost = createServerFn({ method: "GET" }).handler(
+  async (): Promise<string> => platformRootHost(),
 );

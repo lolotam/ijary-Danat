@@ -220,4 +220,12 @@ describe("resendMailboxSend (D13)", () => {
     );
     expect(sendWithResendMock).not.toHaveBeenCalled();
   });
+
+  it("asks the resolver for the own Resend option, so another option is refused before any decrypt", async () => {
+    const { resolveEmailSender } = await import("@/fns/emailSender.server");
+    await resendMailboxSend({ data: validInput }).catch(() => undefined);
+    expect(resolveEmailSender).toHaveBeenCalledWith(
+      expect.objectContaining({ requiredOption: "resend" }),
+    );
+  });
 });

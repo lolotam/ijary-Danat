@@ -5,6 +5,10 @@ export const marketing = {
   "marketing.heroTagline":
     "منصة متكاملة لإدارة العقارات والعقود والفواتير والتحصيل الإلكتروني وتنبيهات المستأجرين.",
   "marketing.signIn": "تسجيل الدخول",
+  "marketing.companyAddressLabel": "عنوان شركتك",
+  "marketing.companyAddressPlaceholder": "your-company",
+  "marketing.companyAddressInvalid":
+    "اكتب عنوان شركتك: من 3 إلى 32 حرفاً إنجليزياً صغيراً أو رقماً أو شرطة.",
   "marketing.featuresHeading": "كل ما تحتاجه لإدارة محفظتك العقارية",
   "marketing.featurePropertiesTitle": "العقارات والعقود",
   "marketing.featurePropertiesBody":

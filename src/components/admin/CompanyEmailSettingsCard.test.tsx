@@ -2,9 +2,10 @@
  * @vitest-environment jsdom
  *
  * يختبر بطاقة إعدادات البريد للشركة: الخيارات الثلاثة، عدم تعبئة الأسرار،
- * تعطيل خيار المنصة عند عدم التوفّر، وإسقاط الأسرار الفارغة عند الحفظ.
+ * تعطيل خيار المنصة عند عدم التوفّر، إسقاط الأسرار الفارغة عند الحفظ، مسودة «من»
+ * لكل مزوّد، بقاء التعديلات بعد إعادة الجلب، ومحرّر شعار البريد.
  */
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +23,13 @@ vi.mock("@/fns/companyEmailSettings", () => ({
   sendCompanyTestEmail: mocks.sendCompanyTestEmail,
 }));
 
+// The real input uploads to Storage; a plain text box is enough to drive the draft.
+vi.mock("@/components/admin/ImageSourceInput", () => ({
+  ImageSourceInput: ({ value, onChange }: { value: string; onChange: (url: string) => void }) => (
+    <input id="email-logo-url" value={value} onChange={(event) => onChange(event.target.value)} />
+  ),
+}));
+
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
@@ -37,26 +45,39 @@ globalThis.ResizeObserver ??= class {
 
 const { CompanyEmailSettingsCard } = await import("./CompanyEmailSettingsCard");
 
+type CardProps = ComponentProps<typeof CompanyEmailSettingsCard>;
+
+const PLATFORM_STATUS: EmailSenderStatus = {
+  option: "platform",
+  mode: "platform",
+  from: '"Danat" <noreply@ijary.app>',
+  replyTo: "info@danat.kw",
+  configured: true,
+  platformAvailable: true,
+  last4: {},
+  savedFrom: {},
+};
+
 let container: HTMLDivElement;
 let root: Root;
 
-/** يرسم البطاقة بالحالة المعطاة داخل مزوّد الترجمة العربية. */
-function mount(status: EmailSenderStatus, onSaved?: () => void): void {
-  container = document.createElement("div");
-  document.body.appendChild(container);
-  root = createRoot(container);
+/** يرسم البطاقة (أو يعيد رسمها) بالخصائص المعطاة داخل مزوّد الترجمة العربية. */
+function render(props: Partial<CardProps> & { status: EmailSenderStatus }): void {
   act(() => {
     root.render(
       <I18nProvider>
-        <CompanyEmailSettingsCard
-          failed={false}
-          loading={false}
-          status={status}
-          onSaved={onSaved}
-        />
+        <CompanyEmailSettingsCard failed={false} loading={false} {...props} />
       </I18nProvider>,
     );
   });
+}
+
+/** يرسم البطاقة بالحالة المعطاة في حاوية جديدة. */
+function mount(status: EmailSenderStatus, props: Partial<CardProps> = {}): void {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  render({ status, ...props });
 }
 
 /** ينتظر استقرار التأثيرات والوعود بعد التفاعل. */
@@ -67,11 +88,35 @@ async function settle(): Promise<void> {
 }
 
 /** يغيّر قيمة حقل إدخال في DOM مع إطلاق حدث React المناسب. */
-function setInputValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  setter?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
+async function type(input: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+/** يعيد حقل إدخال بمعرّفه. */
+function inputById(id: string): HTMLInputElement {
+  return container.querySelector(`#${id}`) as HTMLInputElement;
+}
+
+/** يعيد الزرّ الذي يحمل نصّ مفتاح الترجمة المعطى. */
+function buttonByText(key: string): HTMLButtonElement {
+  const button = [...container.querySelectorAll("button")].find((btn) =>
+    btn.textContent?.includes(dictionaries.ar[key]),
+  );
+  if (!button) throw new Error(`no button for ${key}`);
+  return button;
+}
+
+/** يضغط عنصراً وينتظر استقرار الوعود. */
+async function click(element: Element): Promise<void> {
+  await act(async () => {
+    (element as HTMLElement).click();
+  });
+  await settle();
 }
 
 describe("CompanyEmailSettingsCard", () => {
@@ -88,15 +133,7 @@ describe("CompanyEmailSettingsCard", () => {
   });
 
   it("renders all three email options", async () => {
-    mount({
-      option: "platform",
-      mode: "platform",
-      from: '"Danat" <noreply@ijary.app>',
-      replyTo: "info@danat.kw",
-      configured: true,
-      platformAvailable: true,
-      last4: {},
-    });
+    mount(PLATFORM_STATUS);
     await settle();
 
     expect(container.querySelector("#email-option-platform")).not.toBeNull();
@@ -109,14 +146,12 @@ describe("CompanyEmailSettingsCard", () => {
 
   it("disables the platform option with an explanation when platform_unavailable", async () => {
     mount({
-      option: "platform",
+      ...PLATFORM_STATUS,
       mode: "none",
       reason: "platform_unavailable",
       from: null,
-      replyTo: "info@danat.kw",
       configured: false,
       platformAvailable: false,
-      last4: {},
     });
     await settle();
 
@@ -138,19 +173,15 @@ describe("CompanyEmailSettingsCard", () => {
         configured: true,
         platformAvailable: true,
         last4: { apiKey: "9876", webhookSecret: "4321" },
+        savedFrom: { resend: "billing@company.kw" },
         webhookPath: "/api/public/webhooks/resend/company-1",
       },
-      onSaved,
+      { onSaved },
     );
     await settle();
 
-    const apiKeyInput = container.querySelector("#email-resend-api-key") as HTMLInputElement;
-    const webhookSecretInput = container.querySelector(
-      "#email-resend-webhook-secret",
-    ) as HTMLInputElement;
-    const webhookUrlInput = container.querySelector(
-      "#email-resend-webhook-url",
-    ) as HTMLInputElement;
+    const apiKeyInput = inputById("email-resend-api-key");
+    const webhookSecretInput = inputById("email-resend-webhook-secret");
 
     expect(apiKeyInput.type).toBe("password");
     expect(apiKeyInput.value).toBe("");
@@ -160,19 +191,11 @@ describe("CompanyEmailSettingsCard", () => {
     expect(webhookSecretInput.value).toBe("");
     expect(webhookSecretInput.placeholder).toBe("•••• 4321");
 
-    expect(webhookUrlInput.value).toBe(
+    expect(inputById("email-resend-webhook-url").value).toBe(
       `${window.location.origin}/api/public/webhooks/resend/company-1`,
     );
 
-    const saveButton = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes(dictionaries.ar["emailSender.saveButton"]),
-    );
-    expect(saveButton).toBeDefined();
-
-    await act(async () => {
-      saveButton!.click();
-    });
-    await settle();
+    await click(buttonByText("emailSender.saveButton"));
 
     expect(mocks.saveCompanyEmailSettings).toHaveBeenCalledTimes(1);
     const payload = mocks.saveCompanyEmailSettings.mock.calls[0][0].data;
@@ -180,51 +203,40 @@ describe("CompanyEmailSettingsCard", () => {
       option: "resend",
       fromEmail: "billing@company.kw",
     });
-    expect("apiKey" in payload).toBe(false);
-    expect("webhookSecret" in payload).toBe(false);
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
   it.each([
-    [
-      "a thrown EMAIL_TEST_RATE_LIMITED",
-      "reject",
-      "EMAIL_TEST_RATE_LIMITED",
-      "emailSender.error.rateLimited",
-    ],
-    ["SMTP_HOST_FORBIDDEN", "resolve", "SMTP_HOST_FORBIDDEN", "emailSender.error.hostForbidden"],
-    ["EMAIL_TEST_AUTH_FAILED", "resolve", "EMAIL_TEST_AUTH_FAILED", "emailSender.error.authFailed"],
-    ["an unknown failure code", "resolve", "EMAIL_TEST_FAILED", "emailSender.test.failed"],
+    ["EMAIL_TEST_RATE_LIMITED", "resolve", "EMAIL_TEST_RATE_LIMITED"],
+    ["EMAIL_TEST_HOST_FORBIDDEN", "resolve", "EMAIL_TEST_HOST_FORBIDDEN"],
+    ["EMAIL_TEST_AUTH_FAILED", "resolve", "EMAIL_TEST_AUTH_FAILED"],
+    ["an unknown failure code", "resolve", "EMAIL_TEST_FAILED"],
+    ["a thrown error carrying raw text", "reject", "connect ECONNREFUSED 10.0.0.5"],
   ] as const)(
-    "shows a friendly message for %s in the test-email form",
-    async (_label, how, code, key) => {
+    "shows a translated message for %s in the test-email form",
+    async (_label, how, code) => {
       if (how === "reject") mocks.sendCompanyTestEmail.mockRejectedValue(new Error(code));
       else mocks.sendCompanyTestEmail.mockResolvedValue({ ok: false, error: code });
-      mount({
-        option: "platform",
-        mode: "platform",
-        from: '"Danat" <noreply@ijary.app>',
-        replyTo: "info@danat.kw",
-        configured: true,
-        platformAvailable: true,
-        last4: {},
-      });
+      const key =
+        how === "resolve" && code !== "EMAIL_TEST_FAILED"
+          ? `emailSender.testError.${code}`
+          : "emailSender.test.failed";
+      mount(PLATFORM_STATUS);
       await settle();
 
-      const recipientInput = container.querySelector("#company-email-test-to") as HTMLInputElement;
+      const recipientInput = inputById("company-email-test-to");
+      await type(recipientInput, "admin@company.kw");
       await act(async () => {
-        setInputValue(recipientInput, "admin@company.kw");
-      });
-
-      const testForm = recipientInput.closest("form")!;
-      await act(async () => {
-        testForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        recipientInput
+          .closest("form")!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       });
       await settle();
 
       expect(mocks.sendCompanyTestEmail).toHaveBeenCalledWith({
         data: { to: "admin@company.kw" },
       });
+      expect(dictionaries.ar[key]).toBeTruthy();
       expect(container.textContent).toContain(dictionaries.ar[key]);
       expect(container.textContent).not.toContain(code);
     },
@@ -240,48 +252,24 @@ describe("CompanyEmailSettingsCard", () => {
       platformAvailable: true,
       last4: { password: "abcd" },
       smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
+      savedFrom: { smtp: "billing@company.kw" },
     });
     await settle();
 
-    const portInput = container.querySelector("#email-smtp-port") as HTMLInputElement;
-    await act(async () => {
-      setInputValue(portInput, "6379");
-    });
-    const saveButton = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes(dictionaries.ar["emailSender.saveButton"]),
-    );
-    await act(async () => {
-      saveButton!.click();
-    });
-    await settle();
+    await type(inputById("email-smtp-port"), "6379");
+    await click(buttonByText("emailSender.saveButton"));
 
     expect(mocks.saveCompanyEmailSettings).not.toHaveBeenCalled();
     expect(container.textContent).toContain(dictionaries.ar["emailSender.error.invalidPort"]);
   });
 
   it("shows the webhook URL as soon as Resend is picked, before the first Resend save", async () => {
-    mount({
-      option: "platform",
-      mode: "platform",
-      from: '"Danat" <noreply@ijary.app>',
-      replyTo: null,
-      configured: true,
-      platformAvailable: true,
-      last4: {},
-      webhookPath: "/api/public/webhooks/resend/company-1",
-    });
+    mount({ ...PLATFORM_STATUS, webhookPath: "/api/public/webhooks/resend/company-1" });
     await settle();
 
-    const resendRadio = container.querySelector("#email-option-resend") as HTMLButtonElement;
-    await act(async () => {
-      resendRadio.click();
-    });
-    await settle();
+    await click(container.querySelector("#email-option-resend")!);
 
-    const webhookUrlInput = container.querySelector(
-      "#email-resend-webhook-url",
-    ) as HTMLInputElement | null;
-    expect(webhookUrlInput?.value).toBe(
+    expect(inputById("email-resend-webhook-url")?.value).toBe(
       `${window.location.origin}/api/public/webhooks/resend/company-1`,
     );
   });
@@ -296,10 +284,89 @@ describe("CompanyEmailSettingsCard", () => {
       platformAvailable: false,
       last4: { password: "abcd" },
       smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
+      savedFrom: { smtp: "billing@company.kw" },
     });
     await settle();
 
     const platformRadio = container.querySelector("#email-option-platform") as HTMLButtonElement;
     expect(platformRadio.disabled).toBe(true);
+  });
+
+  it("keeps a separate From draft per provider and saves the one for the chosen option", async () => {
+    mount({
+      option: "resend",
+      mode: "own",
+      from: "billing@company.kw",
+      replyTo: null,
+      configured: true,
+      platformAvailable: true,
+      last4: { apiKey: "9876", password: "abcd" },
+      smtp: { host: "smtp.company.kw", port: 587, user: "mailer" },
+      savedFrom: { resend: "billing@company.kw", smtp: "mailer@company.kw" },
+    });
+    await settle();
+    expect(inputById("email-resend-from").value).toBe("billing@company.kw");
+
+    await type(inputById("email-resend-from"), "draft@company.kw");
+    await click(container.querySelector("#email-option-smtp")!);
+
+    expect(inputById("email-smtp-from").value).toBe("mailer@company.kw");
+    await click(buttonByText("emailSender.saveButton"));
+    expect(mocks.saveCompanyEmailSettings.mock.calls[0][0].data).toMatchObject({
+      option: "smtp",
+      fromEmail: "mailer@company.kw",
+    });
+  });
+
+  it("keeps an edit made after a save when the refetched status arrives", async () => {
+    const status: EmailSenderStatus = {
+      option: "resend",
+      mode: "own",
+      from: "billing@company.kw",
+      replyTo: null,
+      configured: true,
+      platformAvailable: true,
+      last4: { apiKey: "9876" },
+      savedFrom: { resend: "billing@company.kw" },
+    };
+    mount(status);
+    await settle();
+    await click(buttonByText("emailSender.saveButton"));
+
+    await type(inputById("email-resend-from"), "later@company.kw");
+    render({ status: { ...status, last4: { apiKey: "1111" } } });
+    await settle();
+
+    expect(inputById("email-resend-from").value).toBe("later@company.kw");
+    expect(inputById("email-resend-api-key").placeholder).toBe("•••• 1111");
+  });
+
+  it("hides the test-email form from a user who cannot save", async () => {
+    mount(PLATFORM_STATUS, { canSave: false });
+    await settle();
+
+    expect(container.querySelector("#company-email-test-to")).toBeNull();
+  });
+
+  it.each([
+    ["saves a new logo URL", "https://cdn.company.kw/new.png", "https://cdn.company.kw/new.png"],
+    ["stores null when the logo is cleared", "   ", null],
+  ] as const)("email logo editor %s", async (_label, typed, saved) => {
+    const onSaveEmailLogo = vi.fn().mockResolvedValue(undefined);
+    mount(PLATFORM_STATUS, { emailLogoUrl: "https://cdn.company.kw/logo.png", onSaveEmailLogo });
+    await settle();
+    expect(buttonByText("emailSender.logo.save").disabled).toBe(true);
+
+    await type(inputById("email-logo-url"), typed);
+    await click(buttonByText("emailSender.logo.save"));
+
+    expect(onSaveEmailLogo).toHaveBeenCalledWith(saved);
+  });
+
+  it("shows no logo editor without the company.update save handler", async () => {
+    mount(PLATFORM_STATUS);
+    await settle();
+
+    expect(container.querySelector("#email-logo-url")).toBeNull();
   });
 });

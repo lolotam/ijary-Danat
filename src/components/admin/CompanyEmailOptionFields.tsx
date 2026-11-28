@@ -10,10 +10,16 @@ import type { EmailSenderStatus, EmailSendingOption } from "@/fns/emailSenderSta
 import { useI18n } from "@/i18n/provider";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 
-/** قيم نموذج إعدادات البريد للشركة في الواجهة. */
+/**
+ * قيم نموذج إعدادات البريد للشركة في الواجهة.
+ *
+ * One From draft per provider: switching panels must never carry the Resend
+ * address into the SMTP row, or back.
+ */
 export interface EmailSettingsFormValues {
   option: EmailSendingOption;
-  fromEmail: string;
+  resendFromEmail: string;
+  smtpFromEmail: string;
   apiKey: string;
   webhookSecret: string;
   host: string;
@@ -82,10 +88,10 @@ export function CompanyEmailOptionFields({
             dir="ltr"
             disabled={disabled}
             placeholder="billing@company.com"
-            {...register("fromEmail")}
+            {...register("resendFromEmail")}
           />
-          {errors.fromEmail?.message ? (
-            <p className="text-xs text-destructive">{t(errors.fromEmail.message)}</p>
+          {errors.resendFromEmail?.message ? (
+            <p className="text-xs text-destructive">{t(errors.resendFromEmail.message)}</p>
           ) : null}
         </div>
 
@@ -157,10 +163,10 @@ export function CompanyEmailOptionFields({
           dir="ltr"
           disabled={disabled}
           placeholder="billing@company.com"
-          {...register("fromEmail")}
+          {...register("smtpFromEmail")}
         />
-        {errors.fromEmail?.message ? (
-          <p className="text-xs text-destructive">{t(errors.fromEmail.message)}</p>
+        {errors.smtpFromEmail?.message ? (
+          <p className="text-xs text-destructive">{t(errors.smtpFromEmail.message)}</p>
         ) : null}
       </div>
 

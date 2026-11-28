@@ -18,27 +18,97 @@ const companyIdSchema = z.string().uuid();
 export const PREVIOUS_WEBHOOK_SECRET_GRACE_MS = 72 * 60 * 60 * 1000;
 
 /**
- * يحدد إصدارات السرّ المقبولة للتحقق: الحالي دائماً، والسابق فقط خلال مهلة السماح.
+ * أقصى عدد من الإصدارات الأقدم التي تُقرأ بحثاً عن السرّ السابق المختلف.
+ *
+ * Every save copies the unchanged webhook secret into a new version, so the
+ * prior distinct key can sit several versions back; the cap bounds the work a
+ * public, unauthenticated endpoint does per request.
  */
-export function selectVerifiableSecretRows<T extends { version: number; created_at: string }>(
-  rows: T[],
-  currentVersion: number,
-  now: number,
-): T[] {
-  const current = rows.find((row) => row.version === currentVersion);
-  if (!current) return [];
-  const previous = rows.find((row) => row.version === currentVersion - 1);
-  const inGrace = now - Date.parse(current.created_at) < PREVIOUS_WEBHOOK_SECRET_GRACE_MS;
-  return previous && inGrace ? [current, previous] : [current];
+const WEBHOOK_SECRET_LOOKBACK = 20;
+
+/** إصدار من سرّ الويب هوك بعد فكّ تشفيره بنجاح. */
+export interface DecryptedWebhookSecret {
+  version: number;
+  created_at: string;
+  value: string;
 }
 
 /**
- * يقرأ سرّ توقيع ويب هوك Resend الخاص بالشركة (الإصدار الحالي والسابق) من `company_secrets`.
+ * يحدد أسرار التحقق المقبولة: الحالي دائماً، وأحدث سرّ أقدم مختلف عنه خلال مهلة السماح.
  *
- * D14: does not require `is_enabled = true` and also reads
- * `secrets_version - 1` so delayed bounces from messages sent just before
+ * Versions that only repeat the current value (an ordinary re-save) are
+ * skipped rather than treated as the previous key, so they never retire the
+ * prior distinct one. The grace window starts when the current value first
+ * appeared: the oldest of the consecutive versions that hold it.
+ *
+ * The walk goes one version at a time and stops at the first version that is
+ * missing (unreadable or absent): skipping past a gap could land on a key
+ * that was retired long ago, so a gap fails closed to the current key only.
+ */
+export function selectVerifiableSecrets(
+  rows: DecryptedWebhookSecret[],
+  currentVersion: number,
+  now: number,
+): string[] {
+  const byVersion = new Map(rows.map((row) => [row.version, row]));
+  const current = byVersion.get(currentVersion);
+  if (!current) return [];
+  let introducedAt = current.created_at;
+  let previous: DecryptedWebhookSecret | undefined;
+  for (let v = currentVersion - 1; v >= 1; v -= 1) {
+    const row = byVersion.get(v);
+    if (!row) break;
+    if (row.value !== current.value) {
+      previous = row;
+      break;
+    }
+    introducedAt = row.created_at;
+  }
+  const inGrace = now - Date.parse(introducedAt) < PREVIOUS_WEBHOOK_SECRET_GRACE_MS;
+  return previous && inGrace ? [current.value, previous.value] : [current.value];
+}
+
+/**
+ * يفكّ تشفير كل إصدار على حدة، ويتخطّى الإصدار الذي يتعذّر فكّه مع تسجيل رمز ثابت فقط.
+ *
+ * One unreadable old version (a retired key version, a damaged row) must not
+ * take the current secret down with it. The log carries the version number
+ * only: never the secret, the ciphertext, or the error text.
+ */
+function decryptEachVersion(
+  rows: Array<{
+    ciphertext: string;
+    iv: string;
+    auth_tag: string;
+    key_version: number;
+    version: number;
+    created_at: string;
+  }>,
+): DecryptedWebhookSecret[] {
+  const decrypted: DecryptedWebhookSecret[] = [];
+  for (const row of rows) {
+    try {
+      const value = decryptSecret({
+        ciphertext: decodeByteaHex(row.ciphertext),
+        iv: decodeByteaHex(row.iv),
+        authTag: decodeByteaHex(row.auth_tag),
+        keyVersion: row.key_version,
+      });
+      decrypted.push({ version: row.version, created_at: row.created_at, value });
+    } catch {
+      console.warn("RESEND_WEBHOOK_SECRET_UNREADABLE", { version: row.version });
+    }
+  }
+  return decrypted;
+}
+
+/**
+ * يقرأ سرّ توقيع ويب هوك Resend الخاص بالشركة (الإصدار الحالي والسابق المختلف) من `company_secrets`.
+ *
+ * D14: does not require `is_enabled = true` and also accepts the previous
+ * distinct secret, so delayed bounces from messages sent just before
  * switching options or rotating the secret still verify and land; the old
- * version is accepted only within `PREVIOUS_WEBHOOK_SECRET_GRACE_MS`.
+ * secret is accepted only within `PREVIOUS_WEBHOOK_SECRET_GRACE_MS`.
  */
 async function readCompanyWebhookSecrets(companyId: string): Promise<string[]> {
   const db = companyClient(companyId, { allowSuspended: true });
@@ -52,7 +122,10 @@ async function readCompanyWebhookSecrets(companyId: string): Promise<string[]> {
   if (!provider.data || (provider.data.secrets_version ?? 0) <= 0) return [];
 
   const currentVersion = provider.data.secrets_version;
-  const versions = currentVersion > 1 ? [currentVersion, currentVersion - 1] : [currentVersion];
+  const versions: number[] = [];
+  for (let v = currentVersion; v >= 1 && versions.length < WEBHOOK_SECRET_LOOKBACK; v -= 1) {
+    versions.push(v);
+  }
 
   const secrets = await db
     .from("company_secrets")
@@ -63,14 +136,10 @@ async function readCompanyWebhookSecrets(companyId: string): Promise<string[]> {
     .in("version", versions);
   if (secrets.error) throw new Error(`company secret read failed: ${secrets.error.message}`);
 
-  const rows = selectVerifiableSecretRows(secrets.data ?? [], currentVersion, Date.now());
-  return rows.map((row) =>
-    decryptSecret({
-      ciphertext: decodeByteaHex(row.ciphertext),
-      iv: decodeByteaHex(row.iv),
-      authTag: decodeByteaHex(row.auth_tag),
-      keyVersion: row.key_version,
-    }),
+  return selectVerifiableSecrets(
+    decryptEachVersion(secrets.data ?? []),
+    currentVersion,
+    Date.now(),
   );
 }
 

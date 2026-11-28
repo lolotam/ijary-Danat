@@ -290,6 +290,21 @@ export function requiredEnv(config: Json, key: string): string {
 }
 
 /**
+ * يقرأ السرّ المفكوك كما خزّنته الشركة حرفياً، بلا قص للمسافات.
+ *
+ * A password may legitimately start or end with a space, and the save path
+ * stores it untouched; trimming here would make a saved password fail SMTP
+ * authentication. A value of spaces only counts as absent, the same rule the
+ * save path and the settings form apply, so nothing can store a password that
+ * this reader would then send differently.
+ */
+export function verbatimDecryptedSecret(config: Json): string | null {
+  if (!config || Array.isArray(config) || typeof config !== "object") return null;
+  const value = config[DECRYPTED_SECRET_KEY];
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+/**
  * يقرأ سرّ المزوّد: السرّ المشفّر والمفكوك داخل الإعداد، وإلا متغيّر البيئة المشار إليه.
  *
  * The two sources are ordered, not interchangeable: a company that stored its

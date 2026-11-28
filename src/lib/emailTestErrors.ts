@@ -1,0 +1,38 @@
+/*
+ * رموز نتيجة إرسال بريد الاختبار (إعدادات الشركة ولوحة المنصة): مجموعة ثابتة صغيرة.
+ *
+ * Why fixed codes: provider error text can carry hosts, partial or encoded
+ * credentials, or reachability hints, and pattern redaction cannot prove it
+ * removed them all. The server returns only one of these codes; the browser
+ * maps each to a translated message. Browser-safe on purpose (no server
+ * imports), so both panels share it.
+ */
+
+/** كل رموز فشل بريد الاختبار التي قد يعيدها الخادم إلى المتصفح. */
+export const EMAIL_TEST_ERROR_CODES = [
+  "EMAIL_TEST_AUTH_FAILED",
+  "EMAIL_TEST_SENDER_REJECTED",
+  "EMAIL_TEST_RATE_LIMITED",
+  "EMAIL_TEST_NOT_CONFIGURED",
+  "EMAIL_TEST_HOST_FORBIDDEN",
+  "EMAIL_TEST_CREDENTIAL_UNREADABLE",
+  "EMAIL_TEST_RESERVATION_FAILED",
+  "EMAIL_TEST_PROVIDER_ERROR",
+] as const;
+
+export type EmailTestErrorCode = (typeof EMAIL_TEST_ERROR_CODES)[number];
+
+/** نتيجة إرسال بريد الاختبار كما تصل إلى المتصفح. */
+export type EmailTestResult = { ok: true } | { ok: false; error: EmailTestErrorCode };
+
+/**
+ * يعيد مفتاح الترجمة لرمز فشل بريد الاختبار، أو رسالة الفشل العامة لأي قيمة أخرى.
+ *
+ * Unknown values (an older server, a thrown transport error) fall back to the
+ * generic message instead of showing raw text.
+ */
+export function emailTestErrorKey(code: unknown): string {
+  return typeof code === "string" && (EMAIL_TEST_ERROR_CODES as readonly string[]).includes(code)
+    ? `emailSender.testError.${code}`
+    : "emailSender.test.failed";
+}

@@ -15,13 +15,41 @@ const errorSchema = z.object({
   name: z.string().optional(),
 });
 
-function describeFailure(status: number, body: string): string {
+/**
+ * خطأ رفض من Resend يحمل رمز الحالة واسم الخطأ الآلي إلى جانب النص.
+ *
+ * The status and the machine-readable name let a caller pick a fixed code
+ * (the settings test send) without reading, or echoing, the provider's text.
+ */
+export class ResendRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly providerName: string | null,
+  ) {
+    super(message);
+    this.name = "ResendRequestError";
+  }
+}
+
+/**
+ * يبني خطأ الرفض من حالة الاستجابة وجسمها.
+ */
+function describeFailure(status: number, body: string): ResendRequestError {
   try {
     const parsed = errorSchema.parse(JSON.parse(body));
     const name = parsed.name ? ` [${parsed.name}]` : "";
-    return `Resend rejected the message (${status})${name}: ${parsed.message}`;
+    return new ResendRequestError(
+      `Resend rejected the message (${status})${name}: ${parsed.message}`,
+      status,
+      parsed.name ?? null,
+    );
   } catch {
-    return `Resend request failed (${status}): ${body || "no response body"}`;
+    return new ResendRequestError(
+      `Resend request failed (${status}): ${body || "no response body"}`,
+      status,
+      null,
+    );
   }
 }
 
@@ -102,7 +130,7 @@ export async function sendWithResend(message: EmailProviderMessage): Promise<Pro
   });
 
   const text = await response.text();
-  if (!response.ok) throw new Error(describeFailure(response.status, text));
+  if (!response.ok) throw describeFailure(response.status, text);
 
   let parsed: unknown;
   try {

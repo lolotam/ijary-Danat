@@ -202,12 +202,9 @@ async function deliverPlatformCode(
     text: message.text,
   });
   if (delivery.ok) return null;
-  // The provider message is already scrubbed of secrets; the code is scrubbed here.
-  console.error(
-    "[platform-password-reset] delivery failed:",
-    delivery.message.split(code).join("[code]"),
-  );
-  return delivery.code === "not_configured" ? "NOT_CONFIGURED" : "DELIVERY_FAILED";
+  // Only the fixed code is logged: provider text could echo the reset code.
+  console.error("[platform-password-reset] delivery failed:", delivery.error);
+  return delivery.error === "EMAIL_TEST_NOT_CONFIGURED" ? "NOT_CONFIGURED" : "DELIVERY_FAILED";
 }
 
 /**

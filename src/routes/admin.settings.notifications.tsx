@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useCompany, useUpdateCompany } from "@/hooks/useCompany";
 import { useCronJobs } from "@/hooks/useCronJobs";
 import {
   useDeleteNotificationTemplate,
@@ -164,6 +165,14 @@ function NotificationsPage() {
     enabled: canManageIntegrations,
     queryFn: () => emailSenderStatus({ data: { locale: locale === "en" ? "en" : "ar" } }),
   });
+  const canUpdateCompany = permissions.can(PERMISSIONS.COMPANY_UPDATE);
+  const company = useCompany(canManageIntegrations);
+  const updateCompany = useUpdateCompany();
+  /** يحفظ شعار البريد في صف الشركة؛ القيمة null تمسحه. */
+  const saveEmailLogo = async (url: string | null) => {
+    if (!company.data) throw new Error("COMPANY_NOT_LOADED");
+    await updateCompany.mutateAsync({ id: company.data.id, updates: { email_logo_url: url } });
+  };
   const retry = useRetryNotification();
   const cancel = useCancelNotification();
   const deleteNotification = useDeleteNotification();
@@ -374,6 +383,8 @@ function NotificationsPage() {
               status={senderStatus.data}
               canSave={canManageIntegrations && permissions.can(PERMISSIONS.USERS_UPDATE)}
               onSaved={() => void senderStatus.refetch()}
+              emailLogoUrl={company.data?.email_logo_url ?? null}
+              onSaveEmailLogo={canUpdateCompany ? saveEmailLogo : undefined}
             />
             <NotificationProvidersTab
               providers={providers}

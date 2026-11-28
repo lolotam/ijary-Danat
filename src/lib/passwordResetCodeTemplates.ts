@@ -82,9 +82,31 @@ export function passwordResetCodeWhatsApp(input: ResetCodeMessageInput): string 
 }
 
 /**
+ * ما يلي بادئة نص الرمز: اسم المُرسِل ثم نقطتان وستة أرقام بالضبط على السطر نفسه.
+ *
+ * The prefix alone would also catch a staff member typing "Your password
+ * reset code for…" by hand; requiring the `: <6 digits>` slot that only the
+ * builder above produces keeps ordinary chats untouched.
+ */
+const RESET_CODE_AFTER_PREFIX = /^ [^\n]*?: \d{6}(?!\d)/u;
+
+/**
  * يخبر هل النص رسالة رمز استعادة، ليُحجب صداها قبل تخزينه في صندوق واتساب (D2).
  */
 export function isPasswordResetCodeText(text: string | null | undefined): boolean {
   const value = (text ?? "").trimStart();
-  return Object.values(RESET_CODE_WHATSAPP_PREFIX).some((prefix) => value.startsWith(prefix));
+  return Object.values(RESET_CODE_WHATSAPP_PREFIX).some(
+    (prefix) =>
+      value.startsWith(prefix) && RESET_CODE_AFTER_PREFIX.test(value.slice(prefix.length)),
+  );
+}
+
+/**
+ * يعيد نص رسالة واتساب كما يجب تخزينه: نص الحجب بدل رسالة رمز صادرة، والنص كما هو لغيرها.
+ *
+ * Only our own sends (`fromMe`) are redacted: an inbound message is the
+ * other party's words and stays as written, even if it quotes the template.
+ */
+export function storedWhatsAppBody(body: string | null, fromMe: boolean): string | null {
+  return fromMe && isPasswordResetCodeText(body) ? RESET_CODE_REDACTED_BODY : body;
 }

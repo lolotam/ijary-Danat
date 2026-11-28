@@ -387,13 +387,14 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
     if (row?.status !== "ok" || !row.user_id || !row.token_id) {
       return { ok: false as const, error: "INVALID_TOKEN" };
     }
-    const consumed = { data: { id: row.token_id, user_id: row.user_id } };
+    const userId = row.user_id;
+    const tokenId = row.token_id;
 
     const outcome = await updatePasswordWithOutcome(() =>
-      updateAuthUserById(consumed.data.user_id, { password: data.password }),
+      updateAuthUserById(userId, { password: data.password }),
     );
     if (outcome.kind === "ambiguous") {
-      await holdAmbiguousReset(db, consumed.data.user_id, "link");
+      await holdAmbiguousReset(db, userId, "link");
     }
     if (outcome.kind !== "ok") {
       throw new Error(`password update failed (${outcome.kind}): ${outcome.message}`);
@@ -402,19 +403,19 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
     // Logged before the cleanup, so a link consumed earlier cannot reopen a
     // code request after the password has already changed (D7).
     const recorded = await db.rpc("record_password_reset_success", {
-      p_user_id: consumed.data.user_id,
+      p_user_id: userId,
     });
     if (recorded.error) {
       console.error("record_password_reset_success failed:", recorded.error.message);
     }
 
-    const signedOut = await signOutAuthUser(consumed.data.user_id);
+    const signedOut = await signOutAuthUser(userId);
     if (signedOut.error) {
       throw new Error(`session revoke failed: ${signedOut.error.message}`);
     }
 
-    const { tenantId } = await clearMustChangePassword(db, consumed.data.user_id);
-    await revokeOpenTokens(db, company.id, consumed.data.user_id, consumed.data.id);
+    const { tenantId } = await clearMustChangePassword(db, userId);
+    await revokeOpenTokens(db, company.id, userId, tokenId);
 
     // The platform audit log records the change like any other user mutation
     // (`user.create`, `user.delete`), so a company can see that a password was
@@ -422,7 +423,7 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
     await db.rpc("write_audit", {
       p_action: "user.password_reset",
       p_entity_type: "user",
-      p_entity_id: consumed.data.user_id,
+      p_entity_id: userId,
       p_before: null,
       p_after: { via: "email" },
       p_result: "success",

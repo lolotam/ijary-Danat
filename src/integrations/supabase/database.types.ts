@@ -2259,7 +2259,7 @@ export interface Database {
           company_id: string;
           created_at: string;
           id: number;
-          kind: "request" | "send" | "reset" | "ambiguous";
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
         };
         Insert: {
           account_key: string;
@@ -2267,7 +2267,7 @@ export interface Database {
           company_id: string;
           created_at?: string;
           id?: number;
-          kind: "request" | "send" | "reset" | "ambiguous";
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
         };
         Update: {
           account_key?: string;
@@ -2275,7 +2275,7 @@ export interface Database {
           company_id?: string;
           created_at?: string;
           id?: number;
-          kind?: "request" | "send" | "reset" | "ambiguous";
+          kind?: "request" | "send" | "user_send" | "reset" | "ambiguous";
         };
         Relationships: [];
       };
@@ -2335,21 +2335,21 @@ export interface Database {
           client_ip: string | null;
           created_at: string;
           id: number;
-          kind: "request" | "send" | "reset" | "ambiguous";
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
         };
         Insert: {
           account_key: string;
           client_ip?: string | null;
           created_at?: string;
           id?: number;
-          kind: "request" | "send" | "reset" | "ambiguous";
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
         };
         Update: {
           account_key?: string;
           client_ip?: string | null;
           created_at?: string;
           id?: number;
-          kind?: "request" | "send" | "reset" | "ambiguous";
+          kind?: "request" | "send" | "user_send" | "reset" | "ambiguous";
         };
         Relationships: [];
       };
@@ -3487,11 +3487,19 @@ export interface Database {
       /** Migration 344 — locks, counts and reserves one company test-email slot, or raises `EMAIL_TEST_RATE_LIMITED`. */
       /** Migration 345 — يحجز خانة حد المعدل ذرّياً قبل أي إرسال. */
       reserve_password_reset_slot: {
-        Args: { p_kind: "request" | "send"; p_account_key: string; p_client_ip: string | null };
+        Args: {
+          p_kind: "request" | "send" | "user_send";
+          p_account_key: string;
+          p_client_ip: string | null;
+        };
         Returns: "allowed" | "ip_limited" | "account_limited";
       };
       reserve_platform_password_reset_slot: {
-        Args: { p_kind: "request" | "send"; p_account_key: string; p_client_ip: string | null };
+        Args: {
+          p_kind: "request" | "send" | "user_send";
+          p_account_key: string;
+          p_client_ip: string | null;
+        };
         Returns: "allowed" | "ip_limited" | "account_limited";
       };
       /** Migration 345 — تحقق ذرّي من الرمز تحت قفل المستخدم (D7). */

@@ -43,11 +43,17 @@ export interface AuditCall {
   p_error_code: string | null;
 }
 
+/** نوع خانة حد المعدّل كما تقبله `reserve_password_reset_slot`. */
+export type SlotKind = "request" | "send" | "user_send";
+
 /** حالة قاعدة البيانات الوهمية، تُصفَّر قبل كل اختبار. */
 export const codeState = {
   rows: [] as CodeRow[],
   audits: [] as AuditCall[],
-  limited: new Set<"request" | "send">(),
+  /** مفاتيح الحساب التي استُنفدت خاناتها، لكل نوع خانة. */
+  limited: new Map<SlotKind, Set<string>>(),
+  /** كل حجز طُلب، بنوعه ومفتاحه. */
+  reservations: [] as { kind: SlotKind; key: string }[],
   heldUsers: new Set<string>(),
   succeeded: [] as string[],
   unconsumed: [] as string[],
@@ -60,11 +66,30 @@ export const codeState = {
 export function resetCodeState(): void {
   codeState.rows = [];
   codeState.audits = [];
-  codeState.limited = new Set();
+  codeState.limited = new Map();
+  codeState.reservations = [];
   codeState.heldUsers = new Set();
   codeState.succeeded = [];
   codeState.unconsumed = [];
   codeState.openedFor = [];
+}
+
+/**
+ * يستنفد خانات نوع معيّن لمفتاح حساب واحد، أو لكل المفاتيح إن لم يُعطَ مفتاح.
+ */
+export function exhaustSlots(kind: SlotKind, key = "*"): void {
+  const keys = codeState.limited.get(kind) ?? new Set<string>();
+  keys.add(key);
+  codeState.limited.set(kind, keys);
+}
+
+/**
+ * يحاكي `reserve_password_reset_slot`: يرفض مفتاحاً مستنفداً ويسجّل كل حجز.
+ */
+function reserve(kind: SlotKind, key: string): string {
+  codeState.reservations.push({ kind, key });
+  const keys = codeState.limited.get(kind);
+  return keys && (keys.has("*") || keys.has(key)) ? "account_limited" : "allowed";
 }
 
 /** عدد المحاولات الخاطئة الذي يقفل الطلب، كما في migration 345. */
@@ -148,13 +173,11 @@ function codesTable(companyId: string) {
 }
 
 /**
- * يحاكي `consume_password_reset_code`: تحقق ذري مع قفل بعد 5 محاولات خاطئة.
+ * يحاكي `consume_password_reset_code`: تحقق ذري مع قفل بعد 5 محاولات خاطئة،
+ * وفترة الانتظار لا تظهر إلا لرمز صحيح.
  */
 function consume(companyId: string, id: string, codeHash: string) {
   const row = matching(companyId, { id })[0];
-  if (row?.user_id && codeState.heldUsers.has(row.user_id)) {
-    return [{ status: "held", user_id: null }];
-  }
   if (!row) return [{ status: "invalid", user_id: null }];
   if (row.consumed_at) return [{ status: "consumed", user_id: null }];
   if (row.locked_at) return [{ status: "locked", user_id: null }];
@@ -162,6 +185,7 @@ function consume(companyId: string, id: string, codeHash: string) {
     return [{ status: "expired", user_id: null }];
   }
   if (row.user_id && row.code_hash && row.code_hash === codeHash) {
+    if (codeState.heldUsers.has(row.user_id)) return [{ status: "held", user_id: null }];
     row.consumed_at = new Date().toISOString();
     return [{ status: "ok", user_id: row.user_id }];
   }
@@ -179,10 +203,7 @@ function consume(companyId: string, id: string, codeHash: string) {
 function rpc(companyId: string, name: string, args: Record<string, unknown>) {
   switch (name) {
     case "reserve_password_reset_slot":
-      return {
-        data: codeState.limited.has(args.p_kind as "request" | "send") ? "limited" : "allowed",
-        error: null,
-      };
+      return { data: reserve(args.p_kind as SlotKind, args.p_account_key as string), error: null };
     case "write_audit":
       codeState.audits.push({ company_id: companyId, ...(args as Omit<AuditCall, "company_id">) });
       return { data: null, error: null };

@@ -39,19 +39,22 @@ const mocks = vi.hoisted(() => ({
     rows: [] as PlatformRow[],
     held: new Set<string>(),
     limited: false,
+    /** "kind:key" pairs whose slots are spent, as the platform reserve would answer. */
+    spentSlots: new Set<string>(),
     rpcCalls: [] as Array<{ name: string; args: Record<string, unknown> }>,
   },
 }));
 const state = mocks.state;
 
 /**
- * يحاكي `consume_platform_password_reset_code` بقفل بعد 5 محاولات خاطئة.
+ * يحاكي `consume_platform_password_reset_code` بقفل بعد 5 محاولات خاطئة،
+ * وفترة الانتظار لا تظهر إلا لرمز صحيح.
  */
 function consume(id: string, codeHash: string) {
   const row = state.rows.find((r) => r.id === id);
-  if (row?.user_id && state.held.has(row.user_id)) return [{ status: "held", user_id: null }];
   if (!row || row.consumed_at || row.locked_at) return [{ status: "invalid", user_id: null }];
   if (row.user_id && row.code_hash === codeHash) {
+    if (state.held.has(row.user_id)) return [{ status: "held", user_id: null }];
     row.consumed_at = new Date().toISOString();
     return [{ status: "ok", user_id: row.user_id }];
   }
@@ -118,7 +121,9 @@ vi.mock("@/integrations/supabase/client.server", () => ({
     rpc: async (name: string, args: Record<string, unknown>) => {
       mocks.state.rpcCalls.push({ name, args });
       if (name === "reserve_platform_password_reset_slot") {
-        return { data: mocks.state.limited ? "limited" : "allowed", error: null };
+        const spent =
+          mocks.state.limited || mocks.state.spentSlots.has(`${args.p_kind}:${args.p_account_key}`);
+        return { data: spent ? "account_limited" : "allowed", error: null };
       }
       if (name === "consume_platform_password_reset_code") {
         return { data: consume(args.p_id as string, args.p_code_hash as string), error: null };
@@ -203,6 +208,7 @@ beforeEach(() => {
   state.rows = [];
   state.held = new Set();
   state.limited = false;
+  state.spentSlots = new Set();
   state.rpcCalls = [];
   slept = [];
   mocks.getUserById.mockResolvedValue({ data: { user: { id: ADMIN_ID, email: ADMIN_EMAIL } } });
@@ -274,6 +280,36 @@ describe("platform reset steps", () => {
     );
   });
 
+  it.each([ADMIN_EMAIL, "ghost@ijary.app"])(
+    "keys the visible send limit on the identifier hash for a real and an unknown email (%s)",
+    async (email) => {
+      const started = await startPlatformResetCode(context(), { email });
+      if (!started.ok) throw new Error("start failed");
+      state.spentSlots.add(`send:${state.rows[0].identifier_hash}`);
+
+      const result = await sendPlatformResetCode(context(), { requestId: started.requestId });
+
+      expect(result).toEqual({ ok: false, error: "RESET_RATE_LIMITED" });
+      expect(mocks.deliverPlatformEmail).not.toHaveBeenCalled();
+    },
+  );
+
+  it("hides the per-admin cap behind the usual acknowledgement and delivers nothing", async () => {
+    state.spentSlots.add(`user_send:${ADMIN_ID}`);
+    const started = await startPlatformResetCode(context(), { email: ADMIN_EMAIL });
+    if (!started.ok) throw new Error("start failed");
+
+    const result = await sendPlatformResetCode(context(), { requestId: started.requestId });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.deliverPlatformEmail).not.toHaveBeenCalled();
+    expect(mocks.writePlatformAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        after: { channel: "email", ok: false, error_code: "ACCOUNT_RATE_LIMITED" },
+      }),
+    );
+  });
+
   it("changes only the password: MFA factors are never touched", async () => {
     const { requestId, code } = await issueAdminCode();
 
@@ -305,6 +341,9 @@ describe("platform reset steps", () => {
     await expect(
       confirmPlatformResetCode(context(), { requestId, code, newPassword: "N3w-passw0rd" }),
     ).resolves.toEqual({ ok: false, error: "RESET_HELD" });
+    await expect(
+      confirmPlatformResetCode(context(), { requestId, code: "000000", newPassword: "N3w-pass" }),
+    ).resolves.toEqual({ ok: false, error: "RESET_CODE_INVALID" });
   });
 
   it("gives the code back on a definitive rejection", async () => {

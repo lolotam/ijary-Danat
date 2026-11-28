@@ -64,11 +64,17 @@ async function findActivePlatformAdmin(
   return null;
 }
 
+/** رمز التدقيق حين يبلغ المشرف حدّه الخفي فيُتخطّى التسليم. */
+const ACCOUNT_RATE_LIMITED = "ACCOUNT_RATE_LIMITED";
+
 /**
  * يحجز خانة في حدود معدّل المنصة، ويعيد true عند السماح.
+ *
+ * Same kinds as the company function: `send` is the visible limit on the
+ * identifier hash, `user_send` the hidden cap on the admin's user id.
  */
 async function reservePlatformSlot(
-  kind: "request" | "send",
+  kind: "request" | "send" | "user_send",
   accountKey: string,
   clientIp: string | null,
 ): Promise<boolean> {
@@ -209,6 +215,11 @@ async function deliverPlatformCode(
 
 /**
  * الخطوة الثانية: يرسل الرمز ويعيد `{ ok: true }` نفسه للحقيقي والوهمي وفشل الإرسال.
+ *
+ * The visible limit is keyed on the identifier hash, as in the company flow,
+ * so it trips the same way for a real admin and an unknown email; the
+ * per-admin cap is enforced after it and, once spent, skips delivery behind
+ * the same `{ ok: true }`.
  */
 export async function sendPlatformResetCode(
   context: PlatformResetContext,
@@ -219,15 +230,16 @@ export async function sendPlatformResetCode(
     async () => {
       const row = await loadSendablePlatformRequest(input.requestId);
       if (!row) return { ok: false as const, error: "RESET_REQUEST_INVALID" as const };
-      const accountKey = row.user_id ?? row.identifier_hash;
-      if (!(await reservePlatformSlot("send", accountKey, context.clientIp))) {
+      if (!(await reservePlatformSlot("send", row.identifier_hash, context.clientIp))) {
         return { ok: false as const, error: "RESET_RATE_LIMITED" as const };
       }
       if (!row.user_id) {
         await markPlatformSent(row, null, null);
         return { ok: true as const };
       }
-      const failure = await deliverPlatformCode({ ...row, user_id: row.user_id });
+      const failure = (await reservePlatformSlot("user_send", row.user_id, context.clientIp))
+        ? await deliverPlatformCode({ ...row, user_id: row.user_id })
+        : ACCOUNT_RATE_LIMITED;
       await auditPlatformReset("platform.password_reset.request", row.user_id, context.clientIp, {
         channel: "email",
         ok: failure === null,

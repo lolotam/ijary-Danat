@@ -19,6 +19,8 @@ vi.mock("@/lib/providers/whatsapp", () => ({ sendWithWhatsApp: mocks.sendWithWha
 
 const { redactResetCode, sendResetCodeEmail, sendResetCodeWhatsApp } =
   await import("@/fns/passwordResetSenders.server");
+const { buildIngestRow } = await import("@/fns/evolutionIngestRow");
+const { RESET_CODE_REDACTED_BODY } = await import("@/lib/passwordResetCodeTemplates");
 
 const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
 const DELIVERY = { to: "owner@danat.com", locale: "ar" as const, code: "042913" };
@@ -104,6 +106,23 @@ describe("sendResetCodeWhatsApp", () => {
       },
       "inst-1",
     );
+  });
+
+  it("leaves no code in the inbox row when the echo lands before the send returns (D2)", async () => {
+    // Evolution can fire the fromMe webhook while sendText is still awaiting
+    // its HTTP response; the echo is mapped from the exact text we sent.
+    let echoRow: Record<string, unknown> | null = null;
+    mocks.sendWithEvolution.mockImplementation(async (request: { body: string }) => {
+      echoRow = buildIngestRow({
+        key: { id: "echo-1", remoteJid: "96551234567@s.whatsapp.net", fromMe: true },
+        message: { conversation: request.body },
+      });
+    });
+
+    await sendResetCodeWhatsApp(quotaDb(true), evolution, whatsapp);
+
+    expect(echoRow).toMatchObject({ body: RESET_CODE_REDACTED_BODY, from_me: true });
+    expect(JSON.stringify(echoRow)).not.toContain(DELIVERY.code);
   });
 
   it("refuses before the provider call once the monthly quota is spent", async () => {

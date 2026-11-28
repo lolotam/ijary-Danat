@@ -1,4 +1,5 @@
 import { addressableJid, maskJid, remoteNumberFor } from "@/lib/evolution/client";
+import { storedWhatsAppBody } from "@/lib/passwordResetCodeTemplates";
 
 type Rec = Record<string, unknown>;
 
@@ -54,6 +55,12 @@ function extractMedia(message: Rec | null): { mediaType: string | null; fileName
  * ids with no phone alias — the sweep supplies the phone it resolved for the
  * whole chat, while live webhook events (already phone-normalised) never
  * need it.
+ *
+ * Evolution echoes our own sends back through both paths, so an outbound
+ * password-reset code text is stored as `RESET_CODE_REDACTED_BODY` (D2):
+ * the reset sender never writes the message itself, which makes this mapper
+ * the one place the code could reach `whatsapp_messages`, whichever of the
+ * echo or the send's return comes first.
  */
 export function buildIngestRow(
   item: Rec,
@@ -75,7 +82,7 @@ export function buildIngestRow(
   }
   const fromMe = key.fromMe === true;
   const message = asRecord(item.message);
-  const body = extractBody(message);
+  const body = storedWhatsAppBody(extractBody(message), fromMe);
   const { mediaType, fileName } = extractMedia(message);
   const timestamp = Number(item.messageTimestamp);
   const sentAt =

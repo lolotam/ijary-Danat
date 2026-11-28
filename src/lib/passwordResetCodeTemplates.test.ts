@@ -4,6 +4,8 @@ import {
   isPasswordResetCodeText,
   passwordResetCodeEmail,
   passwordResetCodeWhatsApp,
+  RESET_CODE_REDACTED_BODY,
+  storedWhatsAppBody,
 } from "@/lib/passwordResetCodeTemplates";
 
 describe("password reset code email", () => {
@@ -52,5 +54,30 @@ describe("password reset code WhatsApp text", () => {
   it("does not flag an ordinary message", () => {
     expect(isPasswordResetCodeText("مرحباً، تم استلام دفعتك")).toBe(false);
     expect(isPasswordResetCodeText(null)).toBe(false);
+  });
+
+  it.each([
+    "Your password reset code for the portal is on its way, check your email",
+    "رمز إعادة تعيين كلمة المرور في البوابة: سيصلك قريباً",
+    "Your password reset code for Danat: 1234567 is not a code",
+  ])("does not flag a hand-typed text that only shares the prefix: %s", (text) => {
+    expect(isPasswordResetCodeText(text)).toBe(false);
+  });
+});
+
+describe("storedWhatsAppBody", () => {
+  const codeText = passwordResetCodeWhatsApp({ locale: "en", senderName: "Danat", code: "042913" });
+
+  it("redacts our own outbound reset code text", () => {
+    expect(storedWhatsAppBody(codeText, true)).toBe(RESET_CODE_REDACTED_BODY);
+  });
+
+  it("keeps an inbound message as written even when it quotes the template", () => {
+    expect(storedWhatsAppBody(codeText, false)).toBe(codeText);
+  });
+
+  it("keeps an ordinary outbound message and a missing body", () => {
+    expect(storedWhatsAppBody("تم استلام دفعتك", true)).toBe("تم استلام دفعتك");
+    expect(storedWhatsAppBody(null, true)).toBeNull();
   });
 });

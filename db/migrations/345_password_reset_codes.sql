@@ -18,6 +18,8 @@
 --     instances: `reserve_password_reset_slot` takes transaction advisory
 --     locks on the account key and the IP key, counts the append-only events
 --     log in the rolling windows and inserts the event, all in one call (D5).
+--     The visible send limit is keyed on the identifier hash for real and
+--     decoy requests alike; the per-user cap is a separate 'user_send' kind.
 --   - D7: every consume (code, or the emailed link token through
 --     `consume_password_reset_token`) first takes a per-user transaction
 --     advisory lock, then invalidates the user's other open codes and link
@@ -26,8 +28,9 @@
 --     request only after a definitive GoTrue refusal, and only when no 'reset'
 --     event for that user was logged since the consume. An ambiguous GoTrue
 --     outcome (timeout, network, 5xx) logs an 'ambiguous' event; for two
---     minutes every consume of that user returns 'held', so a late commit of
---     the earlier update cannot land after a newer reset.
+--     minutes every consume of that user with a valid code or link returns
+--     'held', so a late commit of the earlier update cannot land after a newer
+--     reset (a wrong code still reads 'invalid', so the hold is no oracle).
 --   - Company tables are reachable only through `company_service` (no grant to
 --     `anon` / `authenticated`), with hoisted `current_company_id()` policies.
 --     Platform tables have no `company_id` and are reachable only through
@@ -125,11 +128,14 @@ create policy password_reset_codes_service_role_all on public.password_reset_cod
 create table if not exists public.password_reset_events (
   id          bigint generated always as identity primary key,
   company_id  uuid not null references public.companies(id) on delete cascade,
-  -- 'request': step 1 (limited per IP); 'send': a code sent (limited per account);
+  -- 'request': step 1 (limited per IP); 'send': a code asked for (limited per
+  -- identifier hash, the visible limit, the same for real and decoy requests);
+  -- 'user_send': a code actually delivered to a real account (the hidden per-user
+  -- cap, keyed on the user id; hitting it skips delivery but answers as a send);
   -- 'reset': a password actually changed through a reset (guards the D7 compensation);
   -- 'ambiguous': a GoTrue update timed out or failed unclearly (starts the D7 hold).
-  kind        text not null check (kind in ('request', 'send', 'reset', 'ambiguous')),
-  -- user id for a real account, identifier hash for a decoy (D5).
+  kind        text not null check (kind in ('request', 'send', 'user_send', 'reset', 'ambiguous')),
+  -- identifier hash for 'request' / 'send'; user id for 'user_send', 'reset', 'ambiguous'.
   account_key text not null check (length(account_key) between 1 and 200),
   client_ip   text check (length(client_ip) <= 100),
   created_at  timestamptz not null default now()
@@ -204,7 +210,7 @@ create policy platform_password_reset_codes_service_role_all on public.platform_
 
 create table if not exists public.platform_password_reset_events (
   id          bigint generated always as identity primary key,
-  kind        text not null check (kind in ('request', 'send', 'reset', 'ambiguous')),
+  kind        text not null check (kind in ('request', 'send', 'user_send', 'reset', 'ambiguous')),
   account_key text not null check (length(account_key) between 1 and 200),
   client_ip   text check (length(client_ip) <= 100),
   created_at  timestamptz not null default now()
@@ -237,7 +243,12 @@ create policy platform_password_reset_events_service_role_all on public.platform
  * ومفتاح عنوان IP، ويعدّ الأحداث في النوافذ الزمنية، ويسجل الحدث إن كان مسموحاً.
  *
  * Limits (spec B5): 'request' — at most 10 per client IP per 15 minutes;
- * 'send' — at most 3 per account per 15 minutes and 10 per 24 hours. A refused
+ * 'send' and 'user_send' — at most 3 per key per 15 minutes and 10 per 24
+ * hours, each kind counted on its own. The caller keys 'send' on the
+ * identifier hash, so the limit the browser can see behaves the same for a
+ * real account and an unknown one, and 'user_send' on the user id, so typing
+ * the same account under several identifiers still reaches it at most that
+ * often; the caller hides a 'user_send' refusal behind the usual answer. A refused
  * call inserts nothing, so hammering a refused key does not extend its window.
  * Advisory locks are transaction-scoped: a PostgREST RPC is one transaction,
  * so two concurrent calls on the same key serialize and cannot both pass.
@@ -259,7 +270,7 @@ begin
   if v_company is null then
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
   end if;
-  if p_kind not in ('request', 'send') then
+  if p_kind not in ('request', 'send', 'user_send') then
     raise exception 'RESET_EVENT_KIND_INVALID' using errcode = '22023';
   end if;
 
@@ -274,12 +285,12 @@ begin
     end if;
   else
     perform pg_advisory_xact_lock(
-      hashtextextended('pwreset:acct:' || v_company::text || ':' || p_account_key, 0));
+      hashtextextended('pwreset:' || p_kind || ':' || v_company::text || ':' || p_account_key, 0));
     if (select count(*) from public.password_reset_events
-         where company_id = v_company and kind = 'send' and account_key = p_account_key
+         where company_id = v_company and kind = p_kind and account_key = p_account_key
            and created_at > now() - interval '15 minutes') >= 3
        or (select count(*) from public.password_reset_events
-         where company_id = v_company and kind = 'send' and account_key = p_account_key
+         where company_id = v_company and kind = p_kind and account_key = p_account_key
            and created_at > now() - interval '24 hours') >= 10 then
       return 'account_limited';
     end if;
@@ -308,7 +319,7 @@ security invoker
 set search_path = public
 as $$
 begin
-  if p_kind not in ('request', 'send') then
+  if p_kind not in ('request', 'send', 'user_send') then
     raise exception 'RESET_EVENT_KIND_INVALID' using errcode = '22023';
   end if;
 
@@ -322,12 +333,12 @@ begin
     end if;
   else
     perform pg_advisory_xact_lock(
-      hashtextextended('pwreset:platform:acct:' || p_account_key, 0));
+      hashtextextended('pwreset:platform:' || p_kind || ':' || p_account_key, 0));
     if (select count(*) from public.platform_password_reset_events
-         where kind = 'send' and account_key = p_account_key
+         where kind = p_kind and account_key = p_account_key
            and created_at > now() - interval '15 minutes') >= 3
        or (select count(*) from public.platform_password_reset_events
-         where kind = 'send' and account_key = p_account_key
+         where kind = p_kind and account_key = p_account_key
            and created_at > now() - interval '24 hours') >= 10 then
       return 'account_limited';
     end if;
@@ -435,7 +446,10 @@ $$;
  * another company is invisible under RLS and reads as 'invalid', exactly like
  * an unknown id. A decoy row has no `code_hash` or user, so it can only fail.
  * The user lock is taken before the row lock, the order every function here
- * uses, so two of them can never deadlock.
+ * uses, so two of them can never deadlock. The D7 hold is checked only once
+ * the code matched: answering 'held' to any guess would tell a caller holding
+ * nothing but a request id that a real account sits behind it, while a decoy
+ * row can never be held.
  */
 create or replace function public.consume_password_reset_code(p_id uuid, p_code_hash text)
 returns table (status text, user_id uuid)
@@ -453,10 +467,6 @@ begin
    where c.id = p_id and c.company_id = v_company;
   if v_user is not null then
     perform public.lock_password_reset_user('company', v_user);
-    if public.password_reset_held(v_user) then
-      return query select 'held'::text, null::uuid;
-      return;
-    end if;
   end if;
 
   select * into v_row
@@ -489,6 +499,10 @@ begin
     return query select
       (case when v_row.attempts + 1 >= 5 then 'locked' else 'invalid' end)::text,
       null::uuid;
+    return;
+  end if;
+  if public.password_reset_held(v_row.user_id) then
+    return query select 'held'::text, null::uuid;
     return;
   end if;
 
@@ -636,10 +650,6 @@ begin
   select c.user_id into v_user from public.platform_password_reset_codes c where c.id = p_id;
   if v_user is not null then
     perform public.lock_password_reset_user('platform', v_user);
-    if public.platform_password_reset_held(v_user) then
-      return query select 'held'::text, null::uuid;
-      return;
-    end if;
   end if;
 
   select * into v_row from public.platform_password_reset_codes c where c.id = p_id for update;
@@ -669,6 +679,10 @@ begin
     return query select
       (case when v_row.attempts + 1 >= 5 then 'locked' else 'invalid' end)::text,
       null::uuid;
+    return;
+  end if;
+  if public.platform_password_reset_held(v_row.user_id) then
+    return query select 'held'::text, null::uuid;
     return;
   end if;
 

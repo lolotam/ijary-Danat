@@ -98,8 +98,9 @@ export async function clearMustChangePassword(
  * يسجّل نتيجة غير محسومة لتحديث كلمة المرور ويفعّل مهلة الانتظار للمستخدم (D7).
  *
  * GoTrue may still write the password after a timeout or a 5xx, so for the
- * next minutes every consume of this user answers `held` instead of letting a
- * second code or link race the late write. The audit row is written first:
+ * next minutes every consume of this user with a valid code or link answers
+ * `held` instead of letting it race the late write (a wrong code still answers
+ * invalid, so the hold is no oracle). The audit row is written first:
  * if the hold itself fails, the ambiguous outcome is still on record.
  */
 export async function holdAmbiguousReset(

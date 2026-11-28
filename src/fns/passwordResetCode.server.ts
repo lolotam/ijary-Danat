@@ -84,11 +84,20 @@ export type ConfirmResetCodeResult =
 type ResetCodeRow = Database["public"]["Tables"]["password_reset_codes"]["Row"];
 
 /**
+ * نوع خانة حد المعدّل: الطلب (لكل IP)، والإرسال (لكل بصمة معرّف، حدّ ظاهر)،
+ * والتسليم لحساب حقيقي (لكل مستخدم، حدّ خفي).
+ */
+type ResetSlotKind = "request" | "send" | "user_send";
+
+/** رمز التدقيق حين يبلغ الحساب الحقيقي حدّه الخفي فيُتخطّى التسليم. */
+const ACCOUNT_RATE_LIMITED = "ACCOUNT_RATE_LIMITED";
+
+/**
  * يحجز خانة في حدود المعدّل (D5)، ويعيد true عند السماح.
  */
 async function reserveSlot(
   db: SupabaseClient<Database>,
-  kind: "request" | "send",
+  kind: ResetSlotKind,
   accountKey: string,
   clientIp: string | null,
 ): Promise<boolean> {
@@ -280,7 +289,13 @@ async function markSent(
  * Real send, decoy and delivery failure all answer `{ ok: true }` after the
  * same response floor (B6, D4); a failure is logged and audited server-side
  * only. Only a missing request and the rate limit are told apart, and both
- * are as true for a decoy as for a real account.
+ * are as true for a decoy as for a real account: the visible limit is keyed
+ * on the identifier hash, which a decoy has exactly like a real request.
+ * Keying it on the user id instead would let anyone spend a real account's
+ * sends under one identifier and watch `RESET_RATE_LIMITED` appear under
+ * another, which a decoy never shows. The per-user cap still holds, but
+ * hidden: once spent, the real request answers `{ ok: true }` and nothing is
+ * delivered.
  */
 export async function sendResetCode(
   context: ResetCodeContext,
@@ -294,8 +309,7 @@ export async function sendResetCode(
       const row = await loadSendableRequest(db, company.id, input.requestId);
       if (!row) return { ok: false as const, error: "RESET_REQUEST_INVALID" as const };
 
-      const accountKey = row.user_id ?? row.identifier_hash;
-      if (!(await reserveSlot(db, "send", accountKey, clientIp))) {
+      if (!(await reserveSlot(db, "send", row.identifier_hash, clientIp))) {
         return { ok: false as const, error: "RESET_RATE_LIMITED" as const };
       }
 
@@ -304,12 +318,9 @@ export async function sendResetCode(
         return { ok: true as const };
       }
 
-      const failure = await deliverRealCode(
-        db,
-        company,
-        { ...row, user_id: row.user_id },
-        input.channel,
-      );
+      const failure = (await reserveSlot(db, "user_send", row.user_id, clientIp))
+        ? await deliverRealCode(db, company, { ...row, user_id: row.user_id }, input.channel)
+        : ACCOUNT_RATE_LIMITED;
       await auditReset(
         db,
         "auth.password_reset.request",

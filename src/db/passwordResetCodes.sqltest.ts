@@ -63,7 +63,7 @@ async function consumeAs(
 async function reserveAs(
   client: PoolClient,
   companyId: string,
-  kind: "request" | "send",
+  kind: "request" | "send" | "user_send",
   accountKey: string,
   ip: string,
 ): Promise<string> {
@@ -273,6 +273,9 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
       );
 
       expect((await consumeAs(client, A.id, code, "good-hash")).status).toBe("held");
+      // A wrong guess during the hold reads like any wrong code (a decoy's answer),
+      // so the hold never tells a request id holder that a real account exists.
+      expect((await consumeAs(client, A.id, code, "wrong-hash")).status).toBe("invalid");
       const tokenStatus = await runAsCompanyService(client, A.id, async () => {
         const { rows } = await client.query<{ status: string }>(
           `select status from public.consume_password_reset_token($1)`,
@@ -345,6 +348,22 @@ describe("password reset rate limits (migration 345, D5)", () => {
       }
       expect(results.slice(0, 10).every((r) => r === "allowed")).toBe(true);
       expect(results[10]).toBe("ip_limited");
+    });
+  });
+
+  test("the hidden per-user cap counts apart from the identifier-hash limit", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const results: string[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        results.push(await reserveAs(client, A.id, "send", `id-hash-${i}`, "10.0.0.1"));
+        results.push(await reserveAs(client, A.id, "user_send", "user-1", "10.0.0.1"));
+      }
+      expect(results.every((r) => r === "allowed")).toBe(true);
+      expect(await reserveAs(client, A.id, "user_send", "user-1", "10.0.0.1")).toBe(
+        "account_limited",
+      );
+      expect(await reserveAs(client, A.id, "send", "id-hash-new", "10.0.0.1")).toBe("allowed");
     });
   });
 
@@ -442,8 +461,13 @@ describe("browser roles and the platform tables (migration 345)", () => {
         `select * from public.consume_platform_password_reset_code($1, 'good-hash')`,
         [rows[0].id],
       );
+      const guess = await client.query<ConsumeResult>(
+        `select * from public.consume_platform_password_reset_code($1, 'wrong-hash')`,
+        [rows[0].id],
+      );
       await actAsSuperuser(client);
       expect(held.rows[0].status).toBe("held");
+      expect(guess.rows[0].status).toBe("invalid");
     });
   });
 });

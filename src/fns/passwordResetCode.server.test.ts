@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RESET_RESPONSE_FLOOR_MS, type FloorClock } from "@/auth/passwordResetCode.server";
-import { codeState, fakeCompanyClient, resetCodeState } from "@/fns/passwordResetCode.testkit";
+import {
+  codeState,
+  exhaustSlots,
+  fakeCompanyClient,
+  resetCodeState,
+} from "@/fns/passwordResetCode.testkit";
 
 const mocks = vi.hoisted(() => ({
   loadCompanyResetChannels: vi.fn(),
@@ -159,7 +164,7 @@ describe("startResetCode", () => {
   });
 
   it("refuses with the rate-limit error and stores nothing", async () => {
-    codeState.limited.add("request");
+    exhaustSlots("request");
 
     const result = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
 
@@ -256,18 +261,48 @@ describe("sendResetCode", () => {
     expect(result).toEqual({ ok: false, error: "RESET_REQUEST_INVALID" });
   });
 
-  it("refuses with the rate-limit error once the account's sends are spent", async () => {
+  it.each(["owner", "ghost"])(
+    "keys the visible send limit on the identifier hash, never the user id (%s)",
+    async (identifier) => {
+      const started = await startResetCode(contextFor(), { identifier, audience: "staff" });
+      if (!started.ok) throw new Error("start failed");
+      exhaustSlots("send", codeState.rows[0].identifier_hash);
+
+      const result = await sendResetCode(contextFor(), {
+        requestId: started.requestId,
+        channel: "email",
+      });
+
+      expect(result).toEqual({ ok: false, error: "RESET_RATE_LIMITED" });
+      expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
+      expect(codeState.reservations.filter((r) => r.kind !== "request")).toEqual([
+        { kind: "send", key: codeState.rows[0].identifier_hash },
+      ]);
+    },
+  );
+
+  it("answers a real account past its hidden per-user cap like a decoy and delivers nothing", async () => {
+    // Another identifier of the same account already spent the user's sends:
+    // the browser must see the same acknowledgement an unknown account gets.
+    exhaustSlots("user_send", USER_ID);
     const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
     if (!started.ok) throw new Error("start failed");
-    codeState.limited.add("send");
+    slept = [];
 
     const result = await sendResetCode(contextFor(), {
       requestId: started.requestId,
       channel: "email",
     });
 
-    expect(result).toEqual({ ok: false, error: "RESET_RATE_LIMITED" });
+    expect(result).toEqual({ ok: true });
+    expect(slept).toEqual([RESET_RESPONSE_FLOOR_MS]);
     expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
+    expect(codeState.rows[0].code_hash).toBeNull();
+    expect(codeState.audits.at(-1)).toMatchObject({
+      p_action: "auth.password_reset.request",
+      p_result: "failure",
+      p_error_code: "ACCOUNT_RATE_LIMITED",
+    });
   });
 });
 
@@ -358,6 +393,19 @@ describe("confirmResetCode", () => {
     });
 
     expect(result).toEqual({ ok: false, error: "RESET_HELD" });
+  });
+
+  it("answers a wrong code on a held account like any wrong code", async () => {
+    const { requestId } = await issueRealCode();
+    codeState.heldUsers.add(USER_ID);
+
+    const result = await confirmResetCode(contextFor(), {
+      requestId,
+      code: "000000",
+      newPassword: "N3w-passw0rd",
+    });
+
+    expect(result).toEqual({ ok: false, error: "RESET_CODE_INVALID" });
   });
 
   it("gives the code back when GoTrue definitively rejects the password", async () => {

@@ -336,6 +336,13 @@ tests assert that this function is the only `public` function that deletes from
   `password_reset_events` log in both rolling windows, inserts the event and
   returns allowed/refused. Decoys are limited by identifier hash exactly like
   real accounts. Same for the platform (separate platform table/function).
+  Amended in PR B review: the limit the browser can see (`send`) is keyed on
+  the identifier hash for real and decoy requests alike, so an account-level
+  limit is never an existence oracle; the per-account cap of B5 is a second,
+  hidden reservation (`user_send`, keyed on the user id) that, once spent,
+  skips delivery behind the usual `{ ok: true }` and is audited server-side
+  as `ACCOUNT_RATE_LIMITED`. The D7 hold is reported only for a correct code,
+  so a wrong guess on a held account reads like any wrong code.
 - **D6 (B5).** A successful reset invalidates every outstanding recovery
   credential of that user: all open code requests and all
   `password_reset_tokens` (`revokeOpenTokens`); the link flow

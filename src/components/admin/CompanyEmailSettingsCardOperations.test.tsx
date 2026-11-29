@@ -307,11 +307,12 @@ describe("CompanyEmailSettingsCard operations", () => {
       expect(buttonByText("emailSender.saveButton").disabled).toBe(false);
     });
 
-    it("drops a test result that arrives after a background refetch changed the revision", async () => {
+    it("drops a test result sent before a refetch changed the revision, even when it returns", async () => {
       const send = deferred<{ ok: true }>();
       mocks.sendCompanyTestEmail.mockReturnValueOnce(send.promise);
       await mount(RESEND_STATUS);
       await type(inputById("company-email-test-to"), "owner@company.kw");
+      const success = dictionaries.ar["emailSender.test.success"];
 
       await act(async () => {
         testForm().requestSubmit();
@@ -320,9 +321,13 @@ describe("CompanyEmailSettingsCard operations", () => {
       await settle();
       await act(async () => send.resolve({ ok: true }));
       await settle();
-
-      expect(container.textContent).not.toContain(dictionaries.ar["emailSender.test.success"]);
+      expect(container.textContent).not.toContain(success);
       expect(inputById("company-email-test-to").disabled).toBe(false);
+
+      // A -> B -> A: a stale refetch restoring the sent revision must not revive it.
+      render({ status: RESEND_STATUS });
+      await settle();
+      expect(container.textContent).not.toContain(success);
     });
 
     it("clears a test result when the saved revision changes, and only then", async () => {

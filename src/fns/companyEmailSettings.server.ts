@@ -6,9 +6,11 @@ import type {
 import {
   EMAIL_SECRET_NAMES,
   EMAIL_SETTINGS_READ_FAILED,
+  type EmailSettingsRevision,
   emailSettingsReadFailed,
   isPlatformEmailAvailable,
   readCompanySecret,
+  readEmailSettingsRevision,
   resolveEmailSender,
 } from "@/fns/emailSender.server";
 import { RESEND_WEBHOOK_SECRET_NAME } from "@/fns/emailSenderStatus";
@@ -112,21 +114,38 @@ interface EmailOptionPayload {
   secrets: EncryptedSecretRpcItem[];
   /** هل تغيّرت بايتات مفتاح توقيع الويب هوك فعلاً (وليس مجرد كتابته بشكل آخر). */
   webhookRotated: boolean;
-  /** إصدار أسرار صف المزوّد الذي قُرئ وبُني عليه الحكم؛ null لخيار المنصة. */
-  expectedVersion: number | null;
 }
 
 /**
- * يرفض حفظاً بُني نموذجه على إصدار أقدم من صف المزوّد المحفوظ الآن.
+ * يرفض حفظاً بُني نموذجه على مراجعة لإعدادات البريد غير المحفوظة الآن.
  *
- * Runs right after the stored row is read and before any stored credential is
- * checked, decrypted or carried forward: a form loaded before another admin's
- * save would otherwise pair its old host (or From) with the newer password.
- * A first setup sends null, read as version 0, the version a row that does
- * not exist yet has. The RPC repeats the check under the row lock.
+ * Runs before any stored credential is read, checked, decrypted or carried
+ * forward, for every option: a form loaded before another admin's save would
+ * otherwise pair its old host (or From) with the newer password, or undo
+ * another admin's switch of sender. The RPC repeats the check under a lock on
+ * the company row and both provider rows.
  */
-function assertFormRevision(stored: StoredEmailSecrets, expectedRevision: number | null): void {
-  if ((expectedRevision ?? 0) !== stored.version) throw new Error("EMAIL_SETTINGS_CONFLICT");
+async function assertFormRevision(
+  companyId: string,
+  expected: EmailSettingsRevision,
+): Promise<void> {
+  const current = await readEmailSettingsRevision(companyClient(companyId), companyId);
+  const stale =
+    current.option !== expected.option ||
+    current.resend !== expected.resend ||
+    current.smtp !== expected.smtp;
+  if (stale) throw new Error("EMAIL_SETTINGS_CONFLICT");
+}
+
+/**
+ * يرفض الحفظ إن تغيّر إصدار صف المزوّد بين فحص المراجعة وقراءة أسماء أسراره.
+ *
+ * The rotation verdict and the "left blank, keep the stored secret" rule are
+ * both computed against the row this read saw, so it must be the revision's
+ * row; a row that does not exist yet reads as version 0.
+ */
+function assertStoredVersion(stored: StoredEmailSecrets, expected: number | null): void {
+  if ((expected ?? 0) !== stored.version) throw new Error("EMAIL_SETTINGS_CONFLICT");
 }
 
 /**
@@ -197,7 +216,7 @@ async function resendPayload(
   const apiKey = suppliedSecret(input.apiKey);
   const webhookSecret = suppliedSecret(input.webhookSecret);
   const stored = await existingSecrets(companyId, "resend");
-  assertFormRevision(stored, input.expectedRevision);
+  assertStoredVersion(stored, input.expectedRevision.resend);
   requireSecret(apiKey, stored, EMAIL_SECRET_NAMES.resend, "Resend API key");
   requireSecret(webhookSecret, stored, RESEND_WEBHOOK_SECRET_NAME, "Resend webhook secret");
 
@@ -211,7 +230,6 @@ async function resendPayload(
     config: {},
     secrets,
     webhookRotated: await webhookKeyChanged(companyId, stored, webhookSecret),
-    expectedVersion: input.expectedRevision ?? 0,
   };
 }
 
@@ -224,7 +242,7 @@ async function smtpPayload(
 ): Promise<EmailOptionPayload> {
   const password = suppliedSecret(input.password);
   const stored = await existingSecrets(companyId, "smtp");
-  assertFormRevision(stored, input.expectedRevision);
+  assertStoredVersion(stored, input.expectedRevision.smtp);
   requireSecret(password, stored, EMAIL_SECRET_NAMES.smtp, "SMTP password");
   const host = input.host.trim();
   // Refused at save as well as at connect, so a forbidden host is never stored.
@@ -235,7 +253,6 @@ async function smtpPayload(
     config: { host, port: String(input.port), user: input.user.trim() },
     secrets: password ? [buildEncryptedSecretItem(EMAIL_SECRET_NAMES.smtp, password)] : [],
     webhookRotated: false,
-    expectedVersion: input.expectedRevision ?? 0,
   };
 }
 
@@ -244,10 +261,11 @@ async function smtpPayload(
  *
  * First save of an own option must supply all required secrets; subsequent
  * saves may omit a secret to copy the stored one forward inside the RPC.
- * The form sends the revision it was built from; a stale one fails with the
- * fixed `EMAIL_SETTINGS_CONFLICT` before any stored credential is reused, and
- * the same version travels to the RPC with the rotation verdict, so a save
- * that lost a race to another one fails there too and the admin reloads. A
+ * The form sends the company-wide revision it was built from (option plus
+ * both provider row versions); a stale one fails with the fixed
+ * `EMAIL_SETTINGS_CONFLICT` before any stored credential is reused, and the
+ * same revision travels to the RPC with the rotation verdict, so a save that
+ * lost a race to another one fails there too and the admin reloads. A
  * failed read fails with `EMAIL_SETTINGS_READ_FAILED`, never database text.
  */
 export async function saveCompanyEmailSettingsForCompany(
@@ -260,19 +278,14 @@ export async function saveCompanyEmailSettingsForCompany(
   if (input.option === "platform" && !isPlatformEmailAvailable()) {
     throw new Error("PLATFORM_EMAIL_UNAVAILABLE");
   }
+  await assertFormRevision(companyId, input.expectedRevision);
   const db = companyClient(companyId);
   const payload: EmailOptionPayload =
     input.option === "resend"
       ? await resendPayload(companyId, input)
       : input.option === "smtp"
         ? await smtpPayload(companyId, input)
-        : {
-            fromEmail: null,
-            config: {},
-            secrets: [],
-            webhookRotated: false,
-            expectedVersion: null,
-          };
+        : { fromEmail: null, config: {}, secrets: [], webhookRotated: false };
 
   const { data, error } = await db.rpc("save_company_email_settings", {
     p_option: input.option,
@@ -281,7 +294,7 @@ export async function saveCompanyEmailSettingsForCompany(
     p_secrets: payload.secrets as unknown as Json,
     p_actor_id: actorId,
     p_webhook_rotated: payload.webhookRotated,
-    p_expected_version: payload.expectedVersion,
+    p_expected_revision: input.expectedRevision as unknown as Json,
   });
 
   if (error?.message.includes("EMAIL_SETTINGS_CONFLICT"))

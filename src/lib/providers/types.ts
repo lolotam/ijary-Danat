@@ -201,18 +201,25 @@ export function configValue(config: Json, key: string): string | null {
 }
 
 /**
- * يقرأ منفذ SMTP من الإعداد نصّاً، سواء حُفظ رقماً JSON أو نصّاً غير فارغ.
+ * يقرأ منفذ SMTP من الإعداد نصّاً كما كُتب، أو null إن لم يُكتب أصلاً.
  *
  * The save path writes the port as a string, but legacy rows hold a JSON
  * number. Migration 344's backfill counts both as a typed port, so the
- * resolver and the transport read both the same way; any other key keeps the
- * string-only rule of `configValue`.
+ * resolver and the transport read both the same way. Null means absent only:
+ * a missing key, JSON null, or a blank string (the rule `configValue` and the
+ * backfill already apply), which callers turn into 587 or the `port_env`
+ * rule. Any other present value comes back as text that `parseSmtpPort`
+ * refuses: a number that is not finite (a JSON port too long for a double
+ * parses as `Infinity`), and a boolean, object or array, which no port can
+ * be. A malformed port must fail, not fall back to 587.
  */
 export function configPortValue(config: Json): string | null {
   if (!config || Array.isArray(config) || typeof config !== "object") return null;
   const value = config.port;
-  if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
-  return configValue(config, "port");
+  if (value === undefined || value === null) return null;
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return value.trim() || null;
+  return JSON.stringify(value);
 }
 
 /**
@@ -220,7 +227,8 @@ export function configPortValue(config: Json): string | null {
  *
  * The one port rule of the resolver (`effectiveSmtpPort`), the transport
  * (`sendWithSmtp`) and migration 344's backfill, which repeats the same
- * regular expression: once trimmed, digits with an optional `.0…` fraction,
+ * regular expression for a string port and reads a JSON number as the double
+ * `JSON.parse` yields: once trimmed, digits with an optional `.0…` fraction,
  * so a legacy "587.0" that the transport's old `Number()` accepted still
  * sends. Leading zeros are dropped and more than five digits is refused before
  * any conversion, so an oversized legacy value is skipped, never parsed.

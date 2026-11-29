@@ -28,7 +28,7 @@ async function storedOption(client: PoolClient, companyId: string): Promise<stri
  * الإعدادات القديمة قبل الترحيل.
  *
  * A string is stored as raw JSON text, for numbers JavaScript cannot write
- * exactly (`587.0`, a 400-digit port).
+ * exactly (`587.0`, `587.00000000000001`, a 400-digit port).
  */
 async function seedLegacySmtp(client: PoolClient, companyId: string, config: object | string) {
   const { rows } = await client.query<{ id: string }>(
@@ -76,19 +76,37 @@ describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () 
     ["a refused JSON number port", { host: "smtp.bayt.test", port: 6379 }, "platform"],
     ["an allowed JSON number port", { host: "smtp.bayt.test", port: 2525 }, "smtp"],
     ["a port that is not digits", { host: "smtp.bayt.test", port: "587abc" }, "platform"],
+    // Present but of no port type: invalid, never the 587 default.
+    ["a boolean port", { host: "smtp.bayt.test", port: true }, "platform"],
+    ["an object port", { host: "smtp.bayt.test", port: {} }, "platform"],
+    ["an array port", { host: "smtp.bayt.test", port: [] }, "platform"],
+    // JSON null counts as absent, like a missing key: the transport's 587.
+    ["a JSON null port", { host: "smtp.bayt.test", port: null }, "smtp"],
     // `parseSmtpPort`: leading zeros and a zero fraction are the same port.
     ["a port with a leading zero", { host: "smtp.bayt.test", port: "0587" }, "smtp"],
     ["a port with a zero fraction", { host: "smtp.bayt.test", port: "587.0" }, "smtp"],
     ["a JSON number port with a zero fraction", '{"host":"smtp.bayt.test","port":587.0}', "smtp"],
     ["a port with a nonzero fraction", { host: "smtp.bayt.test", port: "587.5" }, "platform"],
-    // Never cast: an oversized port must not abort the migration.
+    // A JSON number is read as `JSON.parse` reads it at runtime: as a double.
+    [
+      "a JSON number port that rounds to 587 as a double",
+      '{"host":"smtp.bayt.test","port":587.00000000000001}',
+      "smtp",
+    ],
+    [
+      "a JSON number port with a nonzero fraction",
+      '{"host":"smtp.bayt.test","port":587.5}',
+      "platform",
+    ],
+    // Never cast unbounded: an oversized or underflowing port must not abort the migration.
+    ["an underflowing JSON number port", '{"host":"smtp.bayt.test","port":1e-400}', "platform"],
     ["an oversized string port", { host: "smtp.bayt.test", port: "9".repeat(400) }, "platform"],
     [
       "an oversized JSON number port",
       `{"host":"smtp.bayt.test","port":${"9".repeat(400)}}`,
       "platform",
     ],
-    // `isForbiddenSmtpLiteral`: the send-time guard refuses these literals.
+    // `isRefusedSmtpHost`: the send-time guard refuses these before any lookup.
     ["a loopback IPv4 host", { host: "127.0.0.1", port: 587 }, "platform"],
     ["a padded private IPv4 host", { host: " 10.1.2.3 ", port: 587 }, "platform"],
     ["a loopback IPv6 host", { host: "::1", port: 587 }, "platform"],
@@ -97,7 +115,8 @@ describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () 
     ["a link-local host with a zone", { host: "fe80::1%eth0", port: 587 }, "platform"],
     ["a public IPv4 host", { host: "93.184.215.14", port: 587 }, "smtp"],
     ["a public IPv6 host", { host: "2606:2800:220:1::1", port: 587 }, "smtp"],
-    ["an IPv6-shaped name that is not an address", { host: "1::2::3", port: 587 }, "smtp"],
+    ["a colon host that is not an address", { host: "1::2::3", port: 587 }, "platform"],
+    ["a host with a port in it", { host: "smtp.bayt.test:587", port: 587 }, "platform"],
   ])("%s backfills to %s", async (_label, config, expected) => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
@@ -120,23 +139,66 @@ function secretItem(name: string) {
   };
 }
 
+/** مراجعة إعدادات البريد كما يرسلها النموذج: الخيار وإصدارا صفّي المزوّدين. */
+interface Revision {
+  option: string;
+  resend: number | null;
+  smtp: number | null;
+}
+
+/** يقرأ مراجعة إعدادات البريد الحالية للشركة، كما يبنيها الخادم للنموذج. */
+async function liveRevision(client: PoolClient, companyId: string): Promise<Revision> {
+  const { rows } = await client.query<Revision>(
+    `select c.email_sending_option as option,
+            (select secrets_version from public.provider_configs
+              where company_id = c.id and provider = 'resend') as resend,
+            (select secrets_version from public.provider_configs
+              where company_id = c.id and provider = 'smtp') as smtp
+       from public.companies c where c.id = $1`,
+    [companyId],
+  );
+  return rows[0];
+}
+
 /**
- * يحفظ خيار Resend بالأسرار المعطاة وحكم التدوير والإصدار المتوقّع، بصفة خادم الشركة.
+ * يحفظ خيار البريد المعطى بالأسرار وحكم التدوير ومراجعة النموذج، بصفة خادم الشركة.
+ *
+ * `null` sends no revision at all, which the RPC must refuse.
  */
-function saveResend(
+function saveOption(
+  client: PoolClient,
+  companyId: string,
+  actorId: string,
+  option: "platform" | "resend" | "smtp",
+  names: string[],
+  rotated: boolean,
+  revision: Revision | null,
+) {
+  return runAsCompanyService(client, companyId, () =>
+    client.query(
+      `select public.save_company_email_settings($1, $2, '{}'::jsonb, $3::jsonb, $4, $5, $6::jsonb)`,
+      [
+        option,
+        option === "platform" ? null : "billing@bayt.test",
+        JSON.stringify(names.map(secretItem)),
+        actorId,
+        rotated,
+        revision === null ? null : JSON.stringify(revision),
+      ],
+    ),
+  );
+}
+
+/** يحفظ خيار Resend من نموذج بُني على المراجعة الحالية، كما يفعل مشرف لا ينافسه أحد. */
+async function saveResend(
   client: PoolClient,
   companyId: string,
   actorId: string,
   names: string[],
   rotated: boolean,
-  expectedVersion: number | null = null,
 ) {
-  return runAsCompanyService(client, companyId, () =>
-    client.query(
-      `select public.save_company_email_settings('resend', 'billing@bayt.test', '{}'::jsonb, $1::jsonb, $2, $3, $4)`,
-      [JSON.stringify(names.map(secretItem)), actorId, rotated, expectedVersion],
-    ),
-  );
+  const revision = await liveRevision(client, companyId);
+  return saveOption(client, companyId, actorId, "resend", names, rotated, revision);
 }
 
 /** يقرأ ما سجّله صف Resend عن آخر تدوير لمفتاح الويب هوك. */
@@ -195,17 +257,18 @@ describe("save_company_email_settings records the previous webhook key (migratio
   });
 });
 
-describe("save_company_email_settings refuses a stale rotation verdict (migration 344)", () => {
-  test("the second of two saves read at the same version writes nothing", async () => {
+describe("save_company_email_settings refuses a stale form revision (migration 344)", () => {
+  test("the second of two saves read at the same revision writes nothing", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const actor = A.users.admin.id;
-      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0);
+      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false);
 
-      // Two admins both read version 1 and both supply the same new key.
-      await saveResend(client, A.id, actor, ["webhook_secret"], true, 1);
+      // Two admins both read Resend at version 1 and both supply the same new key.
+      const loaded = await liveRevision(client, A.id);
+      await saveOption(client, A.id, actor, "resend", ["webhook_secret"], true, loaded);
       const message = await captureRaise(client, () =>
-        saveResend(client, A.id, actor, ["webhook_secret"], true, 1),
+        saveOption(client, A.id, actor, "resend", ["webhook_secret"], true, loaded),
       );
 
       expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
@@ -218,13 +281,58 @@ describe("save_company_email_settings refuses a stale rotation verdict (migratio
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const actor = A.users.admin.id;
-      await saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0);
+      const loaded = await liveRevision(client, A.id);
+      await saveOption(client, A.id, actor, "resend", ["api_key", "webhook_secret"], false, loaded);
 
       const message = await captureRaise(client, () =>
-        saveResend(client, A.id, actor, ["api_key", "webhook_secret"], false, 0),
+        saveOption(client, A.id, actor, "resend", ["api_key", "webhook_secret"], false, loaded),
       );
       expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
       expect((await rotationOf(client, A.id)).secrets_version).toBe(1);
+    });
+  });
+
+  test.each(["smtp", "platform"] as const)(
+    "a stale %s form conflicts after another admin switched SMTP to Resend",
+    async (staleOption) => {
+      await withRollback(async (client) => {
+        const { A } = await seedTwoCompanies(client);
+        const actor = A.users.admin.id;
+        const initial = await liveRevision(client, A.id);
+        await saveOption(client, A.id, actor, "smtp", ["password"], false, initial);
+        await saveOption(client, A.id, actor, "resend", ["api_key", "webhook_secret"], false, {
+          ...initial,
+          option: "smtp",
+          smtp: 1,
+        });
+        const afterSwitch = await liveRevision(client, A.id);
+
+        // Admin 2 still holds the form loaded while SMTP was active.
+        const message = await captureRaise(client, () =>
+          saveOption(client, A.id, actor, staleOption, [], false, {
+            ...initial,
+            option: "smtp",
+            smtp: 1,
+          }),
+        );
+
+        expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
+        expect(afterSwitch).toEqual({ option: "resend", resend: 1, smtp: 1 });
+        expect(await liveRevision(client, A.id)).toEqual(afterSwitch);
+      });
+    },
+  );
+
+  test("a save that sends no revision is refused", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const actor = A.users.admin.id;
+
+      const message = await captureRaise(client, () =>
+        saveOption(client, A.id, actor, "platform", [], false, null),
+      );
+
+      expect(message).toContain("EMAIL_SETTINGS_CONFLICT");
     });
   });
 });

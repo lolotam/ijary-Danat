@@ -227,7 +227,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       platformAvailable: false,
       last4: { apiKey: "9876", webhookSecret: "1234" },
       savedFrom: { resend: "billing@bayt.test" },
-      revision: { resend: 2, smtp: null },
+      revision: { option: "resend", resend: 2, smtp: null },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
     expect(JSON.stringify(status)).not.toMatch(/re_live_secret_9876|whsec_abcdef1234|ciphertext/i);
@@ -268,7 +268,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       last4: { password: "4321" },
       savedFrom: { smtp: "mail@bayt.test" },
       smtp: { host: "smtp.bayt.test", port: 587, user: "mailer@bayt.test" },
-      revision: { resend: null, smtp: 1 },
+      revision: { option: "smtp", resend: null, smtp: 1 },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
 
@@ -501,8 +501,8 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     expect(status.reason).toBe("own_not_configured");
   });
 
-  /** يخزّن صف SMTP مفعّلاً بالمضيف والمنفذ المعطيين ومعه كلمة مرور مشفّرة. */
-  function seedOwnSmtp(host: string, port: unknown): void {
+  /** يخزّن صف SMTP مفعّلاً بالمضيف والمنفذ المعطيين (وأي إعداد إضافي) ومعه كلمة مرور مشفّرة. */
+  function seedOwnSmtp(host: string, port: unknown, extra: Record<string, unknown> = {}): void {
     db.company.email_sending_option = "smtp";
     db.providerConfigs = [
       {
@@ -512,7 +512,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
         is_enabled: true,
         is_primary: true,
         from_email: "mail@bayt.test",
-        config: { host, port, user: "mailer@bayt.test" },
+        config: { host, port, user: "mailer@bayt.test", ...extra },
         secrets_version: 1,
       },
     ];
@@ -525,15 +525,52 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     ["::1", 587, false],
     ["::ffff:10.0.0.1", 587, false],
     ["fe80::1%eth0", 587, false],
+    // A colon that is not an IP literal: the send guard refuses it before any lookup.
+    ["1::2::3", 587, false],
+    ["smtp.bayt.test:587", 587, false],
     ["93.184.215.14", 587, true],
     ["smtp.bayt.test", "587.0", true],
     ["smtp.bayt.test", "0587", true],
     ["smtp.bayt.test", "587.5", false],
     ["smtp.bayt.test", "9".repeat(400), false],
+    // Present but of no port type: invalid, never the 587 default.
+    ["smtp.bayt.test", true, false],
+    ["smtp.bayt.test", {}, false],
+    ["smtp.bayt.test", [], false],
+    ["smtp.bayt.test", null, true],
   ])("treats an own SMTP row on host %j port %j as usable=%s", async (host, port, usable) => {
     seedOwnSmtp(host, port);
     const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
     expect(resolved.mode).toBe(usable ? "own" : "none");
+  });
+
+  it.each<[string, unknown, Record<string, unknown>?]>([
+    ["a boolean", true],
+    ["an object", {}],
+    ["an array", []],
+    // Company sends drop `port_env`, so the env port is never the one used.
+    ["blank with only a port_env", " ", { port_env: "SMTP_PORT" }],
+  ])("previews a stored %s port as missing, not 587", async (_label, port, extra) => {
+    seedOwnSmtp("smtp.bayt.test", port, extra);
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+
+    expect(status.configured).toBe(false);
+    expect(status.smtp?.port).toBeNull();
+  });
+
+  it("rejects a stored port that overflowed JSON instead of defaulting it to 587", async () => {
+    // PostgREST hands jsonb back as JSON text; a 400-digit number parses to Infinity.
+    const { port } = JSON.parse(`{"port": ${"9".repeat(400)}}`) as { port: number };
+    seedOwnSmtp("smtp.bayt.test", port);
+
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+
+    expect(port).toBe(Infinity);
+    expect(resolved.mode).toBe("none");
+    expect(status.configured).toBe(false);
+    expect(status.smtp?.port).toBeNull();
   });
 
   it("reports a failed settings read with the fixed code and logs only the company and code", async () => {

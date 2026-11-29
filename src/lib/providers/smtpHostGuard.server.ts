@@ -76,15 +76,18 @@ export function isForbiddenSmtpAddress(address: string): boolean {
 }
 
 /**
- * هل الخادم المكتوب عنوانُ IP حرفيٌّ يرفضه الحارس عند كل إرسال؟ بلا استعلام DNS.
+ * هل يرفض الحارس هذا الخادم المكتوب عند كل إرسال مهما أجاب DNS؟ بلا استعلام DNS.
  *
- * A name is only judged at send time, once it resolves; a literal is refused
- * by `resolveSafeSmtpAddresses` before any socket opens, whatever DNS says, so
- * the sender resolver can drop such a row up front. Migration 344's backfill
+ * Two kinds of host are refused before any lookup: an IP literal in a
+ * forbidden range, and a text with a colon that is not a valid IP literal (no
+ * DNS name contains one, so it can only be a mistyped IPv6 address or a
+ * `host:port`). A name is only judged at send time, once it resolves, so the
+ * sender resolver can drop these rows up front. Migration 344's backfill
  * mirrors this rule (and the ranges above) for legacy rows.
  */
-export function isForbiddenSmtpLiteral(host: string): boolean {
-  return isIP(host) !== 0 && isForbiddenSmtpAddress(host);
+export function isRefusedSmtpHost(host: string): boolean {
+  if (isIP(host) !== 0) return isForbiddenSmtpAddress(host);
+  return host.includes(":");
 }
 
 /**
@@ -100,6 +103,9 @@ export function isForbiddenSmtpLiteral(host: string): boolean {
 export async function resolveSafeSmtpAddresses(host: string, port: number): Promise<string[]> {
   if (!(ALLOWED_SMTP_PORTS as readonly number[]).includes(port)) {
     throw new Error(`${SMTP_HOST_FORBIDDEN}: port ${port} is not an SMTP port.`);
+  }
+  if (!isIP(host) && host.includes(":")) {
+    throw new Error(`${SMTP_HOST_FORBIDDEN}: the SMTP host is not a valid address.`);
   }
   const addresses = isIP(host)
     ? [host]

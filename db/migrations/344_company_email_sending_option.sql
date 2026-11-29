@@ -30,13 +30,16 @@
 --     the row records the version that held it and when the key actually
 --     changed. The app decides "actually changed" by comparing decoded key
 --     bytes (a `whsec_` prefix edit is not a rotation) and passes the result,
---     together with the secrets version it compared against. The save refuses
---     (`EMAIL_SETTINGS_CONFLICT`) when the locked row has moved past that
---     version, so two concurrent saves of the same new key cannot both count
---     as a rotation and point the grace window at a copy of the new key.
+--     together with the company-wide revision it was computed against (the
+--     option and both provider rows' `secrets_version`). The save refuses
+--     (`EMAIL_SETTINGS_CONFLICT`) when the locked rows have moved past that
+--     revision, so two concurrent saves of the same new key cannot both count
+--     as a rotation and point the grace window at a copy of the new key, and
+--     a form loaded before another admin's save (or switch of sender) cannot
+--     overwrite it.
 --
 -- Rollback:
---   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, int);
+--   drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, jsonb);
 --   drop function if exists public.reserve_platform_email_test(uuid, text, int);
 --   drop function if exists public.reserve_company_email_test(uuid, text, text, int);
 --   drop table if exists public.email_test_reservations;
@@ -48,7 +51,7 @@
 --   alter table public.provider_configs
 --     drop column if exists webhook_previous_secret_version,
 --     drop column if exists webhook_secret_rotated_at;
---   (The backfill's `pg_temp.email_backfill_forbidden_ip_host` is dropped
+--   (The backfill's `pg_temp.email_backfill_refused_host` is dropped
 --   by the migration itself and needs no rollback step.)
 
 alter table public.companies
@@ -169,35 +172,44 @@ create trigger provider_configs_guard_email_rows
 -- line and paragraph separators, BOM) for the regular expressions below.
 --
 -- Port: `parseSmtpPort` in `src/lib/providers/types.ts`, shared by the
--- resolver and the transport. A typed port (a JSON number, or a string once
--- trimmed) counts when it is digits with an optional `.0…` fraction; leading
--- zeros are stripped. The digits stay text and are compared to the
--- transport's allowlist (`ALLOWED_SMTP_PORTS` in
--- `src/lib/providers/smtpPorts.ts`) as text, so an oversized value is never
--- cast and cannot abort the migration. An absent port falls back to 587, as
--- the transport does. A row whose port exists only as a nonblank `port_env`
+-- resolver and the transport. A typed string port counts when, once trimmed,
+-- it is digits with an optional `.0…` fraction; leading zeros are stripped.
+-- A JSON number is read as the runtime reads it: PostgREST hands the jsonb
+-- back as JSON text and `JSON.parse` turns it into a double, so the value is
+-- rounded to float8 and counts when that double is a whole number
+-- (587.00000000000001 is 587; 587.5 is not). The number is first bounded as
+-- numeric to 1..99999, which never errors, so a value too large or too small
+-- for float8 (a 400-digit port) is skipped before any float8 cast and cannot
+-- abort the migration; outside that range no allowlisted port is possible. The
+-- port is then compared to the transport's allowlist (`ALLOWED_SMTP_PORTS`
+-- in `src/lib/providers/smtpPorts.ts`) as text. An absent port (a missing
+-- key, JSON null or a blank string) falls back to 587, as the transport does; a port
+-- of any other JSON type (boolean, object, array) is present but invalid, so
+-- the row is never selected. A row whose port exists only as a nonblank `port_env`
 -- is never selected: company sends drop every `*_env` key and SQL cannot read
 -- the environment, so no port the transport would really use can be checked.
 --
--- Host: a host that is an IP literal the send-time guard refuses
--- (`isForbiddenSmtpLiteral` in `src/lib/providers/smtpHostGuard.server.ts`)
--- is never selected, or the company would be moved off the platform sender
--- onto a server every send refuses. `pg_temp.email_backfill_forbidden_ip_host`
--- below mirrors that rule. Names are left to the send-time DNS check.
+-- Host: a host the send-time guard refuses before any DNS lookup
+-- (`isRefusedSmtpHost` in `src/lib/providers/smtpHostGuard.server.ts`) is
+-- never selected, or the company would be moved off the platform sender onto
+-- a server every send refuses. `pg_temp.email_backfill_refused_host` below
+-- mirrors that rule. Names are left to the send-time DNS check.
 /*
- * هل المضيف المكتوب عنوانُ IP حرفيٌّ يرفضه حارس SMTP عند الإرسال؟
+ * هل يرفض حارس SMTP هذا المضيف المكتوب قبل أي استعلام DNS؟
  *
- * Mirrors `isForbiddenSmtpAddress` / `isForbiddenSmtpLiteral` in
+ * Mirrors `isRefusedSmtpHost` and `isForbiddenSmtpAddress` in
  * `src/lib/providers/smtpHostGuard.server.ts`; keep both range lists equal.
- * Only shapes Node's `isIP` accepts count as literals: a dotted quad without
- * leading zeros, or an IPv6 address with an optional `%zone` (which the guard
- * ignores). Anything else is a name and returns false. The cast sits in an
- * exception block because a text that looks like IPv6 may still be invalid,
- * and one bad legacy row must not abort the migration; `pg_input_is_valid`
- * would avoid that, but it needs Postgres 16. The function lives in `pg_temp`
- * and is dropped right after the backfill, so it never outlives this session.
+ * A dotted quad without leading zeros (the shape Node's `isIP` accepts) is
+ * refused when it is in a blocked IPv4 range. A host with a colon is refused
+ * unless it is a valid IPv6 literal (an optional `%zone` is ignored, as the
+ * guard does) in the allowed global range: no DNS name contains a colon.
+ * Anything else is a name and returns false. The cast sits in an exception
+ * block because a text that looks like IPv6 may still be invalid, and one bad
+ * legacy row must not abort the migration; `pg_input_is_valid` would avoid
+ * that, but it needs Postgres 16. The function lives in `pg_temp` and is
+ * dropped right after the backfill, so it never outlives this session.
  */
-create function pg_temp.email_backfill_forbidden_ip_host(host text)
+create function pg_temp.email_backfill_refused_host(host text)
 returns boolean
 language plpgsql
 immutable
@@ -214,14 +226,20 @@ begin
       '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3'
     ]::inet[]);
   end if;
-  if host !~ '^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(%[0-9A-Za-z.:-]+)?$' then
+  if position(':' in host) = 0 then
     return false;
+  end if;
+  if host !~ '^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(%[0-9A-Za-z.:-]+)?$' then
+    return true;
   end if;
   begin
     address := split_part(host, '%', 1)::inet;
   exception when invalid_text_representation then
-    return false;
+    return true;
   end;
+  if family(address) <> 6 then
+    return true;
+  end if;
   -- Only global unicast is allowed, minus the ranges that reach IPv4.
   return not (address <<= '2000::/3'::inet)
       or address <<= any (array['2001::/23', '2001:db8::/32', '2002::/16']::inet[]);
@@ -240,19 +258,34 @@ own_row as (
          coalesce(pc.from_email, '') ~ ('[^' || b.ws || ']') as from_typed,
          jsonb_typeof(pc.config->'host') = 'string'
            and (pc.config->>'host') ~ ('[^' || b.ws || ']')
-           and not pg_temp.email_backfill_forbidden_ip_host(
+           and not pg_temp.email_backfill_refused_host(
              regexp_replace(pc.config->>'host', '^[' || b.ws || ']+|[' || b.ws || ']+$', '', 'g')
            ) as host_typed,
-         -- Digits as text with leading zeros stripped; never cast to a number.
+         -- Port digits as text with leading zeros stripped. A string is never
+         -- cast; a number is bounded as numeric before its float8 cast (nested
+         -- CASE, so the cast only runs on a bounded value). Absent means a
+         -- missing key, JSON null or a blank string (587, or the port_env
+         -- rule); a boolean, object or array is present but unreadable, so it
+         -- is null like any other invalid port.
          regexp_replace(
            case
              when jsonb_typeof(pc.config->'port') = 'number'
-                  or (jsonb_typeof(pc.config->'port') = 'string'
-                      and (pc.config->>'port') ~ ('[^' || b.ws || ']'))
+               then case
+                      when (pc.config->'port')::numeric between 1 and 99999
+                        then case
+                               when ((pc.config->'port')::numeric)::float8
+                                    = trunc(((pc.config->'port')::numeric)::float8)
+                                 then (((pc.config->'port')::numeric)::float8)::integer::text
+                             end
+                    end
+             when jsonb_typeof(pc.config->'port') = 'string'
+                  and (pc.config->>'port') ~ ('[^' || b.ws || ']')
                then substring(
                       pc.config->>'port'
                       from '^[' || b.ws || ']*([0-9]+)(?:\.0+)?[' || b.ws || ']*$'
                     )
+             when jsonb_typeof(pc.config->'port') in ('boolean', 'object', 'array')
+               then null
              when jsonb_typeof(pc.config->'port_env') = 'string'
                   and (pc.config->>'port_env') ~ ('[^' || b.ws || ']')
                then null
@@ -289,7 +322,7 @@ update public.companies c
  where pick.company_id = c.id
    and c.email_sending_option = 'platform';
 
-drop function pg_temp.email_backfill_forbidden_ip_host(text);
+drop function pg_temp.email_backfill_refused_host(text);
 
 ------------------------------------------------------------
 -- Atomic save of the company email settings
@@ -318,15 +351,20 @@ drop function pg_temp.email_backfill_forbidden_ip_host(text);
  * `webhook_secret_rotated_at` moved; a re-save or a re-spelling of the same
  * key leaves the running grace window untouched.
  *
- * p_expected_version: the `secrets_version` of the chosen provider row the app
- * read before it computed that verdict (0 when the row did not exist). The
- * verdict is only true of that version, so once the row is locked a different
- * version means another save won the race: the function raises
- * `EMAIL_SETTINGS_CONFLICT` and writes nothing, and the admin reloads. Null
- * skips the check (the platform option has no provider row to compare).
+ * p_expected_revision: `{ option, resend, smtp }`, the company-wide revision
+ * the form was built from (`EmailSettingsRevision` in
+ * `src/fns/emailSender.server.ts`): the saved option and each provider row's
+ * `secrets_version`, null for a row that does not exist. The company row and
+ * then both provider rows (resend before smtp, a fixed order) are locked
+ * first; any difference means another save won the race, and the function
+ * raises `EMAIL_SETTINGS_CONFLICT` and writes nothing, and the admin reloads.
+ * The option is compared because a switch alone bumps no row version. Every
+ * option sends it, `platform` included; null is refused the same way, so no
+ * caller can skip the check.
  */
 drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid);
 drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean);
+drop function if exists public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, int);
 create or replace function public.save_company_email_settings(
   p_option text,
   p_from_email text,
@@ -334,7 +372,7 @@ create or replace function public.save_company_email_settings(
   p_secrets jsonb,
   p_actor_id uuid,
   p_webhook_rotated boolean default false,
-  p_expected_version int default null
+  p_expected_revision jsonb default null
 )
 returns jsonb
 language plpgsql
@@ -348,6 +386,8 @@ declare
   v_next int;
   v_secret jsonb;
   v_rotated boolean;
+  v_resend_version int;
+  v_smtp_version int;
 begin
   if v_company is null then
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
@@ -358,6 +398,26 @@ begin
 
   select email_sending_option into v_before
     from public.companies where id = v_company for update;
+
+  perform 1
+    from public.provider_configs
+   where company_id = v_company and provider::text in ('resend', 'smtp')
+   order by provider::text
+     for update;
+
+  select secrets_version into v_resend_version
+    from public.provider_configs where company_id = v_company and provider::text = 'resend';
+  select secrets_version into v_smtp_version
+    from public.provider_configs where company_id = v_company and provider::text = 'smtp';
+  -- Compared as text: a JSON null (no row) is SQL null on both sides, and a
+  -- malformed revision is a mismatch rather than a cast error.
+  if p_expected_revision is null
+     or v_before is distinct from p_expected_revision ->> 'option'
+     or v_resend_version::text is distinct from p_expected_revision ->> 'resend'
+     or v_smtp_version::text is distinct from p_expected_revision ->> 'smtp' then
+    raise exception 'EMAIL_SETTINGS_CONFLICT: the email settings changed since they were read'
+      using errcode = '40001';
+  end if;
 
   -- Own rows other than the chosen one stop sending; their secrets stay so a
   -- later switch back (and the webhook's previous-key check) still works.
@@ -376,11 +436,6 @@ begin
       from public.provider_configs
      where company_id = v_company and provider::text = p_option
      for update;
-
-    if p_expected_version is not null and v_row.secrets_version <> p_expected_version then
-      raise exception 'EMAIL_SETTINGS_CONFLICT: the email settings changed since they were read'
-        using errcode = '40001';
-    end if;
 
     v_next := v_row.secrets_version + 1;
     -- A rotation needs a stored key to rotate away from and a new one supplied.
@@ -458,9 +513,9 @@ begin
 end;
 $$;
 
-revoke execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, int)
+revoke execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, jsonb)
   from public, anon, authenticated;
-grant execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, int)
+grant execute on function public.save_company_email_settings(text, text, jsonb, jsonb, uuid, boolean, jsonb)
   to company_service;
 
 ------------------------------------------------------------

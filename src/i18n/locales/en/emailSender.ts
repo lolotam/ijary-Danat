@@ -42,7 +42,11 @@ export const emailSender: Record<string, string> = {
     "Saving email settings requires user management permission in addition to integrations permission.",
   "emailSender.error.secretRequired": "Please enter all required secrets on first setup.",
   "emailSender.error.settingsConflict":
-    "The email settings changed since this page was opened (perhaps another admin saved them). Reload the page, then save again.",
+    "The email settings changed since this page was opened (perhaps another admin saved them). Reload the settings, then make your changes again.",
+  "emailSender.reloadSettings": "Reload settings",
+  "emailSender.reloadError": "Could not reload the email settings. Try again.",
+  "emailSender.refreshWarning":
+    "Could not refresh the email settings; this is the last loaded copy and may be out of date.",
   "emailSender.error.rateLimited":
     "Test email rate limit exceeded (5 per hour). Please try again later.",
   "emailSender.error.invalidEmail": "Please enter a valid email address.",

@@ -24,19 +24,26 @@ const { state, COMPANY_ID } = vi.hoisted(() => ({
 
 vi.mock("@/company/companyClient.server", () => {
   function builder(table: string) {
-    const filters: Array<{ column: string; value: unknown }> = [];
+    const filters: Array<(row: Record<string, unknown>) => boolean> = [];
     let columns = "";
-    const rows = () =>
-      (table === "provider_configs" ? state.providerConfigs : state.secrets).filter((row) =>
-        filters.every((f) => row[f.column] === f.value),
-      );
+    const source = (): Record<string, unknown>[] =>
+      table === "companies"
+        ? [{ id: COMPANY_ID, email_sending_option: "resend" }]
+        : table === "provider_configs"
+          ? state.providerConfigs
+          : state.secrets;
+    const rows = () => source().filter((row) => filters.every((keep) => keep(row)));
     const chain: Record<string, unknown> = {
       select: (selected: string) => {
         columns = selected;
         return chain;
       },
       eq: (column: string, value: unknown) => {
-        filters.push({ column, value });
+        filters.push((row) => row[column] === value);
+        return chain;
+      },
+      in: (column: string, values: unknown[]) => {
+        filters.push((row) => values.includes(row[column]));
         return chain;
       },
       maybeSingle: () => Promise.resolve({ data: rows()[0] ?? null, error: null }),
@@ -88,6 +95,9 @@ function seedStoredResend(webhookSecret: string): void {
   });
 }
 
+/** مراجعة الشركة بعد `seedStoredResend`: خيار Resend، وصفّه عند الإصدار 1، ولا صف SMTP. */
+const STORED_REVISION = { option: "resend", resend: 1, smtp: null } as const;
+
 /** يحفظ خيار Resend بسرّ الويب هوك المعطى ويعيد قيمة `p_webhook_rotated` المرسلة. */
 async function rotatedFlagFor(webhookSecret: string | undefined): Promise<unknown> {
   await saveCompanyEmailSettingsForCompany(COMPANY_ID, "actor-1", {
@@ -95,7 +105,7 @@ async function rotatedFlagFor(webhookSecret: string | undefined): Promise<unknow
     fromEmail: "billing@bayt.test",
     apiKey: webhookSecret === undefined ? "re_live_2222" : undefined,
     webhookSecret,
-    expectedRevision: 1,
+    expectedRevision: STORED_REVISION,
   } as never);
   return state.rpcCalls.at(-1)?.p_webhook_rotated;
 }
@@ -131,7 +141,7 @@ describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
       fromEmail: "billing@bayt.test",
       apiKey: "re_live_1111",
       webhookSecret: STORED_WEBHOOK,
-      expectedRevision: null,
+      expectedRevision: { option: "resend", resend: null, smtp: null },
     } as never);
     expect(state.rpcCalls[0].p_webhook_rotated).toBe(false);
   });
@@ -153,10 +163,13 @@ describe("saveCompanyEmailSettingsForCompany webhook rotation verdict", () => {
     expect(state.rpcCalls).toEqual([]);
   });
 
-  it("sends the version its verdict was computed against, so a lost race is refused", async () => {
+  it("sends the revision its verdict was computed against, so a lost race is refused", async () => {
     seedStoredResend(STORED_WEBHOOK);
     await rotatedFlagFor(`whsec_${randomBytes(24).toString("base64")}`);
-    expect(state.rpcCalls[0]).toMatchObject({ p_webhook_rotated: true, p_expected_version: 1 });
+    expect(state.rpcCalls[0]).toMatchObject({
+      p_webhook_rotated: true,
+      p_expected_revision: STORED_REVISION,
+    });
   });
 
   it("reports a conflicting concurrent save with the fixed code only", async () => {

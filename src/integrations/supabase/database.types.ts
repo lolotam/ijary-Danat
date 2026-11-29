@@ -3680,8 +3680,8 @@ export interface Database {
           p_actor_id: string | null;
           /** True only when the Resend webhook signing key bytes changed (not a re-spelling). */
           p_webhook_rotated?: boolean;
-          /** The provider row's `secrets_version` the verdict was computed against; null skips the check. */
-          p_expected_version?: number | null;
+          /** `{ option, resend, smtp }` the form was built from; null or a mismatch raises `EMAIL_SETTINGS_CONFLICT`. */
+          p_expected_revision?: Json | null;
         };
         Returns: Json;
       };

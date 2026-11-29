@@ -14,7 +14,7 @@ const { lookup, createTransport } = vi.hoisted(() => ({
 vi.mock("node:dns/promises", () => ({ lookup }));
 vi.mock("nodemailer", () => ({ default: { createTransport } }));
 
-const { isForbiddenSmtpAddress, isForbiddenSmtpLiteral, resolveSafeSmtpAddresses } =
+const { isForbiddenSmtpAddress, isRefusedSmtpHost, resolveSafeSmtpAddresses } =
   await import("@/lib/providers/smtpHostGuard.server");
 const { sendWithSmtp } = await import("@/lib/providers/smtp");
 const { DECRYPTED_SECRET_KEY } = await import("@/lib/providers/types");
@@ -58,7 +58,7 @@ describe("isForbiddenSmtpAddress", () => {
   });
 });
 
-describe("isForbiddenSmtpLiteral", () => {
+describe("isRefusedSmtpHost", () => {
   it.each([
     ["127.0.0.1", true],
     ["::ffff:10.0.0.1", true],
@@ -69,8 +69,11 @@ describe("isForbiddenSmtpLiteral", () => {
     ["smtp.company.test", false],
     ["localhost", false],
     ["127.1", false],
-  ])("judges %j forbidden=%s without a DNS lookup", (host, forbidden) => {
-    expect(isForbiddenSmtpLiteral(host)).toBe(forbidden);
+    // A colon never appears in a DNS name, so these can only be refused.
+    ["1::2::3", true],
+    ["smtp.company.test:587", true],
+  ])("judges %j refused=%s without a DNS lookup", (host, refused) => {
+    expect(isRefusedSmtpHost(host)).toBe(refused);
     expect(lookup).not.toHaveBeenCalled();
   });
 });
@@ -97,8 +100,8 @@ describe("resolveSafeSmtpAddresses", () => {
     );
   });
 
-  it("refuses a private IP literal without a DNS lookup", async () => {
-    await expect(resolveSafeSmtpAddresses("127.0.0.1", 25)).rejects.toThrow("SMTP_HOST_FORBIDDEN");
+  it.each(["127.0.0.1", "1::2::3"])("refuses %j without a DNS lookup", async (host) => {
+    await expect(resolveSafeSmtpAddresses(host, 25)).rejects.toThrow("SMTP_HOST_FORBIDDEN");
     expect(lookup).not.toHaveBeenCalled();
   });
 

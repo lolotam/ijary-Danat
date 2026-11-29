@@ -5,6 +5,7 @@ import {
   EMAIL_PROVIDERS,
   EMAIL_SECRET_NAMES,
   emailSettingsReadFailed,
+  emailSettingsRevision,
   isPlatformEmailAvailable,
   planSender,
   RESEND_WEBHOOK_SECRET_NAME,
@@ -13,7 +14,7 @@ import {
   type EmailSenderStatus,
 } from "@/fns/emailSender.server";
 import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
-import { configPortValue, configValue, parseSmtpPort } from "@/lib/providers/types";
+import { configValue, effectiveSmtpPort } from "@/lib/providers/types";
 
 /*
  * حالة مُرسِل البريد للشركة كما تعرضها شاشة الإعدادات: بلا أي سرّ.
@@ -90,34 +91,18 @@ function savedFromOf(rows: EmailProviderRow[]): EmailSenderStatus["savedFrom"] {
 
 /**
  * يستخرج إعدادات SMTP غير السرية للعرض في واجهة الإعدادات.
+ *
+ * The port is the one a send would use (`effectiveSmtpPort`): a written port
+ * that does not parse, or a port held only as a `port_env` reference that
+ * company sends ignore, is shown as missing, never as 587.
  */
 function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | undefined {
   const smtpRow = rows.find((row) => row.provider === "smtp");
   if (!smtpRow) return undefined;
   const host = configValue(smtpRow.config, "host");
   if (!host) return undefined;
-  const portRaw = configPortValue(smtpRow.config);
   const user = configValue(smtpRow.config, "user") ?? "";
-  return {
-    host,
-    port: (portRaw ? parseSmtpPort(portRaw) : null) ?? 587,
-    user,
-  };
-}
-
-/**
- * يعيد إصدار صف كل مزوّد خاص كما قُرئ، ليرسله النموذج مع الحفظ فيُرفض إن كان قديماً.
- *
- * The revision is the row's `secrets_version`, which every save of that row
- * bumps; null when the row does not exist yet (a first setup). It is not a
- * secret: it only counts saves.
- */
-function revisionOf(rows: EmailProviderRow[]): EmailSenderStatus["revision"] {
-  const versionOf = (provider: EmailProviderKind) => {
-    const row = rows.find((candidate) => candidate.provider === provider);
-    return row ? (row.secrets_version ?? 0) : null;
-  };
-  return { resend: versionOf("resend"), smtp: versionOf("smtp") };
+  return { host, port: effectiveSmtpPort(smtpRow.config), user };
 }
 
 /**
@@ -165,7 +150,7 @@ export async function getEmailSenderStatus(
     platformAvailable: isPlatformEmailAvailable(),
     last4: last4Of(rows, secrets),
     savedFrom: savedFromOf(rows),
-    revision: revisionOf(rows),
+    revision: emailSettingsRevision(plan.option, rows),
     ...(smtp ? { smtp } : {}),
     // Returned for every option: the admin registers this URL in Resend to get
     // the webhook secret that the first Resend save requires.

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Send } from "lucide-react";
 import { z } from "zod";
 
@@ -15,23 +15,44 @@ const testRecipientSchema = z.string().trim().email();
  * نموذج إرسال بريد اختباري متزامن عبر الخيار المحفوظ للشركة.
  *
  * Kept outside the main settings `<form>` so submitting a test email never
- * submits or validates unsaved credential edits.
+ * submits or validates unsaved credential edits. It shares the card's
+ * operation lock: `onSendStart` refuses a send while a save or reload runs,
+ * and a test result describes the saved settings, so it is cleared when
+ * `resultKey` (the saved revision) changes.
  */
-export function CompanyEmailTestForm({ disabled }: { disabled?: boolean }) {
+export function CompanyEmailTestForm({
+  disabled,
+  onSendStart,
+  resultKey,
+}: {
+  disabled?: boolean;
+  /** يأخذ قفل البطاقة ويعيد دالة تحريره، أو null إن كانت عملية أخرى جارية. */
+  onSendStart?: () => (() => void) | null;
+  /** مفتاح الإعدادات المحفوظة التي يصفها الناتج؛ تغيّره يمسح الناتج. */
+  resultKey?: string;
+}) {
   const { t } = useI18n();
   const [recipient, setRecipient] = useState("");
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
 
+  useEffect(() => {
+    setResult(null);
+  }, [resultKey]);
+
   /** يتحقق من عنوان المستلم ويرسل طلب الاختبار إلى الخادم. */
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // A disabled button does not stop requestSubmit() or Enter in the field.
+    if (disabled || sending) return;
     const parsed = testRecipientSchema.safeParse(recipient);
     if (!parsed.success) {
       setResult({ ok: false, message: t("emailSender.error.invalidEmail") });
       return;
     }
 
+    const release = onSendStart ? onSendStart() : () => {};
+    if (!release) return;
     setSending(true);
     setResult(null);
     try {
@@ -46,6 +67,7 @@ export function CompanyEmailTestForm({ disabled }: { disabled?: boolean }) {
       setResult({ ok: false, message: t("emailSender.test.failed") });
     } finally {
       setSending(false);
+      release();
     }
   }
 

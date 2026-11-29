@@ -17,12 +17,12 @@ a company a "tenant".
 Today `isRouteAllowedForHost` (`src/company/routeGating.ts`) leaves `/auth`
 unguarded on every host. After this change:
 
-| Host kind | `/auth`, `/auth/*` |
-|---|---|
-| `company` | served |
-| `platform_root` (`ijary.app`) | 404 |
-| `platform_admin` (`admin.ijary.app`) | 404 |
-| `unknown` | 404 (unchanged) |
+| Host kind                            | `/auth`, `/auth/*` |
+| ------------------------------------ | ------------------ |
+| `company`                            | served             |
+| `platform_root` (`ijary.app`)        | 404                |
+| `platform_admin` (`admin.ijary.app`) | 404                |
+| `unknown`                            | 404 (unchanged)    |
 
 `/` and `/terms` stay unguarded. Matching uses the existing
 `normalizePathname` + segment-boundary `isUnderPathPrefix`, so `/AUTH`,
@@ -67,11 +67,11 @@ The company's email card (in `/admin/settings/notifications`, replacing the
 read-only `EmailSenderStatusCard` behaviour with an editable card; gated by
 permission `settings.integrations`) lets staff with that permission pick:
 
-| Option | Meaning | Credentials |
-|---|---|---|
-| `platform` — "بريد إيجاري" | Sent through the platform **Resend** sender, from `"<Company name>" <PLATFORM_EMAIL_FROM>`, reply-to `companies.email`. | none |
-| `resend` — "حساب Resend خاص" | Company's own Resend account. | API key, webhook secret, from address — encrypted in `company_secrets`, only last 4 shown |
-| `smtp` — "SMTP خاص" | Company's own SMTP server. | host, port, user, password (encrypted), from address |
+| Option                       | Meaning                                                                                                                 | Credentials                                                                               |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `platform` — "بريد إيجاري"   | Sent through the platform **Resend** sender, from `"<Company name>" <PLATFORM_EMAIL_FROM>`, reply-to `companies.email`. | none                                                                                      |
+| `resend` — "حساب Resend خاص" | Company's own Resend account.                                                                                           | API key, webhook secret, from address — encrypted in `company_secrets`, only last 4 shown |
+| `smtp` — "SMTP خاص"          | Company's own SMTP server.                                                                                              | host, port, user, password (encrypted), from address                                      |
 
 Rules:
 
@@ -122,11 +122,11 @@ Rules:
 
 ### B1. Who and where
 
-| Audience | Page | Identifier | Channels |
-|---|---|---|---|
-| Super admin | `admin.ijary.app/platform/login` → "نسيت كلمة المرور؟" → `/platform/forgot-password` | email | email only, platform sender |
-| Staff | `<slug>.ijary.app/auth` → `/auth/forgot-password` | username / phone / email, same rules as sign-in | email and/or WhatsApp |
-| Renter | `<slug>.ijary.app/portal/auth` → `/portal/auth/forgot-password` | username / phone / email | email and/or WhatsApp |
+| Audience    | Page                                                                                 | Identifier                                      | Channels                    |
+| ----------- | ------------------------------------------------------------------------------------ | ----------------------------------------------- | --------------------------- |
+| Super admin | `admin.ijary.app/platform/login` → "نسيت كلمة المرور؟" → `/platform/forgot-password` | email                                           | email only, platform sender |
+| Staff       | `<slug>.ijary.app/auth` → `/auth/forgot-password`                                    | username / phone / email, same rules as sign-in | email and/or WhatsApp       |
+| Renter      | `<slug>.ijary.app/portal/auth` → `/portal/auth/forgot-password`                      | username / phone / email                        | email and/or WhatsApp       |
 
 Company pages are company hosts only (A1 covers `/auth/*`; `/portal/*` already).
 
@@ -449,18 +449,45 @@ tests assert that this function is the only `public` function that deletes from
 - **D11 (A3).** Migration 344 backfills existing companies: an enabled resend
   or smtp row with `secrets_version > 0` sets the option (the `is_primary` row
   wins; Resend on a tie) only when the resolver would use it (`ownRowUsable`):
-  its own credential, a nonblank From, and for SMTP a typed host that is not an
-  IP literal the send guard forbids and a port that `parseSmtpPort` reads onto
-  the transport's allowlist. Everything else stays `platform`.
+  its own credential, a nonblank From, and for SMTP a typed host the send
+  guard does not refuse (a forbidden IP literal, or a host containing `:` that
+  is not a valid IP literal) and a port that `parseSmtpPort` reads onto the
+  transport's allowlist. A port is absent only when the key is missing, JSON
+  null or a blank string (then 587, or the `port_env` rule). Any other stored
+  port is read, and one that does not parse is invalid, never the 587
+  default: a JSON number too long for a double, a boolean, an object or an
+  array. A JSON number is read as the runtime reads it after `JSON.parse`, as a
+  double: `587.00000000000001` is 587, `587.5` is invalid; the backfill bounds
+  it as numeric before any float8 cast, so a 400-digit port is skipped without
+  an error. Everything else stays `platform`. The status preview and the
+  settings form use the same rule: an SMTP row whose port exists only as a
+  `port_env` previews a blank port, and the form refuses a blank or
+  non-decimal port (never submitting 0 or NaN).
 - **D12 (A3).** Saving is atomic: the server encrypts in the app, then one SQL
   function (`save_company_email_settings`, security invoker, runs as
   `company_service`) writes the new secrets version, **copies forward every
   secret left blank**, flips the option and the provider flags, and writes the
-  audit row in one transaction. The status read returns each provider row's
-  `secrets_version` as a nonsecret `revision`; the card sends it back, and a
-  save from an older revision fails with `EMAIL_SETTINGS_CONFLICT` before any
-  stored credential is reused (the RPC repeats the check under the row lock
-  as `p_expected_version`). A failed settings read fails with
+  audit row in one transaction. The status read returns a nonsecret
+  company-wide `revision`: `{ option, resend, smtp }`, the active option plus
+  each provider row's `secrets_version` (null when the row does not exist).
+  Every save sends it back, `platform` included; a save from an older revision
+  fails with `EMAIL_SETTINGS_CONFLICT` before any stored credential is reused,
+  and the RPC repeats the check as `p_expected_revision` (null is refused)
+  under a lock on the company row and on both provider rows, taken in a fixed
+  order (resend, then smtp). On a conflict the card offers "Reload settings",
+  which refetches the status and resets the form values and the revision
+  together, dropping unsaved edits. Save, reload and the test email share one
+  lock and never overlap. Save takes it at the submit event, before
+  validation, binds the revision captured then to the payload, and releases
+  it however the submission ends (invalid, saved, or dropped by a reset
+  during validation). While a save or reload runs, the fields, Save, Test and
+  Reload are locked; while a test sends, Save and Reload are locked and the
+  fields stay editable. A test result is cleared when the saved revision
+  changes. A failed reload keeps the form and the Reload action with an
+  inline error; the full-card load error shows only when no status was ever
+  loaded, and a failed refetch with a cached status shows a non-blocking
+  refresh warning above the form unless a more specific inline error is
+  shown. A failed settings read fails with
   `EMAIL_SETTINGS_READ_FAILED` and logs only `{ companyId, code }`.
 - **D13 (A3).** `resendMailboxSend.ts` sends only when the option is `resend`,
   using the resolver's decrypted key; under `platform` / `smtp` it refuses with

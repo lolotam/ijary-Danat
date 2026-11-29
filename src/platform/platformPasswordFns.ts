@@ -29,8 +29,9 @@ export type ChangePlatformPasswordResult =
   | { ok: false; reason: "wrong_password" | "rate_limited" };
 
 /**
- * يغيّر كلمة مرور مشرف المنصة بعد التحقق من هويته ومستوى `aal2` وكلمة المرور الحالية،
- * ثم يُسجّل الحدث في سجل تدقيق المنصة دون أي كلمات مرور ويُنهي جلساته.
+ * يغيّر كلمة مرور مشرف المنصة بعد التحقق من هويته ومستوى `aal2` (ما دام التحقق
+ * بخطوتين مفعّلاً) وكلمة المرور الحالية، ثم يُسجّل الحدث في سجل تدقيق المنصة
+ * دون أي كلمات مرور ويُنهي جلساته.
  *
  * Note: access tokens already issued stay valid until they expire because
  * `revoke_user_sessions` revokes refresh tokens only.

@@ -141,12 +141,19 @@ export function SecondFactorScreen({
    *
    * A failed generation must not lock the user out of the panel they just
    * secured: the codes can be created later from the account page, so the
-   * screen reports the failure and lets the user carry on.
+   * screen reports the failure and lets the user carry on. A refusal from the
+   * server — the session did not prove it still holds the authenticator app —
+   * is a failure of the same kind: no codes were minted, so none are shown.
    */
   async function issueRecoveryCodes(generate: RegenerateRecoveryCodes) {
     let newCodes: string[] = [];
     try {
-      ({ codes: newCodes } = await generate());
+      const result = await generate();
+      if (!("codes" in result)) {
+        setCodesError(t("mfa.recovery.generateFailed"));
+        return;
+      }
+      newCodes = result.codes;
     } catch (cause) {
       console.warn("[mfa] recovery codes could not be created", cause);
     }

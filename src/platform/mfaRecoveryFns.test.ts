@@ -118,6 +118,11 @@ function stubBearerRequest(token: string | null) {
   });
 }
 
+/** يعيد عاملاً TOTP مؤكَّداً كما يقرؤه GoTrue. */
+function verifiedTotpFactor() {
+  return { id: "factor-1", factor_type: "totp", status: "verified" };
+}
+
 describe("mfaRecoveryFns (platform)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -198,6 +203,51 @@ describe("mfaRecoveryFns (platform)", () => {
     for (const code of result.codes) {
       expect(auditJson).not.toContain(code);
     }
+  });
+
+  it("refuses to mint recovery codes when a factor exists and the session proved nothing", async () => {
+    // Recovery codes are a way back into the account: minting them without
+    // proof of ownership lets a password-only session wipe the owner's factor
+    // and enrol its own.
+    const adminId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    stubBearerRequest(makeJwt({ sub: adminId, aal: "aal1" }));
+    mocks.listFactors.mockResolvedValue({
+      data: { factors: [verifiedTotpFactor()] },
+      error: null,
+    });
+
+    const result = await runWithHostContext(PLATFORM_ADMIN_HOST, () =>
+      regeneratePlatformMfaRecoveryCodes(),
+    );
+
+    expect(result).toEqual({ ok: false, reason: "reverify_required" });
+    expect(mocks.deleteEqUser).not.toHaveBeenCalled();
+    expect(mocks.insertCodes).not.toHaveBeenCalled();
+    expect(mocks.auditInsert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      scenario: "a factor exists and the session proved ownership",
+      amr: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) - 20 }],
+      factors: [verifiedTotpFactor()],
+    },
+    {
+      scenario: "no factor is left to protect",
+      amr: undefined,
+      factors: [] as ReturnType<typeof verifiedTotpFactor>[],
+    },
+  ])("mints recovery codes when $scenario", async ({ amr, factors }) => {
+    const adminId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    stubBearerRequest(makeJwt({ sub: adminId, aal: "aal2", amr }));
+    mocks.listFactors.mockResolvedValue({ data: { factors }, error: null });
+
+    const result = (await runWithHostContext(PLATFORM_ADMIN_HOST, () =>
+      regeneratePlatformMfaRecoveryCodes(),
+    )) as { codes: string[] };
+
+    expect(result.codes).toHaveLength(10);
+    expect(mocks.insertCodes).toHaveBeenCalledTimes(1);
   });
 
   it("returns invalid for a non-platform-admin or non-platform-admin host", async () => {

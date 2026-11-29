@@ -490,13 +490,16 @@ export function PlatformCompanyDetailPage() {
             </div>
           </div>
 
-          {refreshError ? (
+          {/* Shown for any stale row, not only after a failed refresh: a first
+              save conflict marks the row stale with no error, and its reload
+              may never settle. */}
+          {staleCompany ? (
             <div
               className="flex flex-wrap items-center gap-3 text-sm text-destructive"
-              role="alert"
+              role={refreshError ? "alert" : undefined}
               data-testid="company-refresh-error"
             >
-              <p>{refreshError}</p>
+              {refreshError ? <p>{refreshError}</p> : null}
               <Button
                 type="button"
                 variant="outline"

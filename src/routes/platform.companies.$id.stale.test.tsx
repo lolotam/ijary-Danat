@@ -329,6 +329,28 @@ describe("the platform company page with a possibly stale row", () => {
     expect(actionsDisabled()).toEqual(ACTIONS.map(() => false));
   });
 
+  it("offers Retry when a first save conflict's reload never settles", async () => {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    const pendingSave = deferred<typeof companyA>();
+    state.fetchPlatformCompany
+      .mockResolvedValueOnce(companyA)
+      .mockReturnValueOnce(new Promise<never>(() => undefined))
+      .mockResolvedValueOnce(companyA);
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+    showRoute(COMPANY_A);
+    await settle();
+
+    typeInto("#platform-company-name-en", "Acme Old");
+    await act(async () => button("common.save").click());
+    await act(async () => pendingSave.reject(new Error("COMPANY_UPDATE_CONFLICT")));
+    await settle();
+    expect(actionsDisabled()).toEqual(ACTIONS.map(() => true));
+
+    await act(async () => button("platformCompaniesUi.detail.refreshRetry").click());
+    await settle();
+    expect(actionsDisabled()).toEqual(ACTIONS.map(() => false));
+  });
+
   it("sends no request for a save with nothing edited", async () => {
     state.fetchPlatformCompany.mockResolvedValue(suspendedCompany(COMPANY_A, "Acme"));
     showRoute(COMPANY_A);

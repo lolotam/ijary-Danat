@@ -162,8 +162,12 @@ function toSummary(row: WhatsappConnectionRow, includeQr = true): WhatsappConnec
 
 /**
  * يعطّل أي طريقة واتساب نشطة أخرى للشركة قبل تفعيل الطريقة المختارة
- * التزاماً بفهرس التفرد `whatsapp_connections_one_active_per_company`.
+ * التزاماً بفهرس التفرد `whatsapp_connections_one_active_per_company`،
+ * ويعيد تفعيلها يدوياً إذا فشل التفعيل حتى لا تبقى الشركة بلا قناة نشطة.
  *
+ * Two separate statements run with no transaction across PostgREST calls, so a
+ * failed activation rolls the deactivation back by hand (best-effort) before
+ * rethrowing the original mapped error.
  * When `mayReplaceEvolution` is false, `evolution_qr` is excluded from the
  * deactivate update so a race between the permission check and the write cannot
  * switch Evolution off (D1). Any violation of the one-active unique index
@@ -185,7 +189,7 @@ async function activateConnectionRow(
     deactivateQuery = deactivateQuery.neq("method", "evolution_qr");
   }
 
-  const { error: deactivateError } = await deactivateQuery;
+  const { data: deactivated, error: deactivateError } = await deactivateQuery.select("id");
 
   if (deactivateError) {
     throw new Error(`Failed to deactivate previous WhatsApp method: ${deactivateError.message}`);
@@ -199,6 +203,19 @@ async function activateConnectionRow(
     .single();
 
   if (activateError) {
+    const deactivatedIds = (deactivated ?? []).map((row) => row.id);
+    if (deactivatedIds.length > 0) {
+      const { error: restoreError } = await db
+        .from("whatsapp_connections")
+        .update({ is_active: true })
+        .in("id", deactivatedIds);
+      if (restoreError) {
+        console.error(
+          "[whatsappSettings] failed to restore previous WhatsApp method after a failed activation",
+          { connectionIds: deactivatedIds },
+        );
+      }
+    }
     if (activateError.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
       throw new Error(
         "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",

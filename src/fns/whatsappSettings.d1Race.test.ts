@@ -79,6 +79,7 @@ function createRaceFakeDb(
   initialRows: WhatsappConnectionRow[],
   onBeforeFirstUpdate?: (rows: WhatsappConnectionRow[]) => void,
   onBeforeActivate?: (rows: WhatsappConnectionRow[]) => void,
+  shouldFailActivate?: (matched: WhatsappConnectionRow[]) => string | null,
 ) {
   const rows: WhatsappConnectionRow[] = initialRows.map((r) => ({ ...r }));
   let updateFired = false;
@@ -106,6 +107,13 @@ function createRaceFakeDb(
         );
         if (pendingUpdate.is_active === true) {
           onBeforeActivate?.(rows);
+          const customError = shouldFailActivate?.(matched);
+          if (customError) {
+            return {
+              data: null,
+              error: { message: customError },
+            };
+          }
           const otherActive = rows.some(
             (r) => r.company_id === COMPANY_ID && r.is_active && !matched.includes(r),
           );
@@ -147,6 +155,10 @@ function createRaceFakeDb(
       },
       neq: (col: string, val: unknown) => {
         filters.push((row) => row[col] !== val);
+        return builder;
+      },
+      in: (col: string, vals: unknown[]) => {
+        filters.push((row) => vals.includes(row[col]));
         return builder;
       },
       single: () => {
@@ -267,5 +279,48 @@ describe("whatsappSettings D1 check-then-deactivate race", () => {
     expect(message).not.toContain("whatsapp_connections_one_active_per_company");
     expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
     expect(db.rows.find((r) => r.method === "cloud_coexistence")?.is_active).toBe(true);
+  });
+
+  test("restores the previously active cloud_coexistence row when activation fails on the unique index", async () => {
+    dbBoundary.deniedPermissions = new Set();
+
+    const coexRow = makeConnection({ id: COEX_ID, method: "cloud_coexistence", is_active: true });
+    const cloudRow = makeConnection({ id: CLOUD_ID, method: "cloud_api", is_active: false });
+
+    const db = createRaceFakeDb([coexRow, cloudRow], undefined, undefined, (matched) =>
+      matched.some((r) => r.id === CLOUD_ID)
+        ? 'duplicate key value violates unique constraint "whatsapp_connections_one_active_per_company"'
+        : null,
+    );
+    dbBoundary.client = db.client;
+
+    await expect(whatsappActivate({ data: { method: "cloud_api" } })).rejects.toThrow(
+      "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
+    );
+
+    expect(db.rows.find((r) => r.method === "cloud_coexistence")?.is_active).toBe(true);
+    expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
+  });
+
+  test("still rejects with the original mapped message when activation fails and restore also returns an error", async () => {
+    dbBoundary.deniedPermissions = new Set();
+
+    const coexRow = makeConnection({ id: COEX_ID, method: "cloud_coexistence", is_active: true });
+    const cloudRow = makeConnection({ id: CLOUD_ID, method: "cloud_api", is_active: false });
+
+    const db = createRaceFakeDb([coexRow, cloudRow], undefined, undefined, (matched) => {
+      if (matched.some((r) => r.id === CLOUD_ID)) {
+        return 'duplicate key value violates unique constraint "whatsapp_connections_one_active_per_company"';
+      }
+      if (matched.some((r) => r.id === COEX_ID)) {
+        return "connection lost during restore";
+      }
+      return null;
+    });
+    dbBoundary.client = db.client;
+
+    await expect(whatsappActivate({ data: { method: "cloud_api" } })).rejects.toThrow(
+      "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
+    );
   });
 });

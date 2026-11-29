@@ -435,8 +435,12 @@ async function upsertAndActivateCloudConnection(
 }
 
 /**
- * يجعل اتصال واتساب المحدد هو الطريقة النشطة الوحيدة للشركة.
+ * يجعل اتصال واتساب المحدد هو الطريقة النشطة الوحيدة للشركة، ويعيد تفعيل
+ * الطريقة السابقة إذا فشل التفعيل حتى لا تبقى الشركة بلا قناة نشطة.
  *
+ * Two separate statements run with no transaction across PostgREST calls, so a
+ * failed activation rolls the deactivation back by hand (best-effort) before
+ * rethrowing the original mapped error.
  * Runs only after the row and its encrypted token are saved, so a failed
  * save never leaves the company with its previous method switched off and
  * nothing in its place. A number another company activated in the meantime
@@ -462,7 +466,7 @@ async function switchActiveConnection(
   if (!mayReplaceEvolution) {
     deactivateQuery = deactivateQuery.neq("method", "evolution_qr");
   }
-  const { error: deactivateError } = await deactivateQuery;
+  const { data: deactivated, error: deactivateError } = await deactivateQuery.select("id");
   if (deactivateError) {
     throw new Error(`Failed to deactivate previous WhatsApp method: ${deactivateError.message}`);
   }
@@ -474,6 +478,19 @@ async function switchActiveConnection(
     .select("*")
     .single();
   if (activateError) {
+    const deactivatedIds = (deactivated ?? []).map((row) => row.id);
+    if (deactivatedIds.length > 0) {
+      const { error: restoreError } = await db
+        .from("whatsapp_connections")
+        .update({ is_active: true })
+        .in("id", deactivatedIds);
+      if (restoreError) {
+        console.error(
+          "[embeddedSignup] failed to restore previous WhatsApp method after a failed activation",
+          { connectionIds: deactivatedIds },
+        );
+      }
+    }
     throw mapConnectionWriteError("activate", activateError.message);
   }
   return activated;

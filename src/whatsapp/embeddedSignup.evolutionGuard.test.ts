@@ -66,4 +66,41 @@ describe("WhatsApp Embedded Signup — evolution_qr guard", () => {
       );
     },
   );
+
+  it("restores the previously active row when activation fails with NUMBER_IN_USE", async () => {
+    const activeCoex = {
+      ...makeActiveEvolutionRow(),
+      method: "cloud_coexistence" as const,
+      instance_name: null,
+      phone_number_id: "999888777666",
+      waba_id: WABA_ID,
+    };
+    const db = createFakeDb({
+      initialConnections: [activeCoex],
+      simulatePhoneInUseConstraint: true,
+    });
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [{ id: PHONE_NUMBER_ID }] }), { status: 200 }),
+    );
+
+    const attempt = saveCloudCredentials(
+      {
+        companyId: COMPANY_ID,
+        phoneNumberId: PHONE_NUMBER_ID,
+        wabaId: WABA_ID,
+        accessToken: "EAAG_manual_secret_4321",
+        mayReplaceEvolution: true,
+      },
+      { db: db as never, lookupConnection: async () => null },
+    );
+
+    await expect(attempt).rejects.toMatchObject({
+      name: "EmbeddedSignupError",
+      code: "NUMBER_IN_USE",
+    });
+    await expect(attempt).rejects.toBeInstanceOf(EmbeddedSignupError);
+
+    expect(db.connections.find((c) => c.method === "cloud_coexistence")?.is_active).toBe(true);
+    expect(db.connections.find((c) => c.method === "cloud_api")?.is_active).toBe(false);
+  });
 });

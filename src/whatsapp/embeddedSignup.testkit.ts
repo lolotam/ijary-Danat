@@ -109,7 +109,11 @@ export function createFakeDb(options?: {
       );
 
       if (pendingUpdate) {
-        if (options?.simulatePhoneInUseConstraint && pendingUpdate.is_active === true) {
+        if (
+          options?.simulatePhoneInUseConstraint &&
+          pendingUpdate.is_active === true &&
+          matched.some((r) => r.phone_number_id === PHONE_NUMBER_ID)
+        ) {
           return {
             data: null,
             error: {
@@ -168,6 +172,10 @@ export function createFakeDb(options?: {
       },
       neq: (col: string, val: unknown) => {
         filters.push((row) => row[col] !== val);
+        return builder;
+      },
+      in: (col: string, vals: unknown[]) => {
+        filters.push((row) => vals.includes(row[col]));
         return builder;
       },
       order: (_col: string, opts?: { ascending?: boolean }) => {

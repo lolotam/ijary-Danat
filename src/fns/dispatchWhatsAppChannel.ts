@@ -240,9 +240,13 @@ export async function sendWhatsAppChannel(
     return noSend();
   }
   if (!config) {
+    if (configuredProvider) {
+      issues.push({ kind: "skip", message: WHATSAPP_SKIP.integrationHidden });
+      return { ...noSend(), skipReason: "integration_hidden" };
+    }
     issues.push({
       kind: "skip",
-      message: configuredProvider ? WHATSAPP_SKIP.integrationHidden : WHATSAPP_SKIP.noProvider,
+      message: WHATSAPP_SKIP.noProvider,
     });
     return noSend();
   }

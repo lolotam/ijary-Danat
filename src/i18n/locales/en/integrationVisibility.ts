@@ -31,6 +31,7 @@ export const integrationVisibility: Record<string, string> = {
   "integrationVisibility.loadError": "Could not load integration visibility settings.",
   "integrationVisibility.saveError": "Could not update integration visibility.",
   "integrationVisibility.noneAvailable": "No integrations are currently available.",
-  "integrationVisibility.emailFallbackNote":
-    "This provider was turned off by the platform; mail goes out from the platform sender.",
+  "integrationVisibility.emailPausedBadge": "Paused",
+  "integrationVisibility.emailPausedNote":
+    "This provider was turned off by the platform; email sending is paused until it is re-enabled or you choose another sender.",
 };

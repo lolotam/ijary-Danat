@@ -7,6 +7,7 @@ vi.mock("@/company/requireIntegration", () => ({
   loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
 }));
 
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import { DECRYPTED_SECRET_KEY } from "@/lib/providers/types";
 import { encryptSecret } from "@/lib/secrets.server";
@@ -542,5 +543,43 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     });
     expect(JSON.stringify(log.mock.calls)).not.toContain("raw detail");
     log.mockRestore();
+  });
+
+  it("reports paused state (mode none, reason integration_hidden) when own provider is hidden", async () => {
+    db.company.email_sending_option = "resend";
+    db.providerConfigs = [
+      {
+        id: "pc-resend",
+        company_id: COMPANY_ID,
+        provider: "resend",
+        is_enabled: true,
+        is_primary: true,
+        from_email: "billing@bayt.test",
+        config: {},
+        secrets_version: 1,
+      },
+    ];
+    storeEncryptedSecret("pc-resend", "api_key", "re_live_1234", 1);
+    vi.mocked(loadHiddenIntegrations)
+      .mockResolvedValueOnce(new Set(["email_resend"]))
+      .mockResolvedValueOnce(new Set(["email_resend"]));
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "ar");
+    expect(status).toMatchObject({
+      option: "resend",
+      mode: "none",
+      reason: "integration_hidden",
+      from: null,
+      configured: false,
+    });
+
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "ar" });
+    expect(resolved).toMatchObject({
+      option: "resend",
+      mode: "none",
+      reason: "integration_hidden",
+      providers: [],
+      from: null,
+    });
   });
 });

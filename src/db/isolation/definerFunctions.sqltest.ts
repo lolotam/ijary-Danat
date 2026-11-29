@@ -60,10 +60,13 @@ const DEFINER_ALLOWLIST = new Set<string>([
   "platform_update_company",
   // Platform-wide integration visibility switch: global flag read by
   // authenticated/company_service (integration_visible, integration_visibility)
-  // and mutated by service_role only (platform_set_integration_visibility) (migration 354).
+  // and mutated by service_role only (platform_set_integration_visibility);
+  // trigger guard on provider_configs checks integration_visible(key) without
+  // taking a company_id because visibility is platform-wide (migration 354).
   "integration_visible",
   "integration_visibility",
   "platform_set_integration_visibility",
+  "provider_configs_refuse_hidden_integration",
 ]);
 
 interface DefinerRow {

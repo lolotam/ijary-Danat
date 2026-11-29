@@ -6,8 +6,10 @@ vi.mock("@/company/requireIntegration", () => ({
   loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
 }));
 
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import type { Tables } from "@/integrations/supabase/database.types";
 import { DELIVERY_INDETERMINATE } from "@/lib/providers/types";
+import { EMAIL_SKIP } from "@/lib/whatsappSkipReasons";
 
 import { sendEmailChannel } from "./dispatchEmailChannel";
 import type { ChannelInput } from "./notificationChannel";
@@ -321,6 +323,25 @@ describe("email sender per company (US10)", () => {
 
     expect(outcome.issues).toEqual([{ kind: "skip", message: "No email provider is enabled." }]);
     expect(outcome.provider).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it("pauses with EMAIL_SKIP.integrationHidden and skipReason integration_hidden without calling provider when own email provider is hidden", async () => {
+    vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "resend");
+    vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
+    vi.stubEnv("RESEND_API_KEY", "re_platform_key");
+    db.company.email_sending_option = "resend";
+    db.secrets = [secretRow("pc-1", "api_key", "re_company_key")];
+    db.providerConfigs = [providerRow({ secrets_version: 1 })];
+    vi.mocked(loadHiddenIntegrations).mockResolvedValueOnce(new Set(["email_resend"]));
+
+    const outcome = await sendEmailChannel(channelInput());
+
+    expect(outcome.issues).toEqual([{ kind: "skip", message: EMAIL_SKIP.integrationHidden }]);
+    expect(outcome.skipReason).toBe("integration_hidden");
+    expect(outcome.provider).toBeNull();
+    expect(outcome.messageIds).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(sendMail).not.toHaveBeenCalled();
   });

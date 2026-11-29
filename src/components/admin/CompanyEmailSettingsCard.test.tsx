@@ -182,6 +182,29 @@ describe("CompanyEmailSettingsCard", () => {
     );
   });
 
+  it("shows paused badge and note when saved own option is hidden on the platform", async () => {
+    mount({
+      option: "resend",
+      mode: "none",
+      reason: "integration_hidden",
+      from: null,
+      replyTo: "info@company.kw",
+      configured: false,
+      platformAvailable: true,
+      last4: { apiKey: "9876" },
+      savedFrom: { resend: "billing@company.kw" },
+      revision: { option: "resend", resend: 3, smtp: null },
+    });
+    await settle();
+
+    expect(container.textContent).toContain(
+      dictionaries.ar["integrationVisibility.emailPausedBadge"],
+    );
+    expect(container.textContent).toContain(
+      dictionaries.ar["integrationVisibility.emailPausedNote"],
+    );
+  });
+
   it("never prefills secrets, shows last4 placeholders, displays webhook URL, and omits blank secrets on save", async () => {
     const onSaved = vi.fn();
     mount(

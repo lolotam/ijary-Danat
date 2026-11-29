@@ -41,7 +41,10 @@ export type EmailProviderKind = (typeof EMAIL_PROVIDERS)[number];
 export type EmailSendingOption = "platform" | "resend" | "smtp";
 
 /** سبب عدم توفّر مُرسِل عند `mode === "none"`. */
-export type EmailSenderFailureReason = "platform_unavailable" | "own_not_configured";
+export type EmailSenderFailureReason =
+  | "platform_unavailable"
+  | "own_not_configured"
+  | "integration_hidden";
 
 /**
  * اسم السر الذي يحمله كل مزوّد في `company_secrets`.
@@ -357,8 +360,8 @@ function planPlatformSender(identity: CompanyIdentity): SenderPlan {
 }
 
 /**
- * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت،
- * باستثناء إخفاء مزوّد الشركة على مستوى المنصة حيث يرجع إلى مُرسِل المنصة.
+ * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت إلى مُرسِل المنصة؛
+ * وعند إخفاء مزوّد الشركة على مستوى المنصة يتوقّف الإرسال مؤقتاً (`integration_hidden`).
  *
  * `identity` and `ownProviders` must come from one `readSenderSettings` read.
  */
@@ -372,7 +375,15 @@ export function planSender(
   }
 
   if (hiddenIntegrations?.has(integrationKeyForProviderConfig(identity.option))) {
-    return planPlatformSender(identity);
+    return {
+      option: identity.option,
+      mode: "none",
+      reason: "integration_hidden",
+      from: null,
+      replyTo: identity.email,
+      ownRow: null,
+      platform: null,
+    };
   }
 
   const ownRow = ownProviders.find((row) => row.provider === identity.option && ownRowUsable(row));
@@ -475,10 +486,11 @@ async function ownProvider(
  * يحسم مُرسِل البريد للشركة مع أسرارها مفكوكة، جاهزاً للإرسال.
  *
  * Reads `companies.email_sending_option` and resolves only that path — no
- * silent fallback between an own option and the platform sender. With
- * `requiredOption`, a company on any other option gets the `none` result
- * before any credential is read or decrypted (the mailbox send needs the
- * company's own Resend and nothing else).
+ * silent fallback between an own option and the platform sender; when the
+ * company's own provider is hidden on the platform, sending pauses with
+ * `reason: "integration_hidden"`. With `requiredOption`, a company on any
+ * other option gets the `none` result before any credential is read or
+ * decrypted (the mailbox send needs the company's own Resend and nothing else).
  */
 export async function resolveEmailSender(input: {
   companyId: string;

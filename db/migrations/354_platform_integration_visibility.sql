@@ -13,11 +13,21 @@
 --     integration is hidden; behaviour pauses and resumes with the same config
 --     when the super admin shows the integration again.
 --   - Platform default email (`email_sending_option = 'platform'`) is excluded
---     from this table because every company relies on it as the fallback.
+--     from this table so companies on the platform sender are unaffected;
+--     companies on their own Resend/SMTP pause and resume with the same config,
+--     with no silent fallback to the platform sender.
+--   - `notifications.skip_reason` is extended with `'integration_hidden'` so
+--     paused email/WhatsApp notifications skip cleanly and resume back to
+--     `queued` within the 72-hour drain window when the integration is shown.
 --   - `platform_gateway_launch.live_allowed` (migration 324) remains separate
 --     as the sandbox->live launch gate (SC-012).
 --
 -- Rollback:
+--   alter table public.notifications drop constraint if exists notifications_skip_reason_check;
+--   alter table public.notifications add constraint notifications_skip_reason_check
+--     check (skip_reason in ('limit_reached', 'module_disabled', 'company_suspended'));
+--   drop trigger if exists provider_configs_refuse_hidden_integration on public.provider_configs;
+--   drop function if exists public.provider_configs_refuse_hidden_integration();
 --   drop function if exists public.platform_set_integration_visibility(text, boolean, uuid);
 --   drop function if exists public.integration_visibility();
 --   drop function if exists public.integration_visible(text);
@@ -128,11 +138,15 @@ commit;
 
 begin;
 
--- يحدّث حالة إظهار تكامل محدّد ويسجّل سطر تدقيق المنصة في المعاملة نفسها.
+-- يحدّث حالة إظهار تكامل محدّد ويسجّل سطر تدقيق المنصة في المعاملة نفسها،
+-- ويعيد الإشعارات المتوقفة مؤقتاً (`integration_hidden`) ضمن نافذة التصريف (72 ساعة) إلى `queued` عند إعادة الإظهار.
 --
 -- Executable by `service_role` only. A no-op (same `visible` value) writes
 -- neither a table update nor an audit row. Unknown keys raise
--- `INTEGRATION_UNKNOWN`.
+-- `INTEGRATION_UNKNOWN`. When a key flips from hidden to visible, eligible
+-- `skipped` (`skip_reason = 'integration_hidden'`) notifications inside the
+-- 72-hour drain window are moved back to `queued` in the same transaction and
+-- the count is recorded in `after.resumed_notifications`.
 create or replace function public.platform_set_integration_visibility(
   _key text,
   _visible boolean,
@@ -146,6 +160,7 @@ as $$
 declare
   v_before public.platform_integrations%rowtype;
   v_after public.platform_integrations%rowtype;
+  v_resumed_count integer := 0;
 begin
   select *
     into v_before
@@ -167,6 +182,32 @@ begin
    where key = _key
   returning * into v_after;
 
+  if not v_before.visible and _visible then
+    update public.notifications n
+       set state = 'queued',
+           skip_reason = null,
+           failure_reason = null
+     where n.state = 'skipped'
+       and n.skip_reason = 'integration_hidden'
+       and coalesce(n.scheduled_at, n.created_at) >= now() - interval '72 hours'
+       and (
+         (_key in ('email_resend', 'email_smtp')
+           and n.channel in ('email', 'both')
+           and exists (
+             select 1
+               from public.companies c
+              where c.id = n.company_id
+                and c.email_sending_option = case _key
+                  when 'email_resend' then 'resend'
+                  when 'email_smtp' then 'smtp'
+                end
+           ))
+         or (_key in ('whatsapp_evolution', 'whatsapp_cloud_api', 'twilio', 'postora')
+             and n.channel in ('whatsapp', 'both'))
+       );
+    get diagnostics v_resumed_count = row_count;
+  end if;
+
   insert into public.platform_audit_log (
     actor_id,
     company_id,
@@ -183,7 +224,11 @@ begin
     'integration',
     _key,
     jsonb_build_object('key', _key, 'visible', v_before.visible),
-    jsonb_build_object('key', _key, 'visible', v_after.visible)
+    jsonb_build_object(
+      'key', _key,
+      'visible', v_after.visible,
+      'resumed_notifications', v_resumed_count
+    )
   );
 
   return v_after;
@@ -196,3 +241,87 @@ grant execute on function public.platform_set_integration_visibility(text, boole
   to service_role;
 
 commit;
+
+------------------------------------------------------------
+-- 4. Server-side guard on provider_configs for hidden integrations
+------------------------------------------------------------
+
+begin;
+
+-- يرفض إدخال أو تعديل إعدادات مزوّد إشعارات مخفي على مستوى المنصة من جهة الشركة،
+-- مع السماح بتعطيله فقط (`is_enabled = false` دون تغيير الإعدادات أو حقول المرسل)
+-- والسماح لـ `service_role` بالكتابة لأغراض المنصة والبذور.
+create or replace function public.provider_configs_refuse_hidden_integration()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(
+    nullif(nullif(current_setting('role', true), 'none'), ''),
+    nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '')
+  );
+  v_key text;
+begin
+  if coalesce(v_role, '') in ('', 'service_role', 'postgres', 'supabase_admin') then
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE'
+     and new.is_enabled = false
+     and new.provider is not distinct from old.provider
+     and new.config is not distinct from old.config
+     and new.from_email is not distinct from old.from_email
+     and new.from_whatsapp is not distinct from old.from_whatsapp
+     and new.is_primary is not distinct from old.is_primary
+     and new.secrets_version is not distinct from old.secrets_version
+  then
+    return new;
+  end if;
+
+  v_key := case new.provider::text
+    when 'smtp' then 'email_smtp'
+    when 'resend' then 'email_resend'
+    when 'evolution_api' then 'whatsapp_evolution'
+    when 'whatsapp_cloud_api' then 'whatsapp_cloud_api'
+    when 'twilio' then 'twilio'
+    when 'postora' then 'postora'
+    else null
+  end;
+
+  if not public.integration_visible(v_key) then
+    raise exception 'INTEGRATION_HIDDEN' using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.provider_configs_refuse_hidden_integration()
+  from public, anon, authenticated, company_service;
+
+drop trigger if exists provider_configs_refuse_hidden_integration on public.provider_configs;
+create trigger provider_configs_refuse_hidden_integration
+  before insert or update on public.provider_configs
+  for each row execute function public.provider_configs_refuse_hidden_integration();
+
+commit;
+
+------------------------------------------------------------
+-- 5. Allow 'integration_hidden' in notifications.skip_reason
+------------------------------------------------------------
+
+alter table public.notifications
+  drop constraint if exists notifications_skip_reason_check;
+
+alter table public.notifications
+  add constraint notifications_skip_reason_check
+  check (
+    skip_reason in (
+      'limit_reached',
+      'module_disabled',
+      'company_suspended',
+      'integration_hidden'
+    )
+  );

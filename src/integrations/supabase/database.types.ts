@@ -1172,8 +1172,12 @@ export type NotificationRow = {
   updated_at: string;
 };
 
-/** Migration 328 — أسباب تخطّي الإشعار (data-model.md: `notifications.skip_reason`). */
-export type NotificationSkipReason = "limit_reached" | "module_disabled" | "company_suspended";
+/** Migration 328 / 354 — أسباب تخطّي الإشعار (data-model.md: `notifications.skip_reason`). */
+export type NotificationSkipReason =
+  | "limit_reached"
+  | "module_disabled"
+  | "company_suspended"
+  | "integration_hidden";
 
 export type ReportScheduleRow = {
   company_id: string;

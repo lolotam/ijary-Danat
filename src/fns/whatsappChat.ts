@@ -179,6 +179,7 @@ export const deleteWhatsAppMessage = createServerFn({ method: "POST" })
     if (!row.data) throw new Error("Message not found.");
 
     if (data.mode === "forEveryone") {
+      await requireIntegrationVisible(db, "whatsapp_evolution");
       if (row.data.direction !== "outbound") {
         throw new Error("Only outbound messages can be deleted for everyone.");
       }

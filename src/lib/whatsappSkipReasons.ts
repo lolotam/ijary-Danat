@@ -22,6 +22,8 @@ export const EMAIL_SKIP = {
   templateExcludesChannel: "Email skipped: the template excludes the email channel.",
   alreadyDelivered: "Email already queued or sent for this milestone.",
   remindersDisabled: "Email skipped: reminders are disabled for this tenant.",
+  integrationHidden:
+    "Email paused: INTEGRATION_HIDDEN — the company's email provider is hidden on the platform.",
 } as const;
 
 /**

@@ -150,6 +150,16 @@ export async function sendEmailChannel(input: ChannelInput): Promise<ChannelOutc
     locale: notification.locale === "en" ? "en" : "ar",
   });
   if (!sender.providers.length) {
+    if (sender.reason === "integration_hidden") {
+      issues.push({ kind: "skip", message: EMAIL_SKIP.integrationHidden });
+      return {
+        messageIds,
+        issues,
+        provider: null,
+        senderAddress: input.senderAddress,
+        skipReason: "integration_hidden",
+      };
+    }
     // Neither the company nor the platform has a sender. The message is not
     // sent and the row is not retried: no retry configures a sender that is
     // not there, and the Notification Log carries the reason.

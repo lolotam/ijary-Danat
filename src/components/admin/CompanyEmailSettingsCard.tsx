@@ -189,9 +189,10 @@ export function CompanyEmailSettingsCard({
   const resendVisible = isVisible("email_resend");
   const smtpVisible = isVisible("email_smtp");
   const savedOptionHidden =
-    !visibilityLoading &&
-    ((status?.option === "resend" && !resendVisible) ||
-      (status?.option === "smtp" && !smtpVisible));
+    status?.reason === "integration_hidden" ||
+    (!visibilityLoading &&
+      ((status?.option === "resend" && !resendVisible) ||
+        (status?.option === "smtp" && !smtpVisible)));
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -358,7 +359,9 @@ export function CompanyEmailSettingsCard({
             <Badge variant={status.configured ? "default" : "secondary"}>
               {status.configured
                 ? t("emailSender.configuredBadge")
-                : t("emailSender.notConfiguredBadge")}
+                : status.reason === "integration_hidden"
+                  ? t("integrationVisibility.emailPausedBadge")
+                  : t("emailSender.notConfiguredBadge")}
             </Badge>
           ) : null}
         </div>
@@ -397,7 +400,7 @@ export function CompanyEmailSettingsCard({
                 role="status"
                 className="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
               >
-                {t("integrationVisibility.emailFallbackNote")}
+                {t("integrationVisibility.emailPausedNote")}
               </p>
             ) : null}
 

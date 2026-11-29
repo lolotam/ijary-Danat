@@ -204,4 +204,208 @@ describe("platform integration visibility (migration 354)", () => {
       expect(visibleAfterShow[0].visible).toBe(true);
     });
   });
+
+  test("provider_configs trigger refuses edits to hidden integrations, allows disabling, and exempts service_role", async () => {
+    await withRollback(async (client) => {
+      const fixture = await seedTwoCompanies(client);
+
+      await actAsCompanyService(client, fixture.A.id);
+      await client.query(
+        `insert into public.provider_configs (company_id, provider, is_enabled, config)
+         values ($1, 'twilio', true, '{"account_sid":"AC1"}'::jsonb)
+         on conflict (company_id, provider)
+         do update set is_enabled = excluded.is_enabled, config = excluded.config`,
+        [fixture.A.id],
+      );
+
+      await actAs(client, "service_role");
+      await client.query("select public.platform_set_integration_visibility('twilio', false, $1)", [
+        fixture.A.users.admin.id,
+      ]);
+
+      // (a) Staff and company_service updates enabling or editing a hidden integration raise INTEGRATION_HIDDEN.
+      await actAsCompanyUser(client, fixture.A.users.admin);
+      const staffEditErr = await captureRaise(client, () =>
+        client.query(
+          `update public.provider_configs
+              set config = '{"account_sid":"AC2"}'::jsonb
+            where company_id = $1 and provider = 'twilio'`,
+          [fixture.A.id],
+        ),
+      );
+      expect(staffEditErr).toMatch(/INTEGRATION_HIDDEN/);
+
+      await actAsCompanyService(client, fixture.A.id);
+      const serviceEditErr = await captureRaise(client, () =>
+        client.query(
+          `update public.provider_configs
+              set config = '{"account_sid":"AC2"}'::jsonb
+            where company_id = $1 and provider = 'twilio'`,
+          [fixture.A.id],
+        ),
+      );
+      expect(serviceEditErr).toMatch(/INTEGRATION_HIDDEN/);
+
+      // (b) Disabling only (is_enabled = false with config and from_* unchanged) succeeds while hidden.
+      await actAsCompanyUser(client, fixture.A.users.admin);
+      await client.query(
+        `update public.provider_configs
+            set is_enabled = false
+          where company_id = $1 and provider = 'twilio'`,
+        [fixture.A.id],
+      );
+      const { rows: disabledRows } = await client.query<{ is_enabled: boolean }>(
+        `select is_enabled from public.provider_configs
+          where company_id = $1 and provider = 'twilio'`,
+        [fixture.A.id],
+      );
+      expect(disabledRows).toEqual([{ is_enabled: false }]);
+
+      // Re-enabling while still hidden raises INTEGRATION_HIDDEN.
+      const reenableErr = await captureRaise(client, () =>
+        client.query(
+          `update public.provider_configs
+              set is_enabled = true
+            where company_id = $1 and provider = 'twilio'`,
+          [fixture.A.id],
+        ),
+      );
+      expect(reenableErr).toMatch(/INTEGRATION_HIDDEN/);
+
+      // (d) service_role write while hidden succeeds.
+      await actAs(client, "service_role");
+      await client.query(
+        `update public.provider_configs
+            set config = '{"account_sid":"AC_PLATFORM"}'::jsonb
+          where company_id = $1 and provider = 'twilio'`,
+        [fixture.A.id],
+      );
+
+      // (c) Making twilio visible again allows the company edit to succeed.
+      await client.query("select public.platform_set_integration_visibility('twilio', true, $1)", [
+        fixture.A.users.admin.id,
+      ]);
+
+      await actAsCompanyUser(client, fixture.A.users.admin);
+      await client.query(
+        `update public.provider_configs
+            set is_enabled = true, config = '{"account_sid":"AC2"}'::jsonb
+          where company_id = $1 and provider = 'twilio'`,
+        [fixture.A.id],
+      );
+      const { rows: updatedRows } = await client.query<{
+        is_enabled: boolean;
+        config: { account_sid: string };
+      }>(
+        `select is_enabled, config from public.provider_configs
+          where company_id = $1 and provider = 'twilio'`,
+        [fixture.A.id],
+      );
+      expect(updatedRows).toEqual([{ is_enabled: true, config: { account_sid: "AC2" } }]);
+    });
+  });
+
+  test("resumes eligible integration_hidden notifications within 72h when shown and records count in audit", async () => {
+    await withRollback(async (client) => {
+      const fixture = await seedTwoCompanies(client);
+
+      await actAs(client, "service_role");
+      await client.query(
+        `update public.companies set email_sending_option = 'resend' where id = $1`,
+        [fixture.A.id],
+      );
+      await client.query(
+        "select public.platform_set_integration_visibility('email_resend', false, $1)",
+        [fixture.A.users.admin.id],
+      );
+
+      // 1) Eligible: inside 72h window, skip_reason = 'integration_hidden', email channel.
+      const {
+        rows: [eligibleRow],
+      } = await client.query<{ id: string }>(
+        `insert into public.notifications
+           (company_id, type, channel, state, skip_reason, failure_reason, created_at)
+         values
+           ($1, 'due_reminder', 'email', 'skipped', 'integration_hidden', 'Email paused: INTEGRATION_HIDDEN', now() - interval '1 hour')
+         returning id`,
+        [fixture.A.id],
+      );
+
+      // 2) Stale: outside 72h window -> stays skipped.
+      const {
+        rows: [staleRow],
+      } = await client.query<{ id: string }>(
+        `insert into public.notifications
+           (company_id, type, channel, state, skip_reason, failure_reason, created_at)
+         values
+           ($1, 'due_reminder', 'email', 'skipped', 'integration_hidden', 'Email paused: INTEGRATION_HIDDEN', now() - interval '73 hours')
+         returning id`,
+        [fixture.A.id],
+      );
+
+      // 3) Other skip_reason: untouched.
+      const {
+        rows: [otherReasonRow],
+      } = await client.query<{ id: string }>(
+        `insert into public.notifications
+           (company_id, type, channel, state, skip_reason, failure_reason, created_at)
+         values
+           ($1, 'due_reminder', 'email', 'skipped', 'company_suspended', 'Company suspended', now() - interval '1 hour')
+         returning id`,
+        [fixture.A.id],
+      );
+
+      await client.query(
+        "select public.platform_set_integration_visibility('email_resend', true, $1)",
+        [fixture.A.users.admin.id],
+      );
+
+      await actAsSuperuser(client);
+      const { rows: afterRows } = await client.query<{
+        id: string;
+        state: string;
+        skip_reason: string | null;
+        failure_reason: string | null;
+      }>(
+        `select id, state::text as state, skip_reason, failure_reason
+           from public.notifications
+          where id = any($1::uuid[])`,
+        [[eligibleRow.id, staleRow.id, otherReasonRow.id]],
+      );
+      const byId = new Map(afterRows.map((r) => [r.id, r]));
+
+      expect(byId.get(eligibleRow.id)).toEqual({
+        id: eligibleRow.id,
+        state: "queued",
+        skip_reason: null,
+        failure_reason: null,
+      });
+      expect(byId.get(staleRow.id)).toMatchObject({
+        id: staleRow.id,
+        state: "skipped",
+        skip_reason: "integration_hidden",
+      });
+      expect(byId.get(otherReasonRow.id)).toMatchObject({
+        id: otherReasonRow.id,
+        state: "skipped",
+        skip_reason: "company_suspended",
+      });
+
+      const { rows: showAudits } = await client.query<{
+        after: { key: string; visible: boolean; resumed_notifications: number };
+      }>(
+        `select after
+           from public.platform_audit_log
+          where action = 'integration.visibility.update'
+            and entity_id = 'email_resend'
+            and (after->>'visible')::boolean = true`,
+      );
+      expect(showAudits.length).toBe(1);
+      expect(showAudits[0].after).toEqual({
+        key: "email_resend",
+        visible: true,
+        resumed_notifications: 1,
+      });
+    });
+  });
 });

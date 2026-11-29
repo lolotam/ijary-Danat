@@ -233,6 +233,7 @@ async function sendClaimedNotification(
   const messageIds: string[] = [];
   let selectedProvider: NotificationProvider | null = null;
   let senderAddress: string | null = notification.sender_address;
+  let emailSkipReason: NotificationSkipReason | undefined;
   let whatsappSkipReason: NotificationSkipReason | undefined;
   const issues: NotificationIssue[] = [];
   const attachments = await loadAttachments(db, notification.payload);
@@ -249,6 +250,7 @@ async function sendClaimedNotification(
       issues.push(...email.issues);
       selectedProvider = email.provider ?? selectedProvider;
       senderAddress = email.senderAddress;
+      emailSkipReason = email.skipReason;
     }
     if (wantsWhatsApp) {
       const whatsapp = await sendWhatsAppChannel({
@@ -267,15 +269,14 @@ async function sendClaimedNotification(
     if (!messageIds.length) {
       const nextState =
         issues.length > 0 && issues.every((issue) => issue.kind === "skip") ? "skipped" : "failed";
+      const skipReason = whatsappSkipReason ?? emailSkipReason;
       return updateNotification(db, notification.id, {
         // `every`, not `some`: a batch whose email skipped but whose WhatsApp
         // genuinely failed must stay `failed` so the drain job retries the
         // leg a retry can still deliver. The length guard keeps an empty
         // `issues` recording `failed`, exactly as before.
         state: nextState,
-        ...(nextState === "skipped" && whatsappSkipReason
-          ? { skip_reason: whatsappSkipReason }
-          : {}),
+        ...(nextState === "skipped" && skipReason ? { skip_reason: skipReason } : {}),
         failure_reason: issues.map((issue) => issue.message).join(" "),
         retry_count: notification.retry_count + 1,
         sender_address: senderAddress,

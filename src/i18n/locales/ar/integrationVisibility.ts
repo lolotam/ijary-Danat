@@ -31,6 +31,7 @@ export const integrationVisibility: Record<string, string> = {
   "integrationVisibility.loadError": "تعذّر تحميل حالة إظهار التكاملات.",
   "integrationVisibility.saveError": "تعذّر تحديث حالة إظهار التكامل.",
   "integrationVisibility.noneAvailable": "لا توجد تكاملات متاحة حالياً.",
-  "integrationVisibility.emailFallbackNote":
-    "تم إيقاف هذا المزوّد من قِبل المنصة؛ يتم إرسال البريد حالياً عبر مُرسِل المنصة.",
+  "integrationVisibility.emailPausedBadge": "متوقف مؤقتاً",
+  "integrationVisibility.emailPausedNote":
+    "تم إيقاف هذا المزوّد من قِبل المنصة؛ يتوقف إرسال البريد الإلكتروني مؤقتاً حتى يُعاد تفعيله أو تختار مُرسِلاً آخر.",
 };

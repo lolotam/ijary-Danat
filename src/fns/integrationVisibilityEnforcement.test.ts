@@ -90,12 +90,7 @@ afterEach(() => {
 });
 
 describe("integration visibility server enforcement", () => {
-  it("planSender falls back to platform sender when own email provider is hidden", () => {
-    const identity = {
-      displayName: "Danat",
-      email: "info@danat.test",
-      option: "resend" as const,
-    };
+  it("planSender pauses own resend/smtp with mode none and reason integration_hidden when hidden", () => {
     const ownRows: EmailProviderRow[] = [
       {
         id: "p1",
@@ -112,17 +107,70 @@ describe("integration visibility server enforcement", () => {
         created_at: "",
         updated_at: "",
       },
+      {
+        id: "p2",
+        company_id: "company-1",
+        provider: "smtp",
+        is_enabled: true,
+        is_primary: false,
+        from_email: "smtp@danat.test",
+        from_whatsapp: null,
+        config: { host: "smtp.danat.test", port: 587, user: "mailer" },
+        secrets_version: 1,
+        webhook_previous_secret_version: null,
+        webhook_secret_rotated_at: null,
+        created_at: "",
+        updated_at: "",
+      },
     ];
 
-    const whenVisible = planSender(identity, ownRows, new Set());
-    expect(whenVisible.mode).toBe("own");
-    expect(whenVisible.option).toBe("resend");
+    const resendVisible = planSender(
+      { displayName: "Danat", email: "info@danat.test", option: "resend" },
+      ownRows,
+      new Set(),
+    );
+    expect(resendVisible.mode).toBe("own");
+    expect(resendVisible.option).toBe("resend");
 
-    const whenHidden = planSender(identity, ownRows, new Set<IntegrationKey>(["email_resend"]));
-    expect(whenHidden.mode).toBe("platform");
-    expect(whenHidden.option).toBe("platform");
-    expect(whenHidden.platform).toBe("resend");
-    expect(whenHidden.from).toContain("noreply@ijary.app");
+    const resendHidden = planSender(
+      { displayName: "Danat", email: "info@danat.test", option: "resend" },
+      ownRows,
+      new Set<IntegrationKey>(["email_resend"]),
+    );
+    expect(resendHidden).toMatchObject({
+      option: "resend",
+      mode: "none",
+      reason: "integration_hidden",
+      from: null,
+      ownRow: null,
+      platform: null,
+    });
+
+    const smtpHidden = planSender(
+      { displayName: "Danat", email: "info@danat.test", option: "smtp" },
+      ownRows,
+      new Set<IntegrationKey>(["email_smtp"]),
+    );
+    expect(smtpHidden).toMatchObject({
+      option: "smtp",
+      mode: "none",
+      reason: "integration_hidden",
+      from: null,
+      ownRow: null,
+      platform: null,
+    });
+  });
+
+  it("planSender keeps platform option working when email_resend is hidden", () => {
+    const plan = planSender(
+      { displayName: "Danat", email: "info@danat.test", option: "platform" },
+      [],
+      new Set<IntegrationKey>(["email_resend"]),
+    );
+    expect(plan.option).toBe("platform");
+    expect(plan.mode).toBe("platform");
+    expect(plan.platform).toBe("resend");
+    expect(plan.from).toContain("noreply@ijary.app");
   });
 
   it("whatsappProvider skips hidden providers and returns null when none remain", () => {

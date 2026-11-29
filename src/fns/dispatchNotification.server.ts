@@ -3,19 +3,16 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { sendEmailChannel } from "@/fns/dispatchEmailChannel";
-import { sendWhatsAppChannel } from "@/fns/dispatchWhatsAppChannel";
+import { sendWhatsAppChannel, type WhatsAppChannelOutcome } from "@/fns/dispatchWhatsAppChannel";
 import type { WhatsAppPacer } from "@/fns/evolutionDelivery";
-import {
-  stringArray,
-  type EnabledConfigs,
-  type NotificationIssue,
-} from "@/fns/notificationChannel";
+import { stringArray, type ChannelOutcome, type EnabledConfigs } from "@/fns/notificationChannel";
 import type {
   Database,
   Json,
   NotificationProvider,
   NotificationSkipReason,
   Tables,
+  TablesInsert,
 } from "@/integrations/supabase/database.types";
 import type { EmailAttachment } from "@/lib/providers/types";
 import { ProviderDeliveryError } from "@/lib/providers/types";
@@ -49,6 +46,55 @@ function stringValue(value: Json, key: string): string | null {
   if (!value || Array.isArray(value) || typeof value !== "object") return null;
   const item = value[key];
   return typeof item === "string" && item.trim() ? item.trim() : null;
+}
+
+/** يضيف معرّف الإشعار الأب إلى حمولة الصف الفرعي المفصول لربطهما دون عمود جديد. */
+function splitPayload(payload: Json, parentId: string): Json {
+  const base = payload && !Array.isArray(payload) && typeof payload === "object" ? payload : {};
+  return { ...base, split_from_notification_id: parentId };
+}
+
+/**
+ * يُدرج صفاً منفصلاً لقناة واحدة متوقّفة مؤقتاً (`integration_hidden`) من إشعار مزدوج القنوات.
+ *
+ * Keeps `created_at` and `scheduled_at` from the parent so the 72h resume window
+ * is measured from the original request, clears `delivery_key` to avoid unique
+ * index conflicts (`notifications_*_delivery_idx`), and throws on insert failure
+ * so the parent is never marked finished while the paused leg is dropped.
+ */
+async function insertPausedLegChild(
+  db: DispatchDb,
+  parent: Tables<"notifications">,
+  channel: "email" | "whatsapp",
+  pausedOutcome: ChannelOutcome,
+): Promise<void> {
+  const failureReason = pausedOutcome.issues.map((issue) => issue.message).join(" ") || null;
+  const childRow: TablesInsert<"notifications"> = {
+    audience: parent.audience,
+    body: parent.body,
+    channel,
+    company_id: parent.company_id,
+    contract_id: parent.contract_id,
+    created_at: parent.created_at,
+    delivery_key: null,
+    failure_reason: failureReason,
+    invoice_id: parent.invoice_id,
+    locale: parent.locale,
+    payload: splitPayload(parent.payload, parent.id),
+    recipient_address: parent.recipient_address,
+    report_schedule_id: parent.report_schedule_id,
+    retry_count: 0,
+    scheduled_at: parent.scheduled_at,
+    sender_address: parent.sender_address,
+    skip_reason: "integration_hidden",
+    state: "skipped",
+    subject: parent.subject,
+    template_code: parent.template_code,
+    tenant_id: parent.tenant_id,
+    type: parent.type,
+  };
+  const result = await db.from("notifications").insert(childRow).select("id").single();
+  if (result.error) throw new Error(result.error.message);
 }
 
 /**
@@ -230,12 +276,11 @@ async function sendClaimedNotification(
   }
 
   const configs = await enabledConfigs(db);
-  const messageIds: string[] = [];
-  let selectedProvider: NotificationProvider | null = null;
   let senderAddress: string | null = notification.sender_address;
-  let emailSkipReason: NotificationSkipReason | undefined;
-  let whatsappSkipReason: NotificationSkipReason | undefined;
-  const issues: NotificationIssue[] = [];
+  let emailOutcome: ChannelOutcome | null = null;
+  let whatsappOutcome: ChannelOutcome | null = null;
+  let providerError: unknown = null;
+  let threw = false;
   const attachments = await loadAttachments(db, notification.payload);
 
   try {
@@ -245,65 +290,102 @@ async function sendClaimedNotification(
     // Sequential, email first, and neither catches: a thrown email error must
     // fail the row before WhatsApp is attempted, as it always has.
     if (wantsEmail) {
-      const email = await sendEmailChannel({ ...channelInput, senderAddress });
-      messageIds.push(...email.messageIds);
-      issues.push(...email.issues);
-      selectedProvider = email.provider ?? selectedProvider;
-      senderAddress = email.senderAddress;
-      emailSkipReason = email.skipReason;
+      emailOutcome = await sendEmailChannel({ ...channelInput, senderAddress });
+      senderAddress = emailOutcome.senderAddress;
     }
     if (wantsWhatsApp) {
-      const whatsapp = await sendWhatsAppChannel({
+      whatsappOutcome = await sendWhatsAppChannel({
         ...channelInput,
         db,
         senderAddress,
         pace: opts?.pace,
       });
-      messageIds.push(...whatsapp.messageIds);
-      issues.push(...whatsapp.issues);
-      selectedProvider = whatsapp.provider ?? selectedProvider;
-      senderAddress = whatsapp.senderAddress;
-      whatsappSkipReason = whatsapp.skipReason;
+      senderAddress = whatsappOutcome.senderAddress;
     }
-
-    if (!messageIds.length) {
-      const nextState =
-        issues.length > 0 && issues.every((issue) => issue.kind === "skip") ? "skipped" : "failed";
-      const skipReason = whatsappSkipReason ?? emailSkipReason;
-      return updateNotification(db, notification.id, {
-        // `every`, not `some`: a batch whose email skipped but whose WhatsApp
-        // genuinely failed must stay `failed` so the drain job retries the
-        // leg a retry can still deliver. The length guard keeps an empty
-        // `issues` recording `failed`, exactly as before.
-        state: nextState,
-        ...(nextState === "skipped" && skipReason ? { skip_reason: skipReason } : {}),
-        failure_reason: issues.map((issue) => issue.message).join(" "),
-        retry_count: notification.retry_count + 1,
-        sender_address: senderAddress,
-      });
-    }
-    return updateNotification(db, notification.id, {
-      state: "sent",
-      sent_at: new Date().toISOString(),
-      provider: selectedProvider,
-      provider_message_id: messageIds.join(","),
-      failure_reason: issues.length ? issues.map((issue) => issue.message).join(" ") : null,
-      sender_address: senderAddress,
-    });
   } catch (error) {
+    threw = true;
+    providerError = error;
+  }
+
+  // Child inserts run outside the provider try/catch so a DB failure throws
+  // loudly instead of silently dropping the paused leg or marking the parent sent.
+  if (threw) {
+    let remainingChannel: "email" | "whatsapp" | undefined;
+    if (notification.channel === "both" && emailOutcome?.skipReason === "integration_hidden") {
+      await insertPausedLegChild(db, notification, "email", emailOutcome);
+      remainingChannel = "whatsapp";
+    }
     return updateNotification(db, notification.id, {
+      ...(remainingChannel ? { channel: remainingChannel } : {}),
       state: "failed",
-      failure_reason: error instanceof Error ? error.message : "Notification dispatch failed.",
+      failure_reason:
+        providerError instanceof Error ? providerError.message : "Notification dispatch failed.",
       error_code:
-        error instanceof PostoraProviderError ||
-        error instanceof EvolutionProviderError ||
-        error instanceof ProviderDeliveryError
-          ? error.code
+        providerError instanceof PostoraProviderError ||
+        providerError instanceof EvolutionProviderError ||
+        providerError instanceof ProviderDeliveryError
+          ? providerError.code
           : null,
       retry_count: notification.retry_count + 1,
       sender_address: senderAddress,
     });
   }
+
+  const emailHidden = emailOutcome?.skipReason === "integration_hidden";
+  const whatsappHidden = whatsappOutcome?.skipReason === "integration_hidden";
+  const splitPausedLeg = notification.channel === "both" && emailHidden !== whatsappHidden;
+
+  let outcomes: ChannelOutcome[];
+  let skipReason: NotificationSkipReason | undefined;
+  let remainingChannel: "email" | "whatsapp" | undefined;
+  if (splitPausedLeg) {
+    const pausedLeg = emailHidden ? "email" : "whatsapp";
+    remainingChannel = emailHidden ? "whatsapp" : "email";
+    const pausedOutcome = emailHidden ? emailOutcome! : whatsappOutcome!;
+    const activeOutcome = emailHidden ? whatsappOutcome! : emailOutcome!;
+    await insertPausedLegChild(db, notification, pausedLeg, pausedOutcome);
+    outcomes = [activeOutcome];
+    skipReason = activeOutcome.skipReason;
+    senderAddress = activeOutcome.senderAddress;
+  } else {
+    outcomes = [emailOutcome, whatsappOutcome].filter(
+      (outcome): outcome is ChannelOutcome => outcome !== null,
+    );
+    skipReason = whatsappOutcome?.skipReason ?? emailOutcome?.skipReason;
+  }
+
+  const messageIds = outcomes.flatMap((outcome) => outcome.messageIds);
+  const issues = outcomes.flatMap((outcome) => outcome.issues);
+  const selectedProvider = outcomes.reduce<NotificationProvider | null>(
+    (acc, outcome) => outcome.provider ?? acc,
+    null,
+  );
+
+  if (!messageIds.length) {
+    const nextState =
+      issues.length > 0 && issues.every((issue) => issue.kind === "skip") ? "skipped" : "failed";
+    return updateNotification(db, notification.id, {
+      // `every`, not `some`: a batch whose email skipped but whose WhatsApp
+      // genuinely failed must stay `failed` so the drain job retries the
+      // leg a retry can still deliver. The length guard keeps an empty
+      // `issues` recording `failed`, exactly as before.
+      ...(remainingChannel ? { channel: remainingChannel } : {}),
+      state: nextState,
+      ...(nextState === "skipped" && skipReason ? { skip_reason: skipReason } : {}),
+      failure_reason: issues.map((issue) => issue.message).join(" "),
+      retry_count: notification.retry_count + 1,
+      sender_address: senderAddress,
+    });
+  }
+  return updateNotification(db, notification.id, {
+    ...(remainingChannel ? { channel: remainingChannel } : {}),
+    state: "sent",
+    sent_at: new Date().toISOString(),
+    provider: selectedProvider,
+    provider_message_id: messageIds.join(","),
+    failure_reason: issues.length ? issues.map((issue) => issue.message).join(" ") : null,
+    sender_address: senderAddress,
+  });
 }
 
 /**

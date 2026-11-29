@@ -201,9 +201,40 @@ begin
                   when 'email_resend' then 'resend'
                   when 'email_smtp' then 'smtp'
                 end
+           )
+           and (
+             n.channel = 'email'
+             or not exists (
+               select 1
+                 from public.provider_configs pc
+                 join public.platform_integrations pi
+                   on pi.key = case pc.provider::text
+                     when 'evolution_api' then 'whatsapp_evolution'
+                     when 'whatsapp_cloud_api' then 'whatsapp_cloud_api'
+                     when 'twilio' then 'twilio'
+                     when 'postora' then 'postora'
+                   end
+                where pc.company_id = n.company_id
+                  and pc.is_enabled
+                  and not pi.visible
+             )
            ))
          or (_key in ('whatsapp_evolution', 'whatsapp_cloud_api', 'twilio', 'postora')
-             and n.channel in ('whatsapp', 'both'))
+             and n.channel in ('whatsapp', 'both')
+             and (
+               n.channel = 'whatsapp'
+               or not exists (
+                 select 1
+                   from public.companies c
+                   join public.platform_integrations pi
+                     on pi.key = case c.email_sending_option
+                       when 'resend' then 'email_resend'
+                       when 'smtp' then 'email_smtp'
+                     end
+                  where c.id = n.company_id
+                    and not pi.visible
+               )
+             ))
        );
     get diagnostics v_resumed_count = row_count;
   end if;

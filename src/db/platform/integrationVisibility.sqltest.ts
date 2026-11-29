@@ -408,4 +408,113 @@ describe("platform integration visibility (migration 354)", () => {
       });
     });
   });
+
+  test("resumes split child email row without touching sent parent, and holds both-paused row until both integrations are visible", async () => {
+    await withRollback(async (client) => {
+      const fixture = await seedTwoCompanies(client);
+
+      await actAs(client, "service_role");
+      await client.query(
+        `update public.companies set email_sending_option = 'resend' where id = $1`,
+        [fixture.A.id],
+      );
+      await client.query(
+        `insert into public.provider_configs (company_id, provider, is_enabled, config)
+         values ($1, 'twilio', true, '{"account_sid":"AC1"}'::jsonb)`,
+        [fixture.A.id],
+      );
+      await client.query(
+        "select public.platform_set_integration_visibility('email_resend', false, $1)",
+        [fixture.A.users.admin.id],
+      );
+      await client.query("select public.platform_set_integration_visibility('twilio', false, $1)", [
+        fixture.A.users.admin.id,
+      ]);
+
+      // Parent sent on WhatsApp, child email split and paused.
+      const {
+        rows: [parentRow],
+      } = await client.query<{ id: string }>(
+        `insert into public.notifications
+           (company_id, type, channel, state, provider, provider_message_id, sent_at, created_at)
+         values
+           ($1, 'receipt', 'both', 'sent', 'twilio', 'SM1', now() - interval '1 hour', now() - interval '1 hour')
+         returning id`,
+        [fixture.A.id],
+      );
+      const {
+        rows: [childRow],
+      } = await client.query<{ id: string }>(
+        `insert into public.notifications
+           (company_id, type, channel, state, skip_reason, failure_reason, payload, created_at)
+         values
+           ($1, 'receipt', 'email', 'skipped', 'integration_hidden', 'Email paused: INTEGRATION_HIDDEN',
+            jsonb_build_object('split_from_notification_id', $2::text), now() - interval '1 hour')
+         returning id`,
+        [fixture.A.id, parentRow.id],
+      );
+
+      // Both-paused row: must NOT resume until BOTH email_resend and twilio are visible.
+      const {
+        rows: [bothPausedRow],
+      } = await client.query<{ id: string }>(
+        `insert into public.notifications
+           (company_id, type, channel, state, skip_reason, failure_reason, created_at)
+         values
+           ($1, 'receipt', 'both', 'skipped', 'integration_hidden', 'Both paused', now() - interval '1 hour')
+         returning id`,
+        [fixture.A.id],
+      );
+
+      // Show only email_resend: childRow resumes, parentRow stays sent, bothPausedRow stays skipped.
+      await client.query(
+        "select public.platform_set_integration_visibility('email_resend', true, $1)",
+        [fixture.A.users.admin.id],
+      );
+
+      await actAsSuperuser(client);
+      const { rows: afterEmailShow } = await client.query<{
+        id: string;
+        state: string;
+        skip_reason: string | null;
+        provider: string | null;
+      }>(
+        `select id, state::text as state, skip_reason, provider::text as provider
+           from public.notifications
+          where id = any($1::uuid[])`,
+        [[parentRow.id, childRow.id, bothPausedRow.id]],
+      );
+      const firstMap = new Map(afterEmailShow.map((r) => [r.id, r]));
+
+      expect(firstMap.get(childRow.id)).toMatchObject({
+        state: "queued",
+        skip_reason: null,
+      });
+      expect(firstMap.get(parentRow.id)).toMatchObject({
+        state: "sent",
+        provider: "twilio",
+      });
+      expect(firstMap.get(bothPausedRow.id)).toMatchObject({
+        state: "skipped",
+        skip_reason: "integration_hidden",
+      });
+
+      // Now show twilio too: bothPausedRow resumes.
+      await actAs(client, "service_role");
+      await client.query("select public.platform_set_integration_visibility('twilio', true, $1)", [
+        fixture.A.users.admin.id,
+      ]);
+
+      await actAsSuperuser(client);
+      const {
+        rows: [bothAfterTwilio],
+      } = await client.query<{ state: string; skip_reason: string | null }>(
+        `select state::text as state, skip_reason
+           from public.notifications
+          where id = $1`,
+        [bothPausedRow.id],
+      );
+      expect(bothAfterTwilio).toEqual({ state: "queued", skip_reason: null });
+    });
+  });
 });

@@ -115,19 +115,19 @@ Dokploy deploys code, never schema. Nothing applies `db/migrations/` for you, an
 
 ### Password write guard cutover (migrations 345-351)
 
-Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, and the new bundle needs 345-350. The new bundle must also never serve password writes without the trigger: a timed-out GoTrue update can commit after its permit and its hold ended, and without the trigger nothing stops it from overwriting a newer reset. So the cutover is a short maintenance window in which no app instance runs:
+IJARY runs as one Dokploy Compose project ([`stack.compose.yml`](stack.compose.yml)): `ijary-web`, `ijary-worker`, `ijary-auth` (GoTrue), and `ijary-db` (PostgreSQL) are services in that same stack, not separate Dokploy apps. Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, and the new bundle needs 345-350. The new bundle must also never serve password writes without the trigger: a timed-out GoTrue update can commit after its permit and its hold ended, and without the trigger nothing stops it from overwriting a newer reset. So the cutover is a short maintenance window in which no app instance runs:
 
-1. Before merging to `main`, pause Dokploy auto-deploy for the web and the worker apps. A merge with auto-deploy on ships the new bundle before its schema exists.
-2. Apply 345-350 and run `notify pgrst, 'reload schema';`. The previous release does not call these functions, so it keeps working.
-3. Merge to `main`. Build the new web and worker images without starting them, if Dokploy allows, to keep the window short.
-4. Stop the web app and the worker app, and wait until no container of either is left running. From here no process can call GoTrue's password update.
-5. Stop the auth (GoTrue) container and keep it stopped, so Kong has no Auth upstream and no password update can start from here. A password update GoTrue was still handling dies with its database connection, and Postgres rolls that transaction back. Then confirm nothing of GoTrue's is still open: `select count(*) from pg_stat_activity where usename = 'supabase_auth_admin' and state <> 'idle';` returns 0.
-6. Apply 351 and run `notify pgrst, 'reload schema';`.
-7. Start GoTrue again, then start the new web bundle and the new worker bundle.
+1. Before merging to `main`, pause the IJARY Compose project's auto-deploy setting in Dokploy and confirm no deployment is pending or running. A merge with auto-deploy on ships the new bundle before its schema exists.
+2. Apply 345-350 against `ijary-db` and run `notify pgrst, 'reload schema';`. The previous release does not call these functions, so it keeps working.
+3. Merge to `main`.
+4. Stop only `ijary-web` and `ijary-worker` (keeping `ijary-db` running for the migrations), and wait until no container of either is left running. From here no process can call GoTrue's password update.
+5. Stop `ijary-auth` (GoTrue) and keep it stopped, so Kong has no Auth upstream and no password update can start from here. A password update GoTrue was still handling dies with its database connection, and Postgres rolls that transaction back. Then confirm nothing of GoTrue's is still open: `select count(*) from pg_stat_activity where usename = 'supabase_auth_admin' and state <> 'idle';` returns 0.
+6. Apply 351 against `ijary-db` and run `notify pgrst, 'reload schema';`.
+7. Start `ijary-auth` again, and deploy the merged revision so `ijary-web` and `ijary-worker` run the new bundle.
 8. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
-9. Turn Dokploy auto-deploy back on.
+9. Re-enable the IJARY Compose project's auto-deploy setting in Dokploy only after the migrations are verified and the merged revision is deployed.
 
-Rollback uses the same window, in reverse: stop the web and worker apps, stop GoTrue and keep it stopped, confirm the same `pg_stat_activity` query returns 0, drop the trigger (`drop trigger if exists guard_password_write on auth.users;`), then start GoTrue again and the previous release. The previous release must never run with the trigger (it issues no permits, so every password change fails), and the new release must never run without it.
+Rollback uses the same window, in reverse: first pause the IJARY Compose project's auto-deploy setting in Dokploy and confirm no deployment is pending or running. Stop only `ijary-web`, `ijary-worker` and `ijary-auth` (keeping `ijary-db` running), confirm the same `pg_stat_activity` query returns 0, drop the trigger (`drop trigger if exists guard_password_write on auth.users;`), then start `ijary-auth` again and deploy the previous release. Keep the project's auto-deploy setting paused until the project's source revision is compatible with the rolled-back schema. The previous release must never run with the trigger (it issues no permits, so every password change fails), and the new release must never run without it.
 
 ## Backups
 

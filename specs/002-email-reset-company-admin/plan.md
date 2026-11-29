@@ -117,25 +117,28 @@ company B's event never touches company A's row; permanent bounce →
 review into 345, 348, 349 and 350; see the migration numbers above):
 
 - `public.password_reset_codes` (company-scoped): `id uuid pk`, `company_id
-  not null` FK companies, `user_id uuid null`, `audience text check in
-  ('staff','renter')`, `identifier_hash text not null`, `channel text null
-  check in ('email','whatsapp')`, `destination_hint text null`, `code_hash
-  text null`, `attempts int not null default 0`, `sends int not null default
-  0`, `expires_at timestamptz null`, `last_sent_at timestamptz null`,
+not null` FK companies, `user_id uuid null`, `audience text check in
+('staff','renter')`, `identifier_hash text not null`, `channel text null
+check in ('email','whatsapp')`, `destination_hint text null`, `code_hash
+text null`, `attempts int not null default 0`, `sends int not null default
+0`, `expires_at timestamptz null`, `last_sent_at timestamptz null`,
   `consumed_at`, `locked_at`, `client_ip text`, `created_at`. Forced RLS,
   `company_service` only (no `authenticated`/`anon` access); composite FK
   `(company_id, user_id)` → `profiles` when not null; indexes on
   `(company_id, user_id, created_at)` and `(company_id, client_ip,
-  created_at)`.
+created_at)`.
 - `public.platform_password_reset_codes`: same minus `company_id`/`audience`,
   `user_id` FK `auth.users` on delete cascade, `service_role` only; added to
   the platform allow-lists.
-- `public.consume_password_reset_code(p_id uuid, p_code_hash text)` and
-  `public.consume_platform_password_reset_code(...)`: atomic verify per spec
-  B5, returning `(status text, user_id uuid)` with status in
-  `ok|invalid|locked|expired|consumed`. Company version is `security invoker`
-  (runs as `company_service`, RLS scopes it); platform version executes for
-  `service_role` only.
+- `public.consume_password_reset_code(p_id uuid, p_code_hash text, p_client_ip text default null)`
+  and `public.consume_platform_password_reset_code(p_id uuid, p_code_hash text, p_client_ip text default null)`:
+  atomic verify per spec B5 (`p_client_ip` defaults to `null`, so the
+  two-argument call stays valid), returning `(status text, user_id uuid,
+attempt_id uuid)` with status in `ok|invalid|locked|expired|consumed|held`
+  (`held` on contention / active D7 hold; `attempt_id` is returned on `ok` and
+  needed to request the write permit, `null` otherwise). Company version is
+  `security invoker` (runs as `company_service`, RLS scopes it); platform
+  version executes for `service_role` only.
 - SQL tests: RLS isolation (company B cannot read/consume company A's row),
   5th wrong attempt locks, expiry, single use, platform table not readable by
   `authenticated`.
@@ -219,21 +222,21 @@ One round, `codex` `gpt-6.2-astra` effort medium, relay `--read-only`
 (sandbox enforced; tree verified unchanged against the baseline after the run).
 Amendments D1–D16 in the spec are binding and override earlier sections.
 
-| # | Finding | Sev | Verdict | Reason |
-|---|---------|-----|---------|--------|
-| 1 | Integration editors can intercept reset codes via own SMTP | P1 | partial | Owner decided codes go through the company option; mitigated by requiring `users.update` too (D1) instead of a platform-only sender. |
-| 2 | Evolution echo stores the code in the inbox | P1 | accept | D2: redact outbound template-marked echoes in webhook + history sync. |
-| 3 | Renter contact record is not proof of ownership | P1 | accept | D3: `profiles.email` / `profiles.phone` only. |
-| 4 | Decoy flow exposes existence (channel count, errors) | P1 | partial | D4: deterministic decoy channel sets + uniform ack. Owner requires hiding channels the account lacks, so a stable per-account set remains; stated in PR. |
-| 5 | Rate limits not atomic, decoys unlimited | P1 | accept | D5: advisory-locked reserve function over an append-only event log. Test-email limits keep audit counting (low-value race, admin-only). |
-| 6 | Other recovery credentials survive a reset | P1 | accept | D6. |
-| 7 | Code consumed though reset failed | P1 | partial | D7: compensate on GoTrue failure; post-change cleanup failures logged, not retried (password already changed; sessions revoke best-effort). |
-| 8 | Subscription immutability trigger blocks delete | P1 | accept | D8: scoped GUC bypass for non-API roles, inventory of all BEFORE DELETE guards. |
-| 9 | Sweep includes retained audit rows | P1 | accept | D9: explicit purge list + classification structure test. |
-| 10 | Identities lost / audit after commit | P1 | partial | D10: capture user ids first, audit inside the transaction. Durable storage-cleanup queue rejected: public files are removed before the delete (abort and keep the begin-deletion mark on failure); private files sit under an unreachable prefix and the slug is reserved, so they stay best-effort + logged. |
-| 11 | 344 default reroutes existing own senders | P2 | accept | D11 backfill. |
-| 12 | Partial rotation loses unchanged secret | P2 | accept | D12 atomic save with copy-forward. |
-| 13 | Mailbox bypasses sender policy | P2 | accept | D13. |
-| 14 | Switching drops delayed bounces | P2 | accept | D14. |
-| 15 | Platform layout redirects anonymous forgot page | P2 | accept | D15. |
-| 16 | Guards missing from acceptance | P2 | accept | D16. |
+| #   | Finding                                                    | Sev | Verdict | Reason                                                                                                                                                                                                                                                                                                        |
+| --- | ---------------------------------------------------------- | --- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Integration editors can intercept reset codes via own SMTP | P1  | partial | Owner decided codes go through the company option; mitigated by requiring `users.update` too (D1) instead of a platform-only sender.                                                                                                                                                                          |
+| 2   | Evolution echo stores the code in the inbox                | P1  | accept  | D2: redact outbound template-marked echoes in webhook + history sync.                                                                                                                                                                                                                                         |
+| 3   | Renter contact record is not proof of ownership            | P1  | accept  | D3: `profiles.email` / `profiles.phone` only.                                                                                                                                                                                                                                                                 |
+| 4   | Decoy flow exposes existence (channel count, errors)       | P1  | partial | D4: deterministic decoy channel sets + uniform ack. Owner requires hiding channels the account lacks, so a stable per-account set remains; stated in PR.                                                                                                                                                      |
+| 5   | Rate limits not atomic, decoys unlimited                   | P1  | accept  | D5: advisory-locked reserve function over an append-only event log. Test-email limits keep audit counting (low-value race, admin-only).                                                                                                                                                                       |
+| 6   | Other recovery credentials survive a reset                 | P1  | accept  | D6.                                                                                                                                                                                                                                                                                                           |
+| 7   | Code consumed though reset failed                          | P1  | partial | D7: compensate on GoTrue failure; post-change cleanup failures logged, not retried (password already changed; sessions revoke best-effort).                                                                                                                                                                   |
+| 8   | Subscription immutability trigger blocks delete            | P1  | accept  | D8: scoped GUC bypass for non-API roles, inventory of all BEFORE DELETE guards.                                                                                                                                                                                                                               |
+| 9   | Sweep includes retained audit rows                         | P1  | accept  | D9: explicit purge list + classification structure test.                                                                                                                                                                                                                                                      |
+| 10  | Identities lost / audit after commit                       | P1  | partial | D10: capture user ids first, audit inside the transaction. Durable storage-cleanup queue rejected: public files are removed before the delete (abort and keep the begin-deletion mark on failure); private files sit under an unreachable prefix and the slug is reserved, so they stay best-effort + logged. |
+| 11  | 344 default reroutes existing own senders                  | P2  | accept  | D11 backfill.                                                                                                                                                                                                                                                                                                 |
+| 12  | Partial rotation loses unchanged secret                    | P2  | accept  | D12 atomic save with copy-forward.                                                                                                                                                                                                                                                                            |
+| 13  | Mailbox bypasses sender policy                             | P2  | accept  | D13.                                                                                                                                                                                                                                                                                                          |
+| 14  | Switching drops delayed bounces                            | P2  | accept  | D14.                                                                                                                                                                                                                                                                                                          |
+| 15  | Platform layout redirects anonymous forgot page            | P2  | accept  | D15.                                                                                                                                                                                                                                                                                                          |
+| 16  | Guards missing from acceptance                             | P2  | accept  | D16.                                                                                                                                                                                                                                                                                                          |

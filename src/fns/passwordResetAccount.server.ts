@@ -14,12 +14,61 @@ import { signOutAuthUser } from "@/platform/authAdmin.server";
  * the emailed-link flow, instead of a second copy drifting from the first.
  */
 
+/** صيغة اسم المستخدم المعتمدة في `createAppUser`: من 3 إلى 64 محرفاً من الحروف والأرقام و`.` و`_` و`-`. */
+const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
+
+/** نتيجة بحث مفرد في `profiles`: المعرّف إن وُجد واحد، ووسم اللبس إن تعددت الصفوف. */
+interface AccountLookupResult {
+  id: string | null;
+  ambiguous: boolean;
+}
+
+/**
+ * يبحث عن معرّف حساب واحد في عمود نصي (`email` أو `username`)، أو يعيد التباساً عند التعدد.
+ *
+ * `username` and `email` are citext, so the match is case-insensitive in
+ * the database rather than by lowercasing here.
+ */
+async function lookupProfileByColumn(
+  db: SupabaseClient<Database>,
+  column: "email" | "username",
+  value: string,
+): Promise<AccountLookupResult> {
+  const { data, error } = await db.from("profiles").select("id").eq(column, value).limit(2);
+  if (error) throw new Error(`profiles lookup failed: ${error.message}`);
+  if (!data || data.length === 0) return { id: null, ambiguous: false };
+  if (data.length > 1) return { id: null, ambiguous: true };
+  return { id: data[0].id, ambiguous: false };
+}
+
+/**
+ * يبحث عن معرّف حساب واحد بآخر 8 أرقام من الجوال، أو يعيد التباساً عند التعدد.
+ *
+ * `phone` is free text, so the suffix comparison happens in SQL over a
+ * digits-only projection (`find_profiles_by_phone_digits`).
+ */
+async function lookupProfileByPhone(
+  db: SupabaseClient<Database>,
+  digits: string,
+): Promise<AccountLookupResult> {
+  const { data, error } = await db.rpc("find_profiles_by_phone_digits", { _digits: digits });
+  if (error) throw new Error(`find_profiles_by_phone_digits failed: ${error.message}`);
+  const matches = (data ?? []) as Array<{ id: string }>;
+  if (matches.length === 0) return { id: null, ambiguous: false };
+  if (matches.length > 1) return { id: null, ambiguous: true };
+  return { id: matches[0].id, ambiguous: false };
+}
+
 /**
  * يحدّد معرّف الحساب الذي يطابق المعرّف المكتوب داخل شركة المضيف فقط، أو null عند اللبس.
  *
  * Same contract as `findAccountEmail` in `signInWithIdentifier.ts`: a lookup
  * returning more than one row resolves to nothing, because picking one would
  * start a recovery for an account the person may not own.
+ * An input classified as a phone that also fits `USERNAME_PATTERN` (such as an
+ * all-digit username) checks both phone and username in parallel so found and
+ * not-found keep the same round trips, returning null if both match different
+ * profiles.
  */
 export async function resolveAccountId(
   db: SupabaseClient<Database>,
@@ -29,23 +78,25 @@ export async function resolveAccountId(
   const kind = classifyIdentifier(identifier);
 
   if (kind === "email" || kind === "username") {
-    // `username` and `email` are citext, so the match is case-insensitive in
-    // the database rather than by lowercasing here.
-    const column = kind === "email" ? "email" : "username";
-    const { data, error } = await db.from("profiles").select("id").eq(column, value).limit(2);
-    if (error) throw new Error(`profiles lookup failed: ${error.message}`);
-    return data?.length === 1 ? data[0].id : null;
+    const match = await lookupProfileByColumn(db, kind, value);
+    return match.ambiguous ? null : match.id;
   }
 
   const digits = nationalPhoneDigits(value);
   if (!digits) return null;
 
-  // `phone` is free text, so the suffix comparison happens in SQL over a
-  // digits-only projection (`find_profiles_by_phone_digits`).
-  const { data, error } = await db.rpc("find_profiles_by_phone_digits", { _digits: digits });
-  if (error) throw new Error(`find_profiles_by_phone_digits failed: ${error.message}`);
-  const matches = (data ?? []) as Array<{ id: string }>;
-  return matches.length === 1 ? matches[0].id : null;
+  if (!USERNAME_PATTERN.test(value)) {
+    const phoneMatch = await lookupProfileByPhone(db, digits);
+    return phoneMatch.ambiguous ? null : phoneMatch.id;
+  }
+
+  const [phoneMatch, usernameMatch] = await Promise.all([
+    lookupProfileByPhone(db, digits),
+    lookupProfileByColumn(db, "username", value),
+  ]);
+  if (phoneMatch.ambiguous || usernameMatch.ambiguous) return null;
+  if (phoneMatch.id && usernameMatch.id && phoneMatch.id !== usernameMatch.id) return null;
+  return phoneMatch.id ?? usernameMatch.id;
 }
 
 /** بيانات ملف المستخدم المطلوبة للتحقق من الشركة ووسم التغيير الإجباري. */

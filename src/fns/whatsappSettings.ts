@@ -246,7 +246,13 @@ export const whatsappStatus = createServerFn({ method: "GET" })
   });
 
 /**
- * يبدأ أو يجدّد اقتران واتساب عبر Evolution QR، ويجعله الطريقة النشطة للشركة.
+ * يبدأ أو يجدّد اقتران واتساب عبر Evolution QR، ويجعله الطريقة النشطة للشركة
+ * فقط عند وجود نتيجة قابلة للاستخدام: جلسة متصلة أو رمز QR يمكن مسحه.
+ *
+ * Evolution can answer `pairing` with neither an open session nor a QR code.
+ * Activating on that answer would switch the company off its working Cloud
+ * channel while the admin has nothing to scan, so the active method is left
+ * untouched and the raw result is returned as is.
  */
 export const whatsappStartQr = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -262,7 +268,12 @@ export const whatsappStartQr = createServerFn({ method: "POST" })
     const db = companyClient(companyId);
     const { connection } = await ensureEvolutionInstance(companyId);
     const qrResult = await fetchEvolutionQr(companyId);
-    await activateConnectionRow(db, connection.id, true);
+
+    const hasScannableQr = typeof qrResult.qr === "string" && qrResult.qr.length > 0;
+    if (qrResult.status === "connected" || hasScannableQr) {
+      await activateConnectionRow(db, connection.id, true);
+    }
+
     return qrResult;
   });
 

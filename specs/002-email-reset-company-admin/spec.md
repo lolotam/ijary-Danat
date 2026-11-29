@@ -251,21 +251,31 @@ still belongs to the company it started for; otherwise the page reads the
 company again, which supersedes every older load. Each save is numbered;
 only the latest save on the current draft may show its error or the saved
 notice or end the busy state, so an older save finishing late (after A, B,
-A and a new save) changes neither. If a refresh of a company whose form is
+A and a new save) changes neither; the saved notice also waits until no
+field edited while the save was pending is left unsaved. A save with no
+edited field sends no request and says there is nothing to save. If a refresh of a company whose form is
 already on screen fails, the form and the edits stay and a retryable error
 with a reload button is shown; only a company never loaded on the page gets
 the full-page error. Until a reload succeeds, save, suspend or activate,
 archive or restore, delete, retry and cancel the deletion are disabled,
-since the row on screen may be out of date. A change of locale does not
+since the row on screen may be out of date. A save refused with
+`COMPANY_UPDATE_CONFLICT` marks the row the same way at once, before its
+reload lands. The mark names the row (company id and `updatedAt`): leaving
+the company and coming back while its reload is pending keeps it, and only a
+load that succeeds clears it; the save handler checks it too. A change of locale does not
 reload the page or end a pending save.
 
 Writes are ordered on the server too: a save carries `expectedUpdatedAt`,
 the `updated_at` of the row the form was loaded from, and
-`platformUpdateCompany` updates only `where id = … and updated_at = …`
-(`set_updated_at` moves `updated_at` on every update). When no row matches,
-because another write landed first (an older save of the same page
-included), it refuses with `COMPANY_UPDATE_CONFLICT`, audits nothing, and the
-page reads the company again.
+`platformUpdateCompany` calls `platform_update_company` (migration 346,
+service_role only), which locks the row and changes it only while
+`updated_at` still equals that version (`set_updated_at` moves `updated_at`
+on every update). When it does not, because another write landed first (an
+older save of the same page included), it refuses with
+`COMPANY_UPDATE_CONFLICT`, audits nothing, and the page reads the company
+again. The edit and its `company.update` audit row are one transaction, so a
+failed audit leaves the row and its version unchanged. A request with no
+field still has its version checked and is not audited.
 
 ### C2. Archive (company with data)
 
@@ -450,8 +460,10 @@ tests assert that this function is the only `public` function that deletes from
   public-bucket files removed before the database delete through a fetch
   bounded by a 10-minute budget, aborting on failure with the mark kept; the
   final delete needs the exact token within its 15-minute lease; the attempt
-  ended afterwards only when every storage request was answered, otherwise
-  left open for the 24-hour stale timeout; retry and cancel refused while an
+  ended afterwards only when every removal request was confirmed with a 2xx
+  (`allRemovalsConfirmed()`), otherwise left open for the 24-hour stale
+  timeout, while a failed or aborted list or read, which changes no file,
+  does not keep it open; retry and cancel refused while an
   attempt is open; the company's names and slug locked while the mark is set;
   private-bucket files best-effort after commit, failures logged. Assumption,
   not verified against production: a storage backend that keeps working after

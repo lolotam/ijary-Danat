@@ -46,6 +46,30 @@ function sameCompanyId(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+/** صف شركة على الشاشة ثبت أنه قد يكون قديماً: فشلت إعادة قراءته، أو رُفض حفظه لأن الصف تغيّر. */
+type StaleRow = {
+  id: string;
+  updatedAt: string;
+  /** رسالة فشل إعادة القراءة مع زر إعادة المحاولة؛ `null` بعد رفض حفظ، فإعادة القراءة تبدأ وحدها. */
+  refreshError: string | null;
+};
+
+/**
+ * هل الصف المعروض هو نفسه الصف الذي ثبت أنه قد يكون قديماً؟
+ *
+ * The mark names the row (id and version), so leaving the company and coming
+ * back while its reload is pending keeps it; only a load that succeeds, and
+ * replaces or refreshes the row, clears it.
+ */
+function isStaleRow(stale: StaleRow | null, company: PlatformCompanyDetail | null): boolean {
+  return (
+    stale !== null &&
+    company !== null &&
+    sameCompanyId(stale.id, company.id) &&
+    stale.updatedAt === company.updatedAt
+  );
+}
+
 /**
  * صفحة شركة واحدة: بياناتها القابلة للتعديل، وحالتها وأرشفتها، وحساباتها،
  * ومنطقة حذفها النهائي.
@@ -74,11 +98,13 @@ export function PlatformCompanyDetailPage() {
   const [form, setForm] = useState<CompanyForm | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // A failed refresh of a company whose form is already on screen: the form
-  // and the admin's edits stay, with this message and a retry button.
-  const [refreshError, setRefreshError] = useState<string | null>(null);
+  // A failed refresh or a refused save of the company whose form is on
+  // screen: the form and the admin's edits stay, and every action waits for
+  // a reload that succeeds.
+  const [stale, setStale] = useState<StaleRow | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [nothingToSave, setNothingToSave] = useState(false);
   const [busy, setBusy] = useState(false);
   // `loadSequence` numbers every load started; `settledLoad` is the number of
   // the latest one whose answer the page has taken in.
@@ -96,6 +122,10 @@ export function PlatformCompanyDetailPage() {
   const editCount = useRef(0);
   // Numbers every save started; only the latest may report on the page.
   const saveSequence = useRef(0);
+  // The row on screen, read by a load that fails after the render it started in.
+  const companyRef = useRef(company);
+  companyRef.current = company;
+  const staleCompany = isStaleRow(stale, company);
 
   /** هل ما زالت شركة الرابط هي الشركة التي بدأت لها العملية؟ */
   const isRouteCompany = useCallback((id: string) => sameCompanyId(id, routeCompanyId.current), []);
@@ -137,15 +167,19 @@ export function PlatformCompanyDetailPage() {
             : formFromCompany(loaded),
         );
         setError(null);
-        setRefreshError(null);
+        setStale(null);
       } catch (cause) {
         if (!isCurrent()) return;
         const message = platformErrorMessage(t, cause);
+        const retained = companyRef.current;
         const formIsOwn =
-          draftCompanyId.current !== null && sameCompanyId(draftCompanyId.current, id);
+          draftCompanyId.current !== null &&
+          sameCompanyId(draftCompanyId.current, id) &&
+          retained !== null &&
+          sameCompanyId(retained.id, id);
         if (formIsOwn) {
           setError(null);
-          setRefreshError(message);
+          setStale({ id: retained.id, updatedAt: retained.updatedAt, refreshError: message });
         } else {
           setError(message);
         }
@@ -178,7 +212,7 @@ export function PlatformCompanyDetailPage() {
     setBusy(false);
     setSaveError(null);
     setSaved(false);
-    setRefreshError(null);
+    setNothingToSave(false);
     void loadRef.current(companyId);
   }, [companyId]);
 
@@ -188,6 +222,7 @@ export function PlatformCompanyDetailPage() {
     editedFields.current.set(field, editCount.current);
     setForm((current) => (current ? { ...current, [field]: value } : current));
     setSaved(false);
+    setNothingToSave(false);
   }
 
   /**
@@ -204,8 +239,10 @@ export function PlatformCompanyDetailPage() {
    * The answer is dropped, and the company read again, when the draft was
    * rebuilt since the save started (the route left the company and came back).
    * The save carries the loaded row's `updatedAt`; the server refuses it with
-   * `COMPANY_UPDATE_CONFLICT` once another write moved the row, and the page
-   * then reads the company again.
+   * `COMPANY_UPDATE_CONFLICT` once another write moved the row; the row is
+   * then marked stale at once and the page reads the company again. A save
+   * with no edited field sends nothing, and no save starts on a stale row.
+   * The saved notice waits until no field edited meanwhile is left unsaved.
    * Only the latest save on the current draft may set the error, the saved
    * notice or busy: an older save finishing late, after A, B, A and a new
    * save, must not end the new save's busy state or show its own error.
@@ -213,6 +250,7 @@ export function PlatformCompanyDetailPage() {
   async function handleSave(event: React.FormEvent) {
     event.preventDefault();
     if (!form || !company || !isRouteCompany(company.id) || company.deletionStartedAt) return;
+    if (staleCompany) return;
     const startedFor = companyId;
     const sent = new Map(editedFields.current);
     const loadAtStart = loadSequence.current;
@@ -226,6 +264,12 @@ export function PlatformCompanyDetailPage() {
       draftGeneration.current === generationAtStart;
 
     setSaveError(null);
+    if (sent.size === 0) {
+      setSaved(false);
+      setNothingToSave(true);
+      return;
+    }
+    setNothingToSave(false);
     if (!form.nameAr.trim() || !form.nameEn.trim()) {
       setSaveError(t("platformCompaniesUi.detail.error.nameRequired"));
       return;
@@ -258,15 +302,17 @@ export function PlatformCompanyDetailPage() {
       } else {
         void load(startedFor);
       }
-      if (isLatestSave()) setSaved(true);
+      // An edit typed while the save was in flight is still unsaved.
+      if (isLatestSave() && editedFields.current.size === 0) setSaved(true);
     } catch (cause) {
-      // The row moved on since this save's version: read it again, so the next
-      // save is built on what is stored now.
+      // The row moved on since this save's version: it is stale until a read
+      // of what is stored now succeeds, so the next save is built on that.
       if (
         isRouteCompany(startedFor) &&
         cause instanceof Error &&
         cause.message === COMPANY_UPDATE_CONFLICT
       ) {
+        setStale({ id: company.id, updatedAt: company.updatedAt, refreshError: null });
         void load(startedFor);
       }
       if (isLatestSave()) setSaveError(platformErrorMessage(t, cause));
@@ -293,9 +339,7 @@ export function PlatformCompanyDetailPage() {
   // page renders only while both name the same company. A reload of the same
   // company keeps the page on screen, so an open panel keeps its message.
   const loadedIsRouteCompany = company !== null && sameCompanyId(company.id, companyId);
-  // After a failed refresh the row on screen may be out of date, so every
-  // action that depends on its state waits for a reload that succeeds.
-  const staleCompany = refreshError !== null;
+  const refreshError = staleCompany ? stale?.refreshError : null;
 
   if (loading && !loadedIsRouteCompany) {
     return (
@@ -456,6 +500,11 @@ export function PlatformCompanyDetailPage() {
           {saveError ? (
             <p className="text-sm text-destructive" role="alert">
               {saveError}
+            </p>
+          ) : null}
+          {nothingToSave ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {t("platformCompaniesUi.detail.nothingToSave")}
             </p>
           ) : null}
           {saved ? (

@@ -39,7 +39,9 @@ function isRemoval(input: RequestInfo | URL, init: RequestInit | undefined): boo
  * still be deleting and the attempt must stay open in the database. A
  * failed list or read changes no file, so it fails the operation without
  * keeping the attempt open. A request refused before it was sent is not
- * counted, since nothing reached Storage.
+ * counted, since nothing reached Storage. The caller's own signal, from
+ * `init` or else from a `Request` input (as `fetch` reads it), still cancels
+ * the request: the budget signal is added to it, never put in its place.
  */
 export function createBoundedStorageFetch(
   deadline: number,
@@ -53,7 +55,8 @@ export function createBoundedStorageFetch(
     if (budget.signal.aborted || Date.now() >= deadline) {
       throw new Error(COMPANY_DELETION_ATTEMPT_EXPIRED);
     }
-    const signal = init?.signal ? AbortSignal.any([init.signal, budget.signal]) : budget.signal;
+    const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
+    const signal = callerSignal ? AbortSignal.any([callerSignal, budget.signal]) : budget.signal;
     const removal = isRemoval(input, init);
     let response: Response;
     try {

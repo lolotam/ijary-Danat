@@ -58,10 +58,8 @@ interface RecordedWrite {
  */
 function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
   writes: RecordedWrite[];
-  filters: Array<{ table: string; column: unknown; value: unknown }>;
 } {
   const writes: RecordedWrite[] = [];
-  const filters: Array<{ table: string; column: unknown; value: unknown }> = [];
   const outcomeFor = (key: string): QueryOutcome => responses[key] ?? { data: null, error: null };
 
   mocks.from.mockImplementation((table: string) => {
@@ -100,8 +98,6 @@ function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
           writeMethod = method;
           writes.push({ table, method, payload: args[0] });
         }
-        if (method === "eq" && writeMethod)
-          filters.push({ table, column: args[0], value: args[1] });
         return chain;
       });
     }
@@ -131,7 +127,7 @@ function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
     return { data: outcome.data ?? null, error: outcome.error ?? null };
   });
 
-  return { writes, filters };
+  return { writes };
 }
 
 /** يكتب الاختبار على الجدول نفسه أكثر من مرة؛ هذا يختار واحدة بعينها. */
@@ -390,53 +386,42 @@ describe("the platform company operations", () => {
   });
 
   describe("platformUpdateCompany", () => {
-    it("writes the new names and contact details", async () => {
+    it("sends only the edited fields, the loaded version and the admin to one database call", async () => {
       const { writes } = installFakeDatabase({
-        "companies:select": { data: COMPANY_ROW },
-        "companies:update": { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
+        platform_update_company: { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
       });
 
       const result = await platformUpdateCompany({
         companyId: COMPANY_ID,
         nameEn: "Acme Holding",
-        phone: "51234567",
+        phone: null,
         expectedUpdatedAt: LOADED_VERSION,
       });
 
       expect(result.nameEn).toBe("Acme Holding");
-      expect(writeTo(writes, "companies", "update")?.payload).toEqual({
-        name_en: "Acme Holding",
-        phone: "51234567",
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_update_company", {
+        p_company_id: COMPANY_ID,
+        p_expected_updated_at: LOADED_VERSION,
+        p_patch: { name_en: "Acme Holding", phone: null },
+        p_actor_id: ADMIN_ID,
       });
+      // The edit and its audit row are one database transaction, not two writes from here.
+      expect(writes).toEqual([]);
     });
 
-    it("writes one audit row carrying the state before and after", async () => {
-      const { writes } = installFakeDatabase({
-        "companies:select": { data: COMPANY_ROW },
-        "companies:update": { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
-      });
+    it("still sends a save with nothing to change, so the database checks its version", async () => {
+      installFakeDatabase({ platform_update_company: { data: COMPANY_ROW } });
 
-      await platformUpdateCompany({
-        companyId: COMPANY_ID,
-        nameEn: "Acme Holding",
-        expectedUpdatedAt: LOADED_VERSION,
-      });
+      await platformUpdateCompany({ companyId: COMPANY_ID, expectedUpdatedAt: LOADED_VERSION });
 
-      const audits = writes.filter((write) => write.table === "platform_audit_log");
-      expect(audits).toHaveLength(1);
-      expect(audits[0].payload).toMatchObject({
-        action: "company.update",
-        entity: "company",
-        entity_id: COMPANY_ID,
-        company_id: COMPANY_ID,
-        actor_id: ADMIN_ID,
-        before: { name_en: "Acme" },
-        after: { name_en: "Acme Holding" },
-      });
+      expect(mocks.rpc).toHaveBeenCalledWith(
+        "platform_update_company",
+        expect.objectContaining({ p_patch: {}, p_expected_updated_at: LOADED_VERSION }),
+      );
     });
 
     it("refuses a short name change, which the database freezes after the insert", async () => {
-      installFakeDatabase({ "companies:select": { data: COMPANY_ROW } });
+      installFakeDatabase();
 
       await expect(
         platformUpdateCompany({
@@ -445,18 +430,19 @@ describe("the platform company operations", () => {
           expectedUpdatedAt: LOADED_VERSION,
         }),
       ).rejects.toThrow(SLUG_IMMUTABLE);
+      expect(mocks.rpc).not.toHaveBeenCalledWith("platform_update_company", expect.anything());
     });
 
-    it("refuses a rename while the company's deletion runs, without database text, and audits nothing", async () => {
-      const { writes } = installFakeDatabase({
-        "companies:select": { data: COMPANY_ROW },
-        "companies:update": {
-          error: {
-            message:
-              "COMPANY_DELETION_IN_PROGRESS: the company name and link are locked while its deletion runs",
-          },
-        },
-      });
+    it.each([
+      ["COMPANY_UPDATE_CONFLICT", "COMPANY_UPDATE_CONFLICT"],
+      [
+        "COMPANY_DELETION_IN_PROGRESS: the company name and link are locked while its deletion runs",
+        "COMPANY_DELETION_IN_PROGRESS",
+      ],
+      ["COMPANY_NOT_FOUND", "COMPANY_NOT_FOUND"],
+      ['insert on "platform_audit_log" violates a check', "COMPANY_UPDATE_FAILED"],
+    ])("turns the database refusal %j into %s, with no database text", async (raised, code) => {
+      installFakeDatabase({ platform_update_company: { error: { message: raised } } });
 
       await expect(
         platformUpdateCompany({
@@ -464,43 +450,7 @@ describe("the platform company operations", () => {
           nameEn: "Acme Holding",
           expectedUpdatedAt: LOADED_VERSION,
         }),
-      ).rejects.toThrow(new Error("COMPANY_DELETION_IN_PROGRESS"));
-      expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
-    });
-
-    it("updates only the row version the form was loaded from", async () => {
-      const { filters } = installFakeDatabase({
-        "companies:select": { data: COMPANY_ROW },
-        "companies:update": { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
-      });
-
-      await platformUpdateCompany({
-        companyId: COMPANY_ID,
-        nameEn: "Acme Holding",
-        expectedUpdatedAt: LOADED_VERSION,
-      });
-
-      expect(filters).toEqual([
-        { table: "companies", column: "id", value: COMPANY_ID },
-        { table: "companies", column: "updated_at", value: LOADED_VERSION },
-      ]);
-    });
-
-    it("refuses an older save that reaches the row after a newer one, and audits nothing", async () => {
-      // The newer save moved `updated_at`, so the older one's version matches no row.
-      const { writes } = installFakeDatabase({
-        "companies:select": { data: COMPANY_ROW },
-        "companies:update": { data: null },
-      });
-
-      await expect(
-        platformUpdateCompany({
-          companyId: COMPANY_ID,
-          nameEn: "Acme Old",
-          expectedUpdatedAt: LOADED_VERSION,
-        }),
-      ).rejects.toThrow(new Error("COMPANY_UPDATE_CONFLICT"));
-      expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
+      ).rejects.toThrow(new Error(code));
     });
   });
 });

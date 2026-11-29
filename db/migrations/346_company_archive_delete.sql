@@ -32,6 +32,9 @@
 --     `platform_restore_company`: the row is locked, changed and its
 --     `company.archive` / `company.restore` audit row written in one
 --     transaction, so access never changes without its audit entry.
+--   - A name or contact edit runs as `platform_update_company`: the version
+--     check, the edit and its `company.update` audit row are one transaction,
+--     so a failed audit leaves the row and its version as they were.
 --   - Hard delete is allowed only for a suspended company with no business
 --     records. "Payments" covers payments, partial payments, deposits,
 --     insurance payments and refunds; concession invoices, payment requests,
@@ -65,6 +68,8 @@
 --     failure inside the block exits before `commit` and nothing is kept.
 --
 -- Rollback (roll back migration 347 first):
+--   drop function if exists public.platform_update_company(uuid, timestamptz, jsonb, uuid);
+--   drop function if exists public.company_details_snapshot(public.companies);
 --   drop function if exists public.platform_restore_company(uuid, uuid);
 --   drop function if exists public.platform_archive_company(uuid, text, uuid);
 --   drop function if exists public.company_lifecycle_snapshot(public.companies);
@@ -493,5 +498,103 @@ $$;
 revoke execute on function public.platform_restore_company(uuid, uuid)
   from public, anon, authenticated, company_service;
 grant execute on function public.platform_restore_company(uuid, uuid) to service_role;
+
+commit;
+
+------------------------------------------------------------
+-- 8. Company details update, atomic with its audit row
+------------------------------------------------------------
+
+-- Each definer function commits with its revoke, or not at all.
+begin;
+
+-- يبني لقطة اسم الشركة وبيانات الاتصال بها كما تُكتب في سجل تدقيق `company.update`.
+create or replace function public.company_details_snapshot(p_company public.companies)
+returns jsonb
+language sql
+immutable
+security invoker
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'name_ar', p_company.name_ar, 'name_en', p_company.name_en, 'status', p_company.status,
+    'email', p_company.email, 'phone', p_company.phone, 'whatsapp', p_company.whatsapp,
+    'address_ar', p_company.address_ar, 'address_en', p_company.address_en
+  );
+$$;
+
+revoke execute on function public.company_details_snapshot(public.companies)
+  from public, anon, authenticated, company_service;
+grant execute on function public.company_details_snapshot(public.companies) to service_role;
+
+-- يحدّث اسم الشركة وبيانات الاتصال بها بشرط نسخة الصف، ويكتب سجل `company.update` في المعاملة نفسها.
+--
+-- The locked row's `updated_at` must equal the version the form was loaded
+-- from (`set_updated_at` moves it on every update): of two saves on one
+-- version only the first lands, the other gets `COMPANY_UPDATE_CONFLICT`. A
+-- failed audit insert takes the edit with it, so the save can be retried.
+-- The patch holds only edited keys (JSON null is written); others are
+-- refused. An empty patch still checks the version, then returns the row
+-- with no audit row. The rename lock of `tg_companies_guard_platform_columns`
+-- applies.
+create or replace function public.platform_update_company(
+  p_company_id uuid,
+  p_expected_updated_at timestamptz,
+  p_patch jsonb,
+  p_actor_id uuid
+)
+returns public.companies
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_before public.companies%rowtype;
+  v_after public.companies%rowtype;
+  v_patch jsonb := coalesce(p_patch, '{}'::jsonb);
+begin
+  perform public.platform_require_actor(p_actor_id);
+  if jsonb_typeof(v_patch) <> 'object' or exists (
+    select 1 from jsonb_object_keys(v_patch) as k(key)
+     where k.key not in ('name_ar', 'name_en', 'email', 'phone', 'whatsapp', 'address_ar', 'address_en')
+  ) then
+    raise exception 'COMPANY_PATCH_INVALID' using errcode = '22023';
+  end if;
+
+  select * into v_before from public.companies where id = p_company_id for update;
+  if not found then
+    raise exception 'COMPANY_NOT_FOUND' using errcode = 'P0002';
+  end if;
+  if p_expected_updated_at is null or v_before.updated_at <> p_expected_updated_at then
+    raise exception 'COMPANY_UPDATE_CONFLICT' using errcode = '55000';
+  end if;
+  if v_patch = '{}'::jsonb then
+    return v_before;
+  end if;
+
+  update public.companies
+     set name_ar = case when v_patch ? 'name_ar' then v_patch ->> 'name_ar' else name_ar end,
+         name_en = case when v_patch ? 'name_en' then v_patch ->> 'name_en' else name_en end,
+         email = case when v_patch ? 'email' then v_patch ->> 'email' else email end,
+         phone = case when v_patch ? 'phone' then v_patch ->> 'phone' else phone end,
+         whatsapp = case when v_patch ? 'whatsapp' then v_patch ->> 'whatsapp' else whatsapp end,
+         address_ar = case when v_patch ? 'address_ar' then v_patch ->> 'address_ar' else address_ar end,
+         address_en = case when v_patch ? 'address_en' then v_patch ->> 'address_en' else address_en end
+   where id = p_company_id
+  returning * into v_after;
+
+  insert into public.platform_audit_log (actor_id, company_id, action, entity, entity_id, before, after)
+  values (
+    p_actor_id, p_company_id, 'company.update', 'company', p_company_id::text,
+    public.company_details_snapshot(v_before), public.company_details_snapshot(v_after)
+  );
+
+  return v_after;
+end;
+$$;
+
+revoke execute on function public.platform_update_company(uuid, timestamptz, jsonb, uuid)
+  from public, anon, authenticated, company_service;
+grant execute on function public.platform_update_company(uuid, timestamptz, jsonb, uuid) to service_role;
 
 commit;

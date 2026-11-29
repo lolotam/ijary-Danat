@@ -2676,6 +2676,18 @@ export interface Database {
         Args: { p_company_id: string; p_reason: string; p_actor_id: string };
         Returns: { company_id: string; status: CompanyStatus; archived_at: string | null };
       };
+      /** Migration 346 — يحدّث اسم الشركة وبيانات الاتصال بشرط نسخة الصف ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
+      platform_update_company: {
+        Args: {
+          p_company_id: string;
+          /** `updated_at` of the row the form was loaded from. */
+          p_expected_updated_at: string;
+          /** Only the edited keys of name_ar, name_en, email, phone, whatsapp, address_ar, address_en. */
+          p_patch: Json;
+          p_actor_id: string;
+        };
+        Returns: Database["public"]["Tables"]["companies"]["Row"];
+      };
       /** Migration 346 — يستعيد شركة مؤرشفة ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
       platform_restore_company: {
         Args: { p_company_id: string; p_actor_id: string };

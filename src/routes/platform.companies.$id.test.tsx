@@ -272,7 +272,12 @@ describe("the platform company page", () => {
 
   it("saves only the edited field and keeps another admin's change shown after a refresh", async () => {
     const companyA = suspendedCompany(COMPANY_A, "Acme");
-    const changedElsewhere = { ...companyA, phone: "+96550000000" };
+    // The other admin's write moved the row version past the one first loaded.
+    const changedElsewhere = {
+      ...companyA,
+      phone: "+96550000000",
+      updatedAt: "2026-01-03T00:00:00.654321+00:00",
+    };
     state.fetchPlatformCompany.mockResolvedValueOnce(companyA).mockResolvedValue(changedElsewhere);
     state.deletePlatformCompany.mockRejectedValue(new Error("COMPANY_STORAGE_CLEANUP_FAILED"));
     state.updatePlatformCompany.mockResolvedValue({ ...changedElsewhere, nameEn: "Acme Holding" });

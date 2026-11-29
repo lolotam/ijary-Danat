@@ -59,6 +59,7 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.detail.error.nameRequired":
     "Write the company's name in Arabic and in English before saving.",
   "platformCompaniesUi.detail.refreshRetry": "Reload the company",
+  "platformCompaniesUi.detail.nothingToSave": "There are no changes to save",
   "platformCompaniesUi.detail.saveLockedDuringDeletion":
     "The company's details cannot be saved while its deletion is in progress. Cancel the deletion first to edit them.",
 

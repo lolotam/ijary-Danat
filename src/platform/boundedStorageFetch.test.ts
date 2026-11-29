@@ -150,4 +150,18 @@ describe("createBoundedStorageFetch", () => {
 
     expect(requests.allRemovalsConfirmed()).toBe(false);
   });
+
+  it("keeps the signal of a Request input working when init carries none", async () => {
+    const base = silentFetch();
+    // A budget long enough that only the caller's cancel can end the request.
+    const requests = createBoundedStorageFetch(Date.now() + 60_000, base);
+    const caller = new AbortController();
+
+    const pending = requests.fetch(new Request(REMOVE_URL, { ...REMOVE, signal: caller.signal }));
+    caller.abort(new Error("CALLER_CANCELLED"));
+    await expect(pending).rejects.toThrow("CALLER_CANCELLED");
+    requests.close();
+
+    expect(requests.allRemovalsConfirmed()).toBe(false);
+  });
 });

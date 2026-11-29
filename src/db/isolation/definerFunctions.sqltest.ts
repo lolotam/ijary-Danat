@@ -52,6 +52,9 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // same transaction; executable by service_role only (migration 346).
   "platform_archive_company",
   "platform_restore_company",
+  // A name or contact edit of one named company, version-checked and audited
+  // in the same transaction; executable by service_role only (migration 346).
+  "platform_update_company",
 ]);
 
 interface DefinerRow {

@@ -60,6 +60,8 @@ export type CompanyRowRecord = {
 
 /** رمز رفض تعديل اسم شركة أو رابطها بعد بدء حذفها، كما ترفعه قاعدة البيانات. */
 const COMPANY_DELETION_IN_PROGRESS = "COMPANY_DELETION_IN_PROGRESS";
+/** أي فشل آخر في تحديث الشركة، برمز ثابت لا يحمل نص قاعدة البيانات. */
+const COMPANY_UPDATE_FAILED = "COMPANY_UPDATE_FAILED";
 
 /** أعمدة الشركة التي تقرأها اللوحة وتكتبها عمليات التحديث. */
 export const COMPANY_COLUMNS =
@@ -80,34 +82,6 @@ export function toCompanyRow(row: CompanyRowRecord): PlatformCompanyRow {
     addressEn: row.address_en,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-  };
-}
-
-/**
- * يبني حمولة سطر التدقيق من صف الشركة.
- *
- * The audit log records what changed in the database's own words — the column
- * names — so a row can be read without the screen that wrote it.
- */
-function companyAuditSnapshot(row: CompanyRowRecord): {
-  name_ar: string;
-  name_en: string;
-  status: CompanyStatus;
-  email: string | null;
-  phone: string | null;
-  whatsapp: string | null;
-  address_ar: string | null;
-  address_en: string | null;
-} {
-  return {
-    name_ar: row.name_ar,
-    name_en: row.name_en,
-    status: row.status,
-    email: row.email,
-    phone: row.phone,
-    whatsapp: row.whatsapp,
-    address_ar: row.address_ar,
-    address_en: row.address_en,
   };
 }
 
@@ -353,6 +327,14 @@ function companyPatchFromInput(
   return patch;
 }
 
+/** رموز رفض `platform_update_company` التي تصل اللوحة كما هي؛ أي فشل غيرها يصير رمزاً ثابتاً. */
+const UPDATE_COMPANY_ERROR_CODES = [
+  COMPANY_UPDATE_CONFLICT,
+  COMPANY_DELETION_IN_PROGRESS,
+  COMPANY_NOT_FOUND,
+  "PLATFORM_ACTOR_REQUIRED",
+] as const;
+
 /**
  * يحدّث اسم الشركة وبيانات الاتصال بها.
  *
@@ -363,11 +345,15 @@ function companyPatchFromInput(
  * progress the database refuses a rename (migration 346), and the refusal
  * becomes `COMPANY_DELETION_IN_PROGRESS`.
  *
- * The update applies only while `updated_at` still equals the version the
- * form was loaded from (`set_updated_at` moves it on every update), so two
- * saves built on the same version cannot both land: whichever reaches the
- * row second, an older one included, changes nothing and is refused with
- * `COMPANY_UPDATE_CONFLICT`, and nothing is audited.
+ * `platform_update_company` (migration 346) locks the row, checks that its
+ * `updated_at` still equals the version the form was loaded from, writes the
+ * edit and its `company.update` audit row in one transaction. Two saves on
+ * one version cannot both land: the second, an older one arriving last
+ * included, is refused with `COMPANY_UPDATE_CONFLICT`; and a failed audit
+ * undoes the edit, so a refused save never leaves a moved version behind.
+ * A request with nothing to change still checks the version and audits
+ * nothing. Any other database failure becomes one fixed message, so no
+ * database text reaches the response.
  */
 export async function platformUpdateCompany(input: {
   companyId: string;
@@ -388,55 +374,21 @@ export async function platformUpdateCompany(input: {
     throw new Error(SLUG_IMMUTABLE);
   }
 
-  const { data: company, error: lookupError } = await supabaseAdmin
-    .from("companies")
-    .select(COMPANY_COLUMNS)
-    .eq("id", update.companyId)
-    .maybeSingle();
-
-  if (lookupError) {
-    throw new Error(`company lookup failed: ${lookupError.message}`);
-  }
-  if (!company) {
-    throw new Error(COMPANY_NOT_FOUND);
-  }
-
-  const patch = companyPatchFromInput(update);
-  if (Object.keys(patch).length === 0) {
-    // Nothing changed, so nothing is audited: an audit row would claim a
-    // mutation that never happened.
-    return toCompanyRow(company);
-  }
-
-  const updated = await supabaseAdmin
-    .from("companies")
-    .update(patch)
-    .eq("id", update.companyId)
-    .eq("updated_at", update.expectedUpdatedAt)
-    .select(COMPANY_COLUMNS)
-    .maybeSingle();
-
-  if (updated.error?.message.includes(COMPANY_DELETION_IN_PROGRESS)) {
-    throw new Error(COMPANY_DELETION_IN_PROGRESS);
-  }
-  if (updated.error) {
-    throw new Error(`company update failed: ${updated.error.message}`);
-  }
-  if (!updated.data) {
-    throw new Error(COMPANY_UPDATE_CONFLICT);
-  }
-
-  await writePlatformAudit({
-    action: "company.update",
-    entity: "company",
-    entityId: update.companyId,
-    companyId: update.companyId,
-    actorId: admin.userId,
-    before: companyAuditSnapshot(company),
-    after: companyAuditSnapshot(updated.data),
+  const { data, error } = await supabaseAdmin.rpc("platform_update_company", {
+    p_company_id: update.companyId,
+    p_expected_updated_at: update.expectedUpdatedAt,
+    p_patch: companyPatchFromInput(update),
+    p_actor_id: admin.userId,
   });
 
-  return toCompanyRow(updated.data);
+  if (error) {
+    const code = UPDATE_COMPANY_ERROR_CODES.find((candidate) => error.message.includes(candidate));
+    throw new Error(code ?? COMPANY_UPDATE_FAILED);
+  }
+  if (!data) {
+    throw new Error(COMPANY_UPDATE_FAILED);
+  }
+  return toCompanyRow(data);
 }
 
 const getCompanySchema = z.object({ companyId: z.string().uuid() });

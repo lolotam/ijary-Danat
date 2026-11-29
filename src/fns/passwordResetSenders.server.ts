@@ -1,7 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { resolveEmailSender } from "@/fns/emailSender.server";
-import type { WhatsAppResetRoute } from "@/fns/passwordResetDestinations.server";
+import {
+  isResetCodeTemplate,
+  type WhatsAppResetRoute,
+} from "@/fns/passwordResetDestinations.server";
 import { brandNameFor, emailLogoFor } from "@/fns/publicBranding";
 import { readPublicBranding } from "@/fns/publicBranding.server";
 import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
@@ -191,8 +194,8 @@ export function prepareResetCodeWhatsApp(
  *
  * The same checks the provider senders run first (`requiredEnv`,
  * `resolveEvolutionCredentials`, `toInternationalDigits`), so a send that
- * passes them can only fail at the provider. A Cloud mapping without the
- * `code` parameter would deliver a reset message with no code in it.
+ * passes them can only fail at the provider. The template check is the one
+ * channel discovery applies (`isResetCodeTemplate`).
  */
 function preflightWhatsAppRoute(route: WhatsAppResetRoute, to: string): void {
   toInternationalDigits(to);
@@ -202,11 +205,8 @@ function preflightWhatsAppRoute(route: WhatsAppResetRoute, to: string): void {
   }
   requiredEnv(route.config, "phone_number_id_env");
   requiredEnv(route.config, "secret_env");
-  if (
-    route.mapping.provider_template_name &&
-    !route.mapping.provider_param_keys?.includes("code")
-  ) {
-    throw new Error("The reset WhatsApp template does not carry the code parameter.");
+  if (!isResetCodeTemplate(route.mapping)) {
+    throw new Error("The reset WhatsApp template is not mapped with the code parameter.");
   }
 }
 

@@ -145,7 +145,7 @@ describe("loadCompanyResetChannels", () => {
     });
   });
 
-  it("offers the Cloud API only with a mapped reset template", async () => {
+  it("offers the Cloud API only with a reset template mapped with the code", async () => {
     tables.provider_configs = [
       { provider: "whatsapp_cloud_api", is_enabled: true, config: {}, from_whatsapp: null },
     ];
@@ -153,8 +153,24 @@ describe("loadCompanyResetChannels", () => {
       whatsapp: null,
     });
 
+    // The sender refuses a template without `code`, so it is never offered.
     tables.notification_templates = [
-      { code: "password-reset-code", provider_template_name: "reset_code_v1" },
+      {
+        code: "password-reset-code",
+        provider_template_name: "reset_code_v1",
+        provider_param_keys: ["company_name"],
+      },
+    ];
+    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
+      whatsapp: null,
+    });
+
+    tables.notification_templates = [
+      {
+        code: "password-reset-code",
+        provider_template_name: "reset_code_v1",
+        provider_param_keys: ["code"],
+      },
     ];
     const { whatsapp } = await loadCompanyResetChannels(fakeDb(), COMPANY_ID);
 

@@ -170,13 +170,13 @@ describe("prepareResetCodeWhatsApp", () => {
       label: "a template without the code parameter",
       config: CLOUD_CONFIG,
       mapping: { provider_param_keys: ["company_name"] },
-      error: /does not carry the code/,
+      error: /not mapped with the code parameter/,
     },
     {
       label: "an unmapped template",
       config: CLOUD_CONFIG,
       mapping: { provider_template_name: null },
-      error: /No approved Meta template/,
+      error: /not mapped with the code parameter/,
     },
   ])("refuses $label before any provider call", ({ config, mapping, error }) => {
     vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "1234567890");

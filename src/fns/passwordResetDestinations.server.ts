@@ -46,6 +46,20 @@ export type WhatsAppResetRoute =
       mapping: ProviderTemplateMapping;
     };
 
+/**
+ * يقرر هل ربط قالب Cloud صالح لرسالة الاستعادة: اسم قالب معتمد مسجّل ومتغيّر `code` بين متغيّراته.
+ *
+ * Shared by channel discovery and the sender's preflight, so a channel that
+ * is offered is a channel the send accepts: a template without the code
+ * would deliver a reset message the user cannot use.
+ */
+export function isResetCodeTemplate(mapping: ProviderTemplateMapping): boolean {
+  return (
+    isMappedIdentifier(mapping.provider_template_name) &&
+    (mapping.provider_param_keys ?? []).includes("code")
+  );
+}
+
 /** القنوات التي تستطيع الشركة الإرسال عليها الآن. */
 export interface CompanyResetChannels {
   email: boolean;
@@ -164,7 +178,7 @@ async function companyWhatsAppRoute(
       .eq("code", RESET_CODE_TEMPLATE_CODE)
       .maybeSingle();
     if (mapping.error) throw new Error(`template mapping read failed: ${mapping.error.message}`);
-    if (!mapping.data || !isMappedIdentifier(mapping.data.provider_template_name)) return null;
+    if (!mapping.data || !isResetCodeTemplate(mapping.data)) return null;
     return {
       provider: "whatsapp_cloud_api",
       config: config.config,

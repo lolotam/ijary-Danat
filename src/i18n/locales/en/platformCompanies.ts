@@ -28,6 +28,8 @@ export const platformCompanies: Record<string, string> = {
     "The company cannot be deleted: it has contracts, invoices, payments, payment requests, expenses, salaries, or renter documents or messages. Archive it instead.",
   "platformCompanies.error.CONFIRM_NAME_MISMATCH":
     "The name you typed does not match the company name.",
+  "platformCompanies.error.COMPANY_UPDATE_CONFLICT":
+    "The company changed since this page loaded, so this edit was not saved. The company was reloaded: check the values and save again.",
   "platformCompanies.error.COMPANY_STORAGE_CLEANUP_FAILED":
     "Some of the company's public files could not be removed, and other public files may already be gone. The company was not deleted and its deletion is still in progress: retry or cancel the deletion. If an earlier file removal is unconfirmed, retry and cancel may stay unavailable for up to 24 hours.",
   "platformCompanies.error.COMPANY_DELETION_IN_PROGRESS":

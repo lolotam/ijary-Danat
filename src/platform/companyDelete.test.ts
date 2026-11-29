@@ -132,6 +132,14 @@ describe("the platform company deletion", () => {
         rpcs: ["rpc:platform_begin_company_deletion"],
       },
       {
+        scenario: "a remove request redirected with a 303",
+        storageFetch: async (_url: string, init: RequestInit) =>
+          new Response(null, { status: isRemove(init) && init.redirect === "manual" ? 303 : 200 }),
+        refusal: COMPANY_STORAGE_CLEANUP_FAILED,
+        attemptOpen: true,
+        rpcs: ["rpc:platform_begin_company_deletion"],
+      },
+      {
         scenario: "a list request still pending past the budget",
         storageFetch: async (_url: string, init: RequestInit) =>
           isRemove(init) ? new Response(null) : stall(init),

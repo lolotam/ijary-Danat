@@ -16,10 +16,15 @@ export interface BoundedStorageFetch {
  * هل الطلب طلب حذف ملفات، أي الطلب الوحيد الذي قد يظل يغيّر التخزين بعد أن يتوقف العميل عن انتظاره؟
  *
  * storage-js 2.117 sends `remove` as `DELETE /object/<bucket>` and `list` as
- * `POST /object/list/<bucket>`; only the first mutates Storage.
+ * `POST /object/list/<bucket>`; only the first mutates Storage. Its
+ * `_handleRequest` calls `fetcher(url, { method, ... })` with a URL string,
+ * and supabase-js 2.117 `fetchWithAuth` passes `(input, { ...init, headers })`
+ * on unchanged, so today the method is always in `init`. A `Request` input is
+ * still read, as `fetch` reads it, so a client change cannot hide a removal.
  */
-function isRemoval(init: RequestInit | undefined): boolean {
-  return (init?.method ?? "GET").toUpperCase() === "DELETE";
+function isRemoval(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
+  const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+  return method.toUpperCase() === "DELETE";
 }
 
 /**
@@ -27,7 +32,10 @@ function isRemoval(init: RequestInit | undefined): boolean {
  *
  * Every request is bounded by the deadline. A removal is confirmed only by a
  * 2xx: a 4xx or 5xx may come from a gateway in front of Storage, and an
- * aborted or cut-off request proves nothing, so in each case Storage may
+ * aborted or cut-off request proves nothing. A removal is sent with
+ * `redirect: "manual"`: a followed redirect would turn the DELETE into a GET
+ * whose 2xx says nothing about the files, so a 3xx counts as unconfirmed
+ * and fails the cleanup. In each of these cases Storage may
  * still be deleting and the attempt must stay open in the database. A
  * failed list or read changes no file, so it fails the operation without
  * keeping the attempt open. A request refused before it was sent is not
@@ -46,10 +54,14 @@ export function createBoundedStorageFetch(
       throw new Error(COMPANY_DELETION_ATTEMPT_EXPIRED);
     }
     const signal = init?.signal ? AbortSignal.any([init.signal, budget.signal]) : budget.signal;
-    const removal = isRemoval(init);
+    const removal = isRemoval(input, init);
     let response: Response;
     try {
-      response = await baseFetch(input, { ...init, signal });
+      response = await baseFetch(input, {
+        ...init,
+        signal,
+        ...(removal ? { redirect: "manual" } : {}),
+      });
     } catch (cause) {
       if (removal) unconfirmedRemovals += 1;
       throw cause;

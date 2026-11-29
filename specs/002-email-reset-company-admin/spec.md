@@ -254,7 +254,18 @@ notice or end the busy state, so an older save finishing late (after A, B,
 A and a new save) changes neither. If a refresh of a company whose form is
 already on screen fails, the form and the edits stay and a retryable error
 with a reload button is shown; only a company never loaded on the page gets
-the full-page error.
+the full-page error. Until a reload succeeds, save, suspend or activate,
+archive or restore, delete, retry and cancel the deletion are disabled,
+since the row on screen may be out of date. A change of locale does not
+reload the page or end a pending save.
+
+Writes are ordered on the server too: a save carries `expectedUpdatedAt`,
+the `updated_at` of the row the form was loaded from, and
+`platformUpdateCompany` updates only `where id = … and updated_at = …`
+(`set_updated_at` moves `updated_at` on every update). When no row matches,
+because another write landed first (an older save of the same page
+included), it refuses with `COMPANY_UPDATE_CONFLICT`, audits nothing, and the
+page reads the company again.
 
 ### C2. Archive (company with data)
 
@@ -339,7 +350,10 @@ p_actor_id)` runs the same checks under the row lock, then sets
    `public.platform_end_company_deletion_attempt(p_company_id, p_attempt_at)`,
    which clears `deletion_attempt_at` only while it still equals the token
    (the mark stays), but only when every removal request (storage-js
-   `remove`, `DELETE /object/<bucket>`) was answered with a 2xx. A removal
+   `remove`, `DELETE /object/<bucket>`, read from `init.method` or from a
+   `Request` input) was answered with a 2xx. Removals are sent with
+   `redirect: "manual"`, so a 3xx is not followed as a GET and counts as
+   unconfirmed. A removal
    aborted, cut off, or answered with any 4xx or 5xx (which a gateway in
    front of Storage may send) does not prove Storage stopped deleting, so
    that attempt is left open and expires after 24 hours. A failed list or

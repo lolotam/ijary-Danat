@@ -14,6 +14,14 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  button,
+  deferred,
+  settle,
+  suspendedCompany,
+  typeInto,
+} from "@/components/platform/companyDetailPage.testkit";
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const COMPANY_A = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -27,6 +35,7 @@ const state = vi.hoisted(() => ({
   updatePlatformCompany: vi.fn(),
   setPlatformCompanyStatus: vi.fn(),
   navigate: vi.fn(),
+  locale: "ar",
 }));
 
 /**
@@ -67,14 +76,24 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 vi.mock("@/i18n/provider", () => {
-  const value = {
-    t: (key: string) => key,
-    dir: "rtl",
-    locale: "ar",
-    toggle: vi.fn(),
-    setLocale: vi.fn(),
+  // One value per locale, as the provider gives a new `t` when the locale changes.
+  const values = new Map<string, Record<string, unknown>>();
+  const valueFor = (locale: string) => {
+    if (!values.has(locale)) {
+      values.set(locale, {
+        t: (key: string) => key,
+        dir: "rtl",
+        locale,
+        toggle: vi.fn(),
+        setLocale: vi.fn(),
+      });
+    }
+    return values.get(locale);
   };
-  return { useI18n: () => value, useOptionalI18n: () => value };
+  return {
+    useI18n: () => valueFor(state.locale),
+    useOptionalI18n: () => valueFor(state.locale),
+  };
 });
 
 vi.mock("@/platform/platformFns", () =>
@@ -98,40 +117,6 @@ vi.mock("@/platform/supportSessionFns", () => transport({}));
 
 const { PlatformCompanyDetailPage } = await import("./platform.companies.$id");
 
-/** يبني شركة موقوفة فارغة كما يعيدها الخادم. */
-function suspendedCompany(id: string, nameEn: string) {
-  return {
-    id,
-    slug: nameEn.toLowerCase(),
-    nameAr: `${nameEn}-ar`,
-    nameEn,
-    status: "suspended" as const,
-    email: null,
-    phone: null,
-    whatsapp: null,
-    addressAr: null,
-    addressEn: null,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    suspendedAt: "2026-01-02T00:00:00.000Z",
-    suspendedReason: "closing",
-    suspendedBy: null,
-    archivedAt: null,
-    archivedBy: null,
-    deletionStartedAt: null,
-  };
-}
-
-/** وعد يحله الاختبار متى شاء. */
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (cause: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -139,36 +124,6 @@ let root: Root;
 function showRoute(companyId: string): void {
   state.params = { id: companyId };
   act(() => root.render(<PlatformCompanyDetailPage />));
-}
-
-/** ينتظر استقرار التأثيرات والوعود بعد تفاعل. */
-async function settle(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-}
-
-/** آخر زر يحمل النص المطلوب. */
-function button(text: string): HTMLButtonElement {
-  const matches = [...document.querySelectorAll("button")].filter(
-    (candidate) => candidate.textContent?.trim() === text,
-  );
-  if (!matches.length) throw new Error(`No button "${text}"`);
-  return matches[matches.length - 1] as HTMLButtonElement;
-}
-
-/** يضع قيمة في حقل تحكمه React ويطلق حدث الإدخال. */
-function typeInto(selector: string, value: string): void {
-  const input = document.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement;
-  const prototype =
-    input instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(prototype, "value")!.set!;
-  act(() => {
-    setter.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
 }
 
 describe("the platform company page", () => {
@@ -192,6 +147,7 @@ describe("the platform company page", () => {
     state.updatePlatformCompany.mockReset();
     state.setPlatformCompanyStatus.mockReset();
     state.navigate.mockReset();
+    state.locale = "ar";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -336,6 +292,7 @@ describe("the platform company page", () => {
     expect(state.updatePlatformCompany).toHaveBeenCalledWith({
       companyId: COMPANY_A,
       nameEn: "Acme Holding",
+      expectedUpdatedAt: changedElsewhere.updatedAt,
     });
     const phone = document.querySelector("#platform-company-phone") as HTMLInputElement;
     expect(phone.value).toBe("+96550000000");
@@ -488,6 +445,77 @@ describe("the platform company page", () => {
     expect(state.fetchPlatformCompany.mock.calls.length).toBe(readsBefore + 1);
     expect(document.querySelector("[data-testid=company-refresh-error]")).toBeNull();
     expect(phone().value).toBe("+96551111111");
+  });
+
+  it("keeps every lifecycle action disabled after a failed refresh until a reload succeeds", async () => {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    state.fetchPlatformCompany
+      .mockResolvedValueOnce(companyA)
+      .mockRejectedValueOnce(new Error("REFRESH_FAILED"))
+      .mockResolvedValue(companyA);
+    state.deletePlatformCompany.mockRejectedValue(new Error("COMPANY_STORAGE_CLEANUP_FAILED"));
+    showRoute(COMPANY_A);
+    await settle();
+
+    // A failed delete reloads the company; that read fails.
+    await act(async () => button("platformCompaniesUi.delete.button").click());
+    await settle();
+    typeInto("#platform-company-delete-name", "Acme");
+    await act(async () => button("platformCompaniesUi.delete.confirm").click());
+    await settle();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await settle();
+
+    const lifecycle = [
+      "common.save",
+      "platformCompaniesUi.status.activate",
+      "platformCompaniesUi.archive.button",
+      "platformCompaniesUi.delete.button",
+    ];
+    expect(document.querySelector("[data-testid=company-refresh-error]")).not.toBeNull();
+    expect(lifecycle.map((text) => button(text).disabled)).toEqual(lifecycle.map(() => true));
+
+    await act(async () => button("platformCompaniesUi.detail.refreshRetry").click());
+    await settle();
+
+    expect(lifecycle.map((text) => button(text).disabled)).toEqual(lifecycle.map(() => false));
+  });
+
+  it("sends the loaded row version and reads the company again when the save conflicts", async () => {
+    const { companyA } = await showCompanyA();
+    state.updatePlatformCompany.mockRejectedValue(new Error("COMPANY_UPDATE_CONFLICT"));
+    const readsBefore = state.fetchPlatformCompany.mock.calls.length;
+
+    typeInto("#platform-company-name-en", "Acme Old");
+    await act(async () => button("common.save").click());
+    await settle();
+
+    expect(state.updatePlatformCompany).toHaveBeenCalledWith({
+      companyId: COMPANY_A,
+      nameEn: "Acme Old",
+      expectedUpdatedAt: companyA.updatedAt,
+    });
+    expect(state.fetchPlatformCompany.mock.calls.length).toBe(readsBefore + 1);
+    expect(document.body.textContent).toContain("COMPANY_UPDATE_CONFLICT");
+  });
+
+  it("keeps a pending save busy when the locale changes", async () => {
+    const { companyA } = await showCompanyA();
+    const pendingSave = deferred<typeof companyA>();
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+
+    typeInto("#platform-company-name-en", "Acme Holding");
+    await act(async () => button("common.save").click());
+    state.locale = "en";
+    showRoute(COMPANY_A);
+    await settle();
+
+    expect(button("common.save").disabled).toBe(true);
+    await act(async () => pendingSave.resolve({ ...companyA, nameEn: "Acme Holding" }));
+    await settle();
+    expect(button("common.save").disabled).toBe(false);
   });
 
   it("disables saving while the company's deletion is in progress", async () => {

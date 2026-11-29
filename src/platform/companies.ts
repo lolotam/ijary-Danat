@@ -7,6 +7,7 @@ import { parseServerInput } from "@/lib/parseServerInput";
 import { writePlatformAudit } from "@/platform/audit";
 import { deleteAuthUser } from "@/platform/authAdmin.server";
 import { COMPANY_NOT_FOUND, createPlatformStaffAccount } from "@/platform/companyStaffAccount";
+import { COMPANY_UPDATE_CONFLICT } from "@/platform/companyUpdateConflict";
 import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
 import { assertSlugAvailable, assertValidCompanySlug, SLUG_IMMUTABLE } from "@/platform/slug";
 
@@ -37,6 +38,8 @@ export type PlatformCompanyRow = {
   addressAr: string | null;
   addressEn: string | null;
   createdAt: string;
+  /** نسخة الصف: يغيّرها المشغّل `set_updated_at` مع كل تحديث، ويحملها الحفظ ليرفض كتابة أقدم. */
+  updatedAt: string;
 };
 
 /** صف الشركة الخام كما يقرأ من قاعدة البيانات. */
@@ -52,6 +55,7 @@ export type CompanyRowRecord = {
   address_ar: string | null;
   address_en: string | null;
   created_at: string;
+  updated_at: string;
 };
 
 /** رمز رفض تعديل اسم شركة أو رابطها بعد بدء حذفها، كما ترفعه قاعدة البيانات. */
@@ -59,7 +63,7 @@ const COMPANY_DELETION_IN_PROGRESS = "COMPANY_DELETION_IN_PROGRESS";
 
 /** أعمدة الشركة التي تقرأها اللوحة وتكتبها عمليات التحديث. */
 export const COMPANY_COLUMNS =
-  "id, slug, name_ar, name_en, status, email, phone, whatsapp, address_ar, address_en, created_at";
+  "id, slug, name_ar, name_en, status, email, phone, whatsapp, address_ar, address_en, created_at, updated_at";
 
 /** يحوّل صف الشركة الخام إلى الشكل الذي تعرضه اللوحة. */
 export function toCompanyRow(row: CompanyRowRecord): PlatformCompanyRow {
@@ -75,6 +79,7 @@ export function toCompanyRow(row: CompanyRowRecord): PlatformCompanyRow {
     addressAr: row.address_ar,
     addressEn: row.address_en,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -324,6 +329,8 @@ export const updateCompanySchema = z.object({
   addressAr: z.string().trim().max(240).optional().nullable(),
   addressEn: z.string().trim().max(240).optional().nullable(),
   slug: z.string().optional(),
+  /** `updatedAt` of the row the form was loaded from, passed back as read. */
+  expectedUpdatedAt: z.string().min(1).max(64),
 });
 
 /**
@@ -355,6 +362,12 @@ function companyPatchFromInput(
  * never reports a change that did not happen. While a deletion is in
  * progress the database refuses a rename (migration 346), and the refusal
  * becomes `COMPANY_DELETION_IN_PROGRESS`.
+ *
+ * The update applies only while `updated_at` still equals the version the
+ * form was loaded from (`set_updated_at` moves it on every update), so two
+ * saves built on the same version cannot both land: whichever reaches the
+ * row second, an older one included, changes nothing and is refused with
+ * `COMPANY_UPDATE_CONFLICT`, and nothing is audited.
  */
 export async function platformUpdateCompany(input: {
   companyId: string;
@@ -366,6 +379,7 @@ export async function platformUpdateCompany(input: {
   addressAr?: string | null;
   addressEn?: string | null;
   slug?: string;
+  expectedUpdatedAt: string;
 }): Promise<PlatformCompanyRow> {
   const admin = await requirePlatformAdmin();
   const update = parseServerInput(updateCompanySchema, input);
@@ -398,16 +412,18 @@ export async function platformUpdateCompany(input: {
     .from("companies")
     .update(patch)
     .eq("id", update.companyId)
+    .eq("updated_at", update.expectedUpdatedAt)
     .select(COMPANY_COLUMNS)
-    .single();
+    .maybeSingle();
 
   if (updated.error?.message.includes(COMPANY_DELETION_IN_PROGRESS)) {
     throw new Error(COMPANY_DELETION_IN_PROGRESS);
   }
-  if (updated.error || !updated.data) {
-    throw new Error(
-      `company update failed: ${updated.error?.message ?? "the update returned no row"}`,
-    );
+  if (updated.error) {
+    throw new Error(`company update failed: ${updated.error.message}`);
+  }
+  if (!updated.data) {
+    throw new Error(COMPANY_UPDATE_CONFLICT);
   }
 
   await writePlatformAudit({

@@ -139,9 +139,18 @@ describe("the platform server-function wrappers", () => {
     ],
     [
       "updates a company",
-      () => updatePlatformCompany({ companyId: COMPANY_ID, nameEn: "Acme Holding" }),
+      () =>
+        updatePlatformCompany({
+          companyId: COMPANY_ID,
+          nameEn: "Acme Holding",
+          expectedUpdatedAt: "2026-01-01T00:00:00.123456+00:00",
+        }),
       "platformUpdateCompany",
-      { companyId: COMPANY_ID, nameEn: "Acme Holding" },
+      {
+        companyId: COMPANY_ID,
+        nameEn: "Acme Holding",
+        expectedUpdatedAt: "2026-01-01T00:00:00.123456+00:00",
+      },
     ],
     [
       "changes the status of a company",

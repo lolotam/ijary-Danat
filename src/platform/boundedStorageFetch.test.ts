@@ -48,6 +48,33 @@ describe("createBoundedStorageFetch", () => {
     },
   );
 
+  it("counts a failed removal passed as a Request object as unconfirmed", async () => {
+    const base = vi.fn(async () => new Response(null, { status: 503 }));
+    const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
+
+    await requests.fetch(new Request(REMOVE_URL, REMOVE));
+    requests.close();
+
+    expect(requests.allRemovalsConfirmed()).toBe(false);
+  });
+
+  it("sends a removal without following redirects and counts a 303 as unconfirmed", async () => {
+    const base = vi.fn(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Response(null, {
+          status: init?.redirect === "manual" ? 303 : 200,
+          headers: { Location: "https://storage.example.test/elsewhere" },
+        }),
+    );
+    const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
+
+    const response = await requests.fetch(REMOVE_URL, REMOVE);
+    requests.close();
+
+    expect(response.status).toBe(303);
+    expect(requests.allRemovalsConfirmed()).toBe(false);
+  });
+
   it("does not count a failed list against the removals", async () => {
     const base = vi.fn(async () => new Response(null, { status: 503 }));
     const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);

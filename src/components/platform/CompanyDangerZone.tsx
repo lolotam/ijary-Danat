@@ -33,6 +33,8 @@ export interface CompanyDangerZoneProps {
   onDeleted: () => void;
   /** يُستدعى بعد حذف فشل أو إلغاء حذف، لتعيد الصفحة قراءة الشركة وعلامة حذفها. */
   onChanged: () => void;
+  /** يعطّل الحذف وإعادته وإلغاءه ما دامت الصفحة لا تعرف حالة الشركة الحالية (فشلت آخر قراءة). */
+  disabled?: boolean;
 }
 
 /** أنواع السجلات التي تمنع الحذف، بترتيب عرضها. */
@@ -85,6 +87,7 @@ export function CompanyDangerZone({
   refreshKey,
   onDeleted,
   onChanged,
+  disabled = false,
 }: CompanyDangerZoneProps) {
   const { t } = useI18n();
   const [deletion, setDeletion] = useState<CompanyDeletionState | null>(null);
@@ -203,7 +206,7 @@ export function CompanyDangerZone({
       <div className="flex flex-wrap gap-2">
         <AlertDialog open={open} onOpenChange={handleOpenChange}>
           <AlertDialogTrigger asChild>
-            <Button variant="destructive" disabled={!canDelete || busy}>
+            <Button variant="destructive" disabled={!canDelete || busy || disabled}>
               {inProgress
                 ? t("platformCompaniesUi.delete.retry")
                 : t("platformCompaniesUi.delete.button")}
@@ -242,7 +245,7 @@ export function CompanyDangerZone({
               <Button
                 variant="destructive"
                 onClick={() => void handleConfirm()}
-                disabled={busy || !nameMatches}
+                disabled={busy || !nameMatches || disabled}
               >
                 {busy
                   ? t("platformCompaniesUi.status.busy")
@@ -253,7 +256,11 @@ export function CompanyDangerZone({
         </AlertDialog>
 
         {inProgress ? (
-          <Button variant="outline" disabled={busy} onClick={() => void handleCancelDeletion()}>
+          <Button
+            variant="outline"
+            disabled={busy || disabled}
+            onClick={() => void handleCancelDeletion()}
+          >
             {t("platformCompaniesUi.delete.cancelDeletion")}
           </Button>
         ) : null}

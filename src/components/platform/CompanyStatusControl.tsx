@@ -23,6 +23,8 @@ export interface CompanyStatusControlProps {
   status: CompanyStatus;
   /** يُستدعى بعد نجاح التغيير، ليجدّد المشرف العام حالة الشركة. */
   onStatusChanged: (status: CompanyStatus) => void;
+  /** يعطّل الزر ونافذته ما دامت الصفحة لا تعرف حالة الشركة الحالية (فشلت آخر قراءة). */
+  disabled?: boolean;
 }
 
 /** أقل طول للسبب، كما تقبله العملية. */
@@ -42,6 +44,7 @@ export function CompanyStatusControl({
   companyId,
   status,
   onStatusChanged,
+  disabled = false,
 }: CompanyStatusControlProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -90,7 +93,7 @@ export function CompanyStatusControl({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button variant={status === "active" ? "destructive" : "outline"}>
+        <Button variant={status === "active" ? "destructive" : "outline"} disabled={disabled}>
           {status === "active"
             ? t("platformCompaniesUi.status.suspend")
             : t("platformCompaniesUi.status.activate")}
@@ -135,7 +138,7 @@ export function CompanyStatusControl({
           <AlertDialogCancel asChild>
             <Button variant="outline">{t("common.cancel")}</Button>
           </AlertDialogCancel>
-          <Button onClick={() => void handleConfirm()} disabled={busy}>
+          <Button onClick={() => void handleConfirm()} disabled={busy || disabled}>
             {busy ? t("platformCompaniesUi.status.busy") : t("platformCompaniesUi.status.confirm")}
           </Button>
         </AlertDialogFooter>

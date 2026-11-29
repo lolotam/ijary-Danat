@@ -20,6 +20,8 @@ export const platformCompanies: Record<string, string> = {
   "platformCompanies.error.COMPANY_NOT_EMPTY":
     "لا يمكن حذف الشركة: فيها عقود أو فواتير أو مدفوعات أو طلبات دفع أو مصروفات أو رواتب أو مستندات أو رسائل مستأجرين. أرشفها بدلاً من ذلك.",
   "platformCompanies.error.CONFIRM_NAME_MISMATCH": "الاسم المكتوب لا يطابق اسم الشركة.",
+  "platformCompanies.error.COMPANY_UPDATE_CONFLICT":
+    "تغيّرت بيانات الشركة منذ فتح الصفحة، فلم يُحفظ هذا التعديل. أُعيد تحميل الشركة: راجع القيم ثم احفظ مرة أخرى.",
   "platformCompanies.error.COMPANY_STORAGE_CLEANUP_FAILED":
     "تعذّر حذف بعض الملفات العامة للشركة، وقد تكون ملفات عامة أخرى حُذفت بالفعل. الشركة لم تُحذف وحذفها ما زال جارياً: أعد المحاولة أو ألغِ الحذف. إذا لم يتأكد حذف ملفات سابق، فقد تظل إعادة المحاولة والإلغاء غير متاحين لمدة تصل إلى 24 ساعة.",
   "platformCompanies.error.COMPANY_DELETION_IN_PROGRESS":

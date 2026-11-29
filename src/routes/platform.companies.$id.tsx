@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { useI18n } from "@/i18n/provider";
 import type { CompanyStatus } from "@/integrations/supabase/database.types";
 import type { PlatformCompanyDetail } from "@/platform/companies";
+import { COMPANY_UPDATE_CONFLICT } from "@/platform/companyUpdateConflict";
 import {
   fetchPlatformCompany,
   platformErrorMessage,
@@ -168,13 +169,18 @@ export function PlatformCompanyDetailPage() {
     [isRouteCompany, load],
   );
 
+  // The effect reads the latest `load` through a ref so that it runs only when
+  // the company changes: `load` changes with the locale (`t`), and rerunning
+  // the effect then would end a pending save's busy state.
+  const loadRef = useRef(load);
+  loadRef.current = load;
   useEffect(() => {
     setBusy(false);
     setSaveError(null);
     setSaved(false);
     setRefreshError(null);
-    void load(companyId);
-  }, [companyId, load]);
+    void loadRef.current(companyId);
+  }, [companyId]);
 
   /** يضع قيمة حقل واحد من نموذج التعديل ويعدّه تعديلاً لم يُحفظ. */
   function setField(field: CompanyFormField, value: string) {
@@ -197,6 +203,9 @@ export function PlatformCompanyDetailPage() {
    * before the save completed, so none of them can bring back an older value.
    * The answer is dropped, and the company read again, when the draft was
    * rebuilt since the save started (the route left the company and came back).
+   * The save carries the loaded row's `updatedAt`; the server refuses it with
+   * `COMPANY_UPDATE_CONFLICT` once another write moved the row, and the page
+   * then reads the company again.
    * Only the latest save on the current draft may set the error, the saved
    * notice or busy: an older save finishing late, after A, B, A and a new
    * save, must not end the new save's busy state or show its own error.
@@ -227,6 +236,7 @@ export function PlatformCompanyDetailPage() {
       const updated = await updatePlatformCompany({
         companyId,
         ...patchFromEditedFields(form, new Set(sent.keys())),
+        expectedUpdatedAt: company.updatedAt,
       });
       if (!isRouteCompany(startedFor)) return;
       if (draftGeneration.current !== generationAtStart) {
@@ -240,7 +250,9 @@ export function PlatformCompanyDetailPage() {
         const savedFields = new Set(sent.keys());
         const settledFields = [...savedFields].filter((field) => !editedFields.current.has(field));
         setCompany((current) =>
-          current ? { ...current, ...storedFields(updated, savedFields) } : current,
+          current
+            ? { ...current, ...storedFields(updated, savedFields), updatedAt: updated.updatedAt }
+            : current,
         );
         setForm((draft) => (draft ? withStoredFields(draft, updated, settledFields) : draft));
       } else {
@@ -248,6 +260,15 @@ export function PlatformCompanyDetailPage() {
       }
       if (isLatestSave()) setSaved(true);
     } catch (cause) {
+      // The row moved on since this save's version: read it again, so the next
+      // save is built on what is stored now.
+      if (
+        isRouteCompany(startedFor) &&
+        cause instanceof Error &&
+        cause.message === COMPANY_UPDATE_CONFLICT
+      ) {
+        void load(startedFor);
+      }
       if (isLatestSave()) setSaveError(platformErrorMessage(t, cause));
     } finally {
       if (isLatestSave()) setBusy(false);
@@ -272,6 +293,9 @@ export function PlatformCompanyDetailPage() {
   // page renders only while both name the same company. A reload of the same
   // company keeps the page on screen, so an open panel keeps its message.
   const loadedIsRouteCompany = company !== null && sameCompanyId(company.id, companyId);
+  // After a failed refresh the row on screen may be out of date, so every
+  // action that depends on its state waits for a reload that succeeds.
+  const staleCompany = refreshError !== null;
 
   if (loading && !loadedIsRouteCompany) {
     return (
@@ -446,7 +470,10 @@ export function PlatformCompanyDetailPage() {
           ) : null}
 
           <div>
-            <Button type="submit" disabled={busy || Boolean(company.deletionStartedAt)}>
+            <Button
+              type="submit"
+              disabled={busy || staleCompany || Boolean(company.deletionStartedAt)}
+            >
               {t("common.save")}
             </Button>
           </div>
@@ -465,12 +492,14 @@ export function PlatformCompanyDetailPage() {
                   companyId={companyId}
                   status={company.status}
                   onStatusChanged={(next) => handleStatusChanged(companyId, next)}
+                  disabled={staleCompany}
                 />
               )}
               <CompanyArchiveControl
                 companyId={companyId}
                 archived={company.archivedAt !== null}
                 onChanged={() => reloadAfterMutation(companyId)}
+                disabled={staleCompany}
               />
             </div>
           )}
@@ -490,6 +519,7 @@ export function PlatformCompanyDetailPage() {
         refreshKey={`${company.status}:${company.archivedAt ?? ""}:${company.deletionStartedAt ?? ""}`}
         onDeleted={() => handleDeleted(companyId)}
         onChanged={() => reloadAfterMutation(companyId)}
+        disabled={staleCompany}
       />
     </section>
   );

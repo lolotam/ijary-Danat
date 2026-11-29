@@ -23,6 +23,8 @@ export interface CompanyArchiveControlProps {
   archived: boolean;
   /** يُستدعى بعد نجاح الأرشفة أو الاستعادة، لتعيد الصفحة قراءة الشركة. */
   onChanged: () => void;
+  /** يعطّل الزر ونافذته ما دامت الصفحة لا تعرف حالة الشركة الحالية (فشلت آخر قراءة). */
+  disabled?: boolean;
 }
 
 /** أقصى طول لسبب الأرشفة، كما تقبله العملية. */
@@ -40,6 +42,7 @@ export function CompanyArchiveControl({
   companyId,
   archived,
   onChanged,
+  disabled = false,
 }: CompanyArchiveControlProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -81,7 +84,9 @@ export function CompanyArchiveControl({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button variant="outline">{t(`${prefix}.button`)}</Button>
+        <Button variant="outline" disabled={disabled}>
+          {t(`${prefix}.button`)}
+        </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
@@ -116,7 +121,7 @@ export function CompanyArchiveControl({
           <AlertDialogCancel asChild>
             <Button variant="outline">{t("common.cancel")}</Button>
           </AlertDialogCancel>
-          <Button onClick={() => void handleConfirm()} disabled={!canConfirm}>
+          <Button onClick={() => void handleConfirm()} disabled={!canConfirm || disabled}>
             {busy ? t("platformCompaniesUi.status.busy") : t(`${prefix}.confirm`)}
           </Button>
         </AlertDialogFooter>

@@ -58,8 +58,10 @@ interface RecordedWrite {
  */
 function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
   writes: RecordedWrite[];
+  filters: Array<{ table: string; column: unknown; value: unknown }>;
 } {
   const writes: RecordedWrite[] = [];
+  const filters: Array<{ table: string; column: unknown; value: unknown }> = [];
   const outcomeFor = (key: string): QueryOutcome => responses[key] ?? { data: null, error: null };
 
   mocks.from.mockImplementation((table: string) => {
@@ -98,6 +100,8 @@ function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
           writeMethod = method;
           writes.push({ table, method, payload: args[0] });
         }
+        if (method === "eq" && writeMethod)
+          filters.push({ table, column: args[0], value: args[1] });
         return chain;
       });
     }
@@ -127,7 +131,7 @@ function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
     return { data: outcome.data ?? null, error: outcome.error ?? null };
   });
 
-  return { writes };
+  return { writes, filters };
 }
 
 /** يكتب الاختبار على الجدول نفسه أكثر من مرة؛ هذا يختار واحدة بعينها. */
@@ -152,7 +156,11 @@ const COMPANY_ROW = {
   address_ar: null,
   address_en: null,
   created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-02T00:00:00.123456+00:00",
 };
+
+/** نسخة الصف التي حمّلتها الصفحة قبل الحفظ. */
+const LOADED_VERSION = COMPANY_ROW.updated_at;
 
 describe("the platform company operations", () => {
   beforeEach(() => {
@@ -392,6 +400,7 @@ describe("the platform company operations", () => {
         companyId: COMPANY_ID,
         nameEn: "Acme Holding",
         phone: "51234567",
+        expectedUpdatedAt: LOADED_VERSION,
       });
 
       expect(result.nameEn).toBe("Acme Holding");
@@ -407,7 +416,11 @@ describe("the platform company operations", () => {
         "companies:update": { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
       });
 
-      await platformUpdateCompany({ companyId: COMPANY_ID, nameEn: "Acme Holding" });
+      await platformUpdateCompany({
+        companyId: COMPANY_ID,
+        nameEn: "Acme Holding",
+        expectedUpdatedAt: LOADED_VERSION,
+      });
 
       const audits = writes.filter((write) => write.table === "platform_audit_log");
       expect(audits).toHaveLength(1);
@@ -426,7 +439,11 @@ describe("the platform company operations", () => {
       installFakeDatabase({ "companies:select": { data: COMPANY_ROW } });
 
       await expect(
-        platformUpdateCompany({ companyId: COMPANY_ID, slug: "another-name" }),
+        platformUpdateCompany({
+          companyId: COMPANY_ID,
+          slug: "another-name",
+          expectedUpdatedAt: LOADED_VERSION,
+        }),
       ).rejects.toThrow(SLUG_IMMUTABLE);
     });
 
@@ -442,8 +459,47 @@ describe("the platform company operations", () => {
       });
 
       await expect(
-        platformUpdateCompany({ companyId: COMPANY_ID, nameEn: "Acme Holding" }),
+        platformUpdateCompany({
+          companyId: COMPANY_ID,
+          nameEn: "Acme Holding",
+          expectedUpdatedAt: LOADED_VERSION,
+        }),
       ).rejects.toThrow(new Error("COMPANY_DELETION_IN_PROGRESS"));
+      expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
+    });
+
+    it("updates only the row version the form was loaded from", async () => {
+      const { filters } = installFakeDatabase({
+        "companies:select": { data: COMPANY_ROW },
+        "companies:update": { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
+      });
+
+      await platformUpdateCompany({
+        companyId: COMPANY_ID,
+        nameEn: "Acme Holding",
+        expectedUpdatedAt: LOADED_VERSION,
+      });
+
+      expect(filters).toEqual([
+        { table: "companies", column: "id", value: COMPANY_ID },
+        { table: "companies", column: "updated_at", value: LOADED_VERSION },
+      ]);
+    });
+
+    it("refuses an older save that reaches the row after a newer one, and audits nothing", async () => {
+      // The newer save moved `updated_at`, so the older one's version matches no row.
+      const { writes } = installFakeDatabase({
+        "companies:select": { data: COMPANY_ROW },
+        "companies:update": { data: null },
+      });
+
+      await expect(
+        platformUpdateCompany({
+          companyId: COMPANY_ID,
+          nameEn: "Acme Old",
+          expectedUpdatedAt: LOADED_VERSION,
+        }),
+      ).rejects.toThrow(new Error("COMPANY_UPDATE_CONFLICT"));
       expect(writes.filter((write) => write.table === "platform_audit_log")).toHaveLength(0);
     });
   });

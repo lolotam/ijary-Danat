@@ -25,16 +25,32 @@ export type EmailTestErrorCode = (typeof EMAIL_TEST_ERROR_CODES)[number];
 /** نتيجة إرسال بريد الاختبار كما تصل إلى المتصفح. */
 export type EmailTestResult = { ok: true } | { ok: false; error: EmailTestErrorCode };
 
+/** مراجعة إعدادات البريد كما يعيدها الخادم: الخيار وإصدارا صفّي المزوّدين. */
+export interface EmailTestRevision {
+  option: "platform" | "resend" | "smtp";
+  resend: number | null;
+  smtp: number | null;
+}
+
 /**
- * نتيجة بريد اختبار الشركة: عند النجاح تحمل المُرسِل الذي استُعمل فعلاً.
+ * نتيجة بريد اختبار الشركة: عند النجاح تحمل المُرسِل ومراجعة الإعدادات اللذين استُعملا فعلاً.
  *
  * The server resolves the sender itself at send time, which can differ from
- * the preview the card shows (another admin's save, a changed company email),
- * so the result names the sender it actually used.
+ * the preview the card shows (another admin's save, a rotated credential, a
+ * switched provider), so the result names the sender and the settings
+ * revision it actually used, and the card can say when that is not what it
+ * shows.
  */
 export type CompanyEmailTestResult =
-  | { ok: true; from: string; replyTo: string | null }
+  | { ok: true; from: string; replyTo: string | null; revision: EmailTestRevision }
   | { ok: false; error: EmailTestErrorCode };
+
+/**
+ * مفتاح نصّي لمراجعة إعدادات البريد، يتغيّر مع الخيار أو أي إصدار أسرار.
+ */
+export function emailRevisionKey(revision: EmailTestRevision): string {
+  return `${revision.option}:${revision.resend ?? ""}:${revision.smtp ?? ""}`;
+}
 
 /**
  * يعيد مفتاح الترجمة لرمز فشل بريد الاختبار، أو رسالة الفشل العامة لأي قيمة أخرى.

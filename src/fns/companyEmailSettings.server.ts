@@ -401,11 +401,17 @@ function resolveFailureCode(error: unknown): EmailTestErrorCode {
  * counted and audited like any other failed attempt.
  */
 async function deliverTestEmail(
+  db: ReturnType<typeof companyClient>,
   companyId: string,
   to: string,
 ): Promise<{ option?: "platform" | "resend" | "smtp"; result: CompanyEmailTestResult }> {
   let sender: Awaited<ReturnType<typeof resolveEmailSender>>;
+  let revision: Awaited<ReturnType<typeof readEmailSettingsRevision>>;
   try {
+    // Read just before resolving: a save landing in between labels the result
+    // with the older revision, so the card says it differs rather than
+    // presenting it as a test of the newer settings.
+    revision = await readEmailSettingsRevision(db, companyId);
     sender = await resolveEmailSender({ companyId, locale: "ar" });
   } catch (error) {
     return { result: { ok: false, error: resolveFailureCode(error) } };
@@ -430,7 +436,7 @@ async function deliverTestEmail(
     else await sendWithSmtp(message);
     return {
       option: sender.option,
-      result: { ok: true, from: provider.from, replyTo: sender.replyTo ?? null },
+      result: { ok: true, from: provider.from, replyTo: sender.replyTo ?? null, revision },
     };
   } catch (error) {
     return { option: sender.option, result: { ok: false, error: emailTestFailureCode(error) } };
@@ -440,7 +446,7 @@ async function deliverTestEmail(
 /**
  * يرسل رسالة اختبار متزامنة عبر خيار البريد المحفوظ للشركة، مع حدّ 5 رسائل في الساعة وتدقيق كل محاولة.
  *
- * Returns `{ ok, from, replyTo }` (the sender actually used) or a fixed
+ * Returns `{ ok, from, replyTo, revision }` (the sender and settings actually used) or a fixed
  * `EMAIL_TEST_*` code, never provider or database text. An outcome audit that fails to write is logged with a fixed
  * code and does not turn a delivered test into an error: the attempt itself is
  * already recorded by the reservation.
@@ -454,7 +460,7 @@ export async function sendCompanyTestEmailForCompany(
   const reservation = await reserveTestSlot(db, companyId, actorId, input.to);
   if ("error" in reservation) return { ok: false, error: reservation.error };
 
-  const { option, result } = await deliverTestEmail(companyId, input.to);
+  const { option, result } = await deliverTestEmail(db, companyId, input.to);
   const { error: auditError } = await db.rpc("write_audit", {
     p_action: "email_settings.test",
     p_entity_type: "company",

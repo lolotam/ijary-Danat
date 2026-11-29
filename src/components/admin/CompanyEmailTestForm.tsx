@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { sendCompanyTestEmail } from "@/fns/companyEmailSettings";
 import { useI18n } from "@/i18n/provider";
-import { emailTestErrorKey } from "@/lib/emailTestErrors";
+import { emailRevisionKey, emailTestErrorKey } from "@/lib/emailTestErrors";
 
 const testRecipientSchema = z.string().trim().email();
 
@@ -15,7 +15,7 @@ const testRecipientSchema = z.string().trim().email();
 type TestOutcome = {
   ok: boolean;
   message: string;
-  sender?: { from: string; replyTo: string | null };
+  sender?: { from: string; replyTo: string | null; revisionKey: string };
   key?: string;
 };
 
@@ -27,7 +27,10 @@ type TestOutcome = {
  * operation lock: `onSendStart` refuses a send while a save or reload runs.
  * A success names the From and Reply-To the server actually used, since the
  * card's preview can be stale (another admin's save, a changed company
- * email); a refetch therefore leaves it in place. `resultKey` changes when
+ * email); a refetch therefore leaves it in place. It also carries the settings
+ * revision it was sent with, and says so whenever that differs from the
+ * revision shown (a rotated credential or switched provider keeps the same
+ * addresses), rather than passing as a test of the displayed settings. `resultKey` changes when
  * this card saves or reloads settings, and that clears the result: it would
  * otherwise sit under the newly saved values it never tested. A send
  * remembers the generation it started in and its response is dropped once the
@@ -39,12 +42,15 @@ export function CompanyEmailTestForm({
   disabled,
   onSendStart,
   resultKey,
+  shownRevisionKey,
 }: {
   disabled?: boolean;
   /** يأخذ قفل البطاقة ويعيد دالة تحريره، أو null إن كانت عملية أخرى جارية. */
   onSendStart?: () => (() => void) | null;
   /** يتغيّر عند كل حفظ أو إعادة تحميل من البطاقة؛ تغيّره يمسح الناتج. */
   resultKey?: string;
+  /** مفتاح مراجعة الإعدادات المعروضة الآن، لتنبيه النتيجة إن أُرسلت بغيرها. */
+  shownRevisionKey?: string;
 }) {
   const { t } = useI18n();
   const [recipient, setRecipient] = useState("");
@@ -89,7 +95,11 @@ export function CompanyEmailTestForm({
           ? {
               ok: true,
               message: t("emailSender.test.success"),
-              sender: { from: response.from, replyTo: response.replyTo },
+              sender: {
+                from: response.from,
+                replyTo: response.replyTo,
+                revisionKey: emailRevisionKey(response.revision),
+              },
             }
           : { ok: false, message: t(emailTestErrorKey(response.error)) },
       );
@@ -138,6 +148,11 @@ export function CompanyEmailTestForm({
               {t("emailSender.from")}: <span dir="ltr">{shownResult.sender.from}</span>
               {" · "}
               {t("emailSender.replyTo")}: <span dir="ltr">{shownResult.sender.replyTo ?? "—"}</span>
+            </span>
+          ) : null}
+          {shownResult.sender && shownResult.sender.revisionKey !== shownRevisionKey ? (
+            <span className="mt-0.5 block text-amber-700">
+              {t("emailSender.test.otherSettings")}
             </span>
           ) : null}
         </p>

@@ -23,6 +23,7 @@ import {
 } from "@/fns/companyEmailSettings";
 import type { EmailSenderStatus } from "@/fns/emailSenderStatus";
 import { useI18n } from "@/i18n/provider";
+import { emailRevisionKey } from "@/lib/emailTestErrors";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 import { parseSmtpPort } from "@/lib/providers/types";
 
@@ -506,6 +507,7 @@ export function CompanyEmailSettingsCard({
                 disabled={busy}
                 onSendStart={startTest}
                 resultKey={String(settingsEpoch)}
+                shownRevisionKey={emailRevisionKey(status?.revision ?? NO_REVISION)}
               />
             ) : null}
 

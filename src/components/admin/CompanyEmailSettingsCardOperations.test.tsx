@@ -75,9 +75,19 @@ const NEWER_RESEND_STATUS: EmailSenderStatus = {
   revision: { option: "resend", resend: 4, smtp: null },
 };
 
-type SentResult = { ok: true; from: string; replyTo: string | null };
+type SentResult = {
+  ok: true;
+  from: string;
+  replyTo: string | null;
+  revision: EmailSenderStatus["revision"];
+};
 
-const SENT: SentResult = { ok: true, from: "billing@company.kw", replyTo: null };
+const SENT: SentResult = {
+  ok: true,
+  from: "billing@company.kw",
+  replyTo: null,
+  revision: RESEND_STATUS.revision,
+};
 
 let container: HTMLDivElement;
 let root: Root;
@@ -324,7 +334,12 @@ describe("CompanyEmailSettingsCard operations", () => {
       render({ status: NEWER_RESEND_STATUS });
       await settle();
       await act(async () =>
-        send.resolve({ ok: true, from: "newer@company.kw", replyTo: "office@company.kw" }),
+        send.resolve({
+          ok: true,
+          from: "newer@company.kw",
+          replyTo: "office@company.kw",
+          revision: NEWER_RESEND_STATUS.revision,
+        }),
       );
       await settle();
 
@@ -332,6 +347,24 @@ describe("CompanyEmailSettingsCard operations", () => {
       expect(result?.textContent).toContain(dictionaries.ar["emailSender.test.success"]);
       expect(result?.textContent).toContain("newer@company.kw");
       expect(result?.textContent).toContain("office@company.kw");
+      expect(result?.textContent).not.toContain(dictionaries.ar["emailSender.test.otherSettings"]);
+    });
+
+    it("flags a test result once the shown settings move to another revision", async () => {
+      await mount(RESEND_STATUS);
+      await type(inputById("company-email-test-to"), "owner@company.kw");
+      await act(async () => {
+        testForm().requestSubmit();
+      });
+      await settle();
+      const otherSettings = dictionaries.ar["emailSender.test.otherSettings"];
+      expect(container.textContent).not.toContain(otherSettings);
+
+      // Another admin rotates the credential; the addresses stay the same.
+      render({ status: { ...RESEND_STATUS, revision: { ...RESEND_STATUS.revision, resend: 4 } } });
+      await settle();
+      expect(container.textContent).toContain(dictionaries.ar["emailSender.test.success"]);
+      expect(container.textContent).toContain(otherSettings);
     });
 
     it("clears a test result when this card saves new settings", async () => {

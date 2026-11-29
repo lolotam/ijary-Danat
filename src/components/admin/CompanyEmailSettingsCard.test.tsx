@@ -128,6 +128,7 @@ describe("CompanyEmailSettingsCard", () => {
       ok: true,
       from: "billing@company.kw",
       replyTo: null,
+      revision: { option: "resend", resend: 3, smtp: null },
     });
   });
 

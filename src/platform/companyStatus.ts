@@ -14,8 +14,10 @@ import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
  * The reason is required in both directions, because a decision nobody can
  * explain is exactly the one a company cannot appeal afterwards.
  *
- * A company is never deleted: there is no delete grant on the table, and the
- * suspension columns are what take it out of reach (migration 254).
+ * Suspension, not deletion, is how a company with records is taken out of
+ * reach (migration 254). No role holds a delete grant on the table; an empty
+ * suspended company can only be removed through the audited
+ * `platform_delete_empty_company` function (migration 347).
  */
 
 /** أقل طول مقبول لسبب الإيقاف أو التفعيل. */
@@ -111,7 +113,34 @@ async function readCompanyStatusRow(companyId: string): Promise<CompanyStatusRow
 }
 
 /**
+ * قيود قاعدة البيانات التي تُبقي الشركة موقوفة: المؤرشفة، والتي بدأ حذفها (migration 346).
+ *
+ * An archived company whose deletion has started breaks both on activation,
+ * and Postgres names only one of them, so the name alone cannot say which.
+ */
+const REQUIRES_SUSPENDED_CONSTRAINT = /companies_(archived|deletion)_requires_suspended/;
+
+/**
+ * هل بدأ حذف الشركة الآن؟ يُقرأ من الصف بعد أن رفضت قاعدة البيانات تفعيلها.
+ */
+async function deletionHasStarted(companyId: string): Promise<boolean> {
+  const { data } = await supabaseAdmin
+    .from("companies")
+    .select("deletion_started_at")
+    .eq("id", companyId)
+    .maybeSingle();
+  return Boolean(data?.deletion_started_at);
+}
+
+/**
  * يكتب الحالة الجديدة على صف الشركة، ويعيد ما استقر عليه.
+ *
+ * Activating a company whose deletion has started is refused by a check
+ * constraint, not by a read here, so a deletion begun between the read and
+ * the write is refused too. When either suspension constraint refuses, the
+ * row is read again and the refusal becomes `COMPANY_DELETION_IN_PROGRESS`
+ * only if the deletion marker is set; a plain archived company is not a
+ * deletion in progress.
  */
 async function writeCompanyStatus(
   companyId: string,
@@ -124,6 +153,13 @@ async function writeCompanyStatus(
     .select(STATUS_COLUMNS)
     .single();
 
+  if (
+    error &&
+    REQUIRES_SUSPENDED_CONSTRAINT.test(error.message) &&
+    (await deletionHasStarted(companyId))
+  ) {
+    throw new Error("COMPANY_DELETION_IN_PROGRESS");
+  }
   if (error || !data) {
     throw new Error(
       `company status update failed: ${error?.message ?? "the update returned no row"}`,

@@ -27,3 +27,22 @@ export const supabaseAdmin = createClient<Database>(
     },
   },
 );
+
+/**
+ * ينشئ عميل تخزين بدور `service_role` يرسل طلباته عبر `fetch` المعطاة.
+ *
+ * The company deletion bounds every storage request of one attempt by its
+ * cleanup budget. `remove` in @supabase/storage-js 2.117 takes no abort
+ * signal (only `list` and the download calls do), so the bound has to sit in
+ * the client's fetch: supabase-js hands `global.fetch` to its StorageClient.
+ */
+export function createServiceStorageClient(fetchImpl: typeof fetch) {
+  return createClient<Database>(
+    url ?? "http://localhost:54321",
+    serviceRoleKey ?? "service-role-key",
+    {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: fetchImpl },
+    },
+  ).storage;
+}

@@ -251,6 +251,44 @@ The company detail page edits everything except `slug`: names, contact details
 input that carries one (`SLUG_IMMUTABLE`). The DB trigger
 `tg_guard_company_slug` remains the backstop.
 
+The form tracks which fields the admin edited. A refresh of the same company
+keeps the edited fields and shows the stored value of the others; a save sends
+only the edited fields (`platformUpdateCompany` patches only the fields a
+request names), so it cannot write back a value another admin changed since
+the page loaded. A save's answer is applied to the fields it sent only, and
+only when no load was in flight at its start or started since and the draft
+still belongs to the company it started for; otherwise the page reads the
+company again, which supersedes every older load. Each save is numbered;
+only the latest save on the current draft may show its error or the saved
+notice or end the busy state, so an older save finishing late (after A, B,
+A and a new save) changes neither; the saved notice also waits until no
+field edited while the save was pending is left unsaved. A save with no
+edited field sends no request and says there is nothing to save. If a refresh of a company whose form is
+already on screen fails, the form and the edits stay and a retryable error
+with a reload button is shown; only a company never loaded on the page gets
+the full-page error. Until a reload succeeds, save, suspend or activate,
+archive or restore, delete, retry and cancel the deletion are disabled,
+since the row on screen may be out of date. A save refused with
+`COMPANY_UPDATE_CONFLICT` marks the row it was built on the same way at
+once, before its reload lands, even if the route has left that company
+meanwhile; a late refusal never replaces the mark of a newer row on screen.
+The mark names the row (company id and `updatedAt`): leaving
+the company and coming back while its reload is pending keeps it, and only a
+load that succeeds clears it; the save handler checks it too. A change of locale does not
+reload the page or end a pending save.
+
+Writes are ordered on the server too: a save carries `expectedUpdatedAt`,
+the `updated_at` of the row the form was loaded from, and
+`platformUpdateCompany` calls `platform_update_company` (migration 346,
+service_role only), which locks the row and changes it only while
+`updated_at` still equals that version (`set_updated_at` moves `updated_at`
+on every update). When it does not, because another write landed first (an
+older save of the same page included), it refuses with
+`COMPANY_UPDATE_CONFLICT`, audits nothing, and the page reads the company
+again. The edit and its `company.update` audit row are one transaction, so a
+failed audit leaves the row and its version unchanged. A request with no
+field still has its version checked and is not audited.
+
 ### C2. Archive (company with data)
 
 New columns `companies.archived_at timestamptz`, `archived_by uuid` (FK
@@ -268,12 +306,17 @@ New columns `companies.archived_at timestamptz`, `archived_by uuid` (FK
 Allowed only when **all** hold:
 
 1. the company is suspended (archive or suspend first);
-2. it has no rows in `contracts`, `invoices`, `payments`;
-3. the super admin types the company name exactly (Arabic or English name,
-   trimmed) in the confirm dialog.
+2. it has no money or renter-history records, as counted by
+   `public.company_delete_blockers`: contracts, invoices (with non-draft
+   electricity charges), concession invoice links, payments (with partial
+   payments, deposits, insurance payments and refunds), payment requests,
+   expenses, salaries, and renter documents and messages;
+3. the super admin types the company name exactly (Arabic or English name)
+   in the confirm dialog. The text is sent as typed; only the database
+   compares it, after trimming spaces from both ends (`btrim`).
 
 Implementation: `public.platform_delete_empty_company(p_company_id uuid,
-p_confirm_name text)` — `security definer`, owned by the migration owner,
+p_confirm_name text, p_actor_id uuid, p_attempt_at timestamptz)` — `security definer`, owned by the migration owner,
 `execute` granted to `service_role` only, revoked from everyone else. In one
 transaction it re-checks the three conditions (locking the company row
 `for update`; every contract, invoice and payment row references
@@ -285,12 +328,81 @@ deletes every company-scoped row (all `public` tables with a `company_id`
 column, in an order that satisfies FKs), deletes the company's auth users
 (profiles of that company — staff and renters; never a platform admin), adds the
 slug to `reserved_slugs` so the URL is never reused, and deletes the
-`companies` row. Errors: `COMPANY_NOT_FOUND`, `COMPANY_NOT_SUSPENDED`,
-`COMPANY_NOT_EMPTY`, `CONFIRM_NAME_MISMATCH`.
+`companies` row. Errors: `PLATFORM_ACTOR_REQUIRED`, `COMPANY_NOT_FOUND`,
+`COMPANY_DELETION_NOT_STARTED`, `COMPANY_DELETION_ATTEMPT_EXPIRED`,
+`COMPANY_NOT_SUSPENDED`, `COMPANY_NOT_EMPTY`, `CONFIRM_NAME_MISMATCH`.
 
-Then the platform server function removes the company's storage objects under
-`companies/<company_id>/` best-effort and writes `writePlatformAudit` action
-`company.delete` with `before: { id, slug, name_ar, name_en }`.
+Storage is outside that transaction, so deletion has two phases
+(migration 347):
+
+1. `public.platform_begin_company_deletion(p_company_id, p_confirm_name,
+p_actor_id)` runs the same checks under the row lock, then sets
+   `companies.deletion_started_at` / `deletion_started_by` and audits
+   `company.delete_started`. It also opens an attempt: it stamps
+   `deletion_attempt_at` with `clock_timestamp()` read after the row lock
+   (never earlier than the previous stamp) and returns it as the attempt's
+   token. It refuses with `COMPANY_DELETION_BUSY` while another attempt is
+   open (`deletion_attempt_at` set and younger than
+   `public.company_deletion_stale_attempt()`, 24 hours). Calling it again on a
+   marked company with no open attempt re-checks, opens a new attempt and
+   changes nothing else (no second audit row). While the mark is set the company cannot be restored or
+   archived (both refuse with `COMPANY_DELETION_IN_PROGRESS`) or activated
+   (check constraints `companies_deletion_requires_suspended` and, for an
+   archived company, `companies_archived_requires_suspended`; the server reads
+   the mark again and reports `COMPANY_DELETION_IN_PROGRESS`). Its `id`,
+   `slug`, `name_ar` and `name_en` cannot change for any role, the platform
+   included (guard trigger, `COMPANY_DELETION_IN_PROGRESS`; the edit form's
+   save is disabled): the final delete compares the typed name again after
+   public files are gone, so a rename must not be able to make it refuse.
+2. The server function removes the public-bucket files under
+   `companies/<company_id>/` through a storage client made for the attempt.
+   Its `fetch` is bounded by the cleanup budget, 10 minutes from before begin
+   (`COMPANY_DELETION_CLEANUP_BUDGET_MS`): no request starts after it, and a
+   request still open then is aborted (storage-js `remove` takes no signal, so
+   the bound sits in the client's `global.fetch`; a caller's own signal still
+   cancels, and one already aborted rejects before sending, uncounted). Past the budget, also
+   checked again once cleanup returns and before the final delete, the
+   attempt fails with `COMPANY_DELETION_ATTEMPT_EXPIRED`: the company row is
+   not deleted, but public files may already have been removed. If any
+   removal or listing fails it stops
+   with `COMPANY_STORAGE_CLEANUP_FAILED`: the company is not deleted and the
+   mark stays. Some public files may already be gone.
+3. `platform_delete_empty_company` refuses an unmarked company
+   (`COMPANY_DELETION_NOT_STARTED`) and an attempt token (`p_attempt_at`, as
+   begin returned it) that is missing, not exactly the row's
+   `deletion_attempt_at`, or older than `public.company_deletion_attempt_lease()`
+   (15 minutes) by `clock_timestamp()` (`COMPANY_DELETION_ATTEMPT_EXPIRED`),
+   re-checks everything, and deletes as above, writing the `company.delete`
+   audit row in the same transaction.
+4. If the delete did not finish, the server then ends the attempt with
+   `public.platform_end_company_deletion_attempt(p_company_id, p_attempt_at)`,
+   which clears `deletion_attempt_at` only while it still equals the token
+   (the mark stays), but only when every removal request (storage-js
+   `remove`, `DELETE /object/<bucket>`, read from `init.method` or from a
+   `Request` input) was answered with a 2xx. Removals are sent with
+   `redirect: "manual"`, so a 3xx is not followed as a GET and counts as
+   unconfirmed. A removal
+   aborted, cut off, or answered with any 4xx or 5xx (which a gateway in
+   front of Storage may send) does not prove Storage stopped deleting, so
+   that attempt is left open and expires after 24 hours. A failed list or
+   read changes no file: it fails the attempt under the same budget but does
+   not keep it open. After a finished delete the row is gone and no end call
+   is made. A failure to end the attempt is logged, not reported.
+5. The private-bucket files are removed best-effort after commit; failures are
+   logged.
+
+`public.platform_cancel_company_deletion(p_company_id, p_actor_id)` clears the
+mark and the attempt and audits `company.delete_cancelled`; removed public
+files are not restored. It refuses with `COMPANY_DELETION_BUSY` while an
+attempt is open and younger than 24 hours (checked with `clock_timestamp()`
+after the row lock): the row lock does not cover storage calls, so that
+attempt may still be removing public files, and clearing the mark would let
+the company be restored or activated under it. The screen says the deletion
+is still running and to try cancelling again later. An attempt is closed only
+by its own end call or by the 24-hour stale timeout, so the final delete,
+which requires the open attempt's exact token, knows no cancel or restore
+happened since its begin. The 15-minute lease bounds how long one attempt may
+take to reach the final delete; the cleanup budget is 10 minutes.
 
 Audit survival: `platform_audit_log.company_id` keeps the id but its FK to
 `companies` is dropped, because `on delete set null` fires the
@@ -374,8 +486,19 @@ tests assert that this function is the only `public` function that deletes from
 - **D10 (C3).** The function captures the company's profile user ids first
   (excluding any `platform_admins` user), and writes the `company.delete`
   platform audit row (actor id passed in as `p_actor_id`) inside the same
-  transaction. Storage cleanup stays best-effort after commit and logs
-  failures.
+  transaction. Storage cleanup follows C3: a begin-deletion mark first, and
+  one open attempt at a time (its token is the `deletion_attempt_at` stamp);
+  public-bucket files removed before the database delete through a fetch
+  bounded by a 10-minute budget, aborting on failure with the mark kept; the
+  final delete needs the exact token within its 15-minute lease; the attempt
+  ended afterwards only when every removal request was confirmed with a 2xx
+  (`allRemovalsConfirmed()`), otherwise left open for the 24-hour stale
+  timeout, while a failed or aborted list or read, which changes no file,
+  does not keep it open; retry and cancel refused while an
+  attempt is open; the company's names and slug locked while the mark is set;
+  private-bucket files best-effort after commit, failures logged. Assumption,
+  not verified against production: a storage backend that keeps working after
+  the client stopped waiting finishes well within the 24-hour stale timeout.
 - **D11 (A3).** Migration 344 backfills existing companies: an enabled resend
   or smtp row with `secrets_version > 0` sets the option (the `is_primary` row
   wins; Resend on a tie) only when the resolver would use it (`ownRowUsable`):

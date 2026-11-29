@@ -53,11 +53,15 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.create.done": "تم",
 
   "platformCompaniesUi.detail.title": "بيانات الشركة",
-  "platformCompaniesUi.detail.slugReadOnly": "لا يُغيَّر المعرّف المختصر بعد إنشاء الشركة.",
+  "platformCompaniesUi.detail.slugReadOnly": "رابط الشركة لا يتغير",
   "platformCompaniesUi.detail.suspendedAt": "وقت الإيقاف",
   "platformCompaniesUi.detail.suspendedReason": "سبب الإيقاف",
   "platformCompaniesUi.detail.error.nameRequired":
     "اكتب اسم الشركة بالعربية والإنجليزية قبل الحفظ.",
+  "platformCompaniesUi.detail.refreshRetry": "أعد تحميل الشركة",
+  "platformCompaniesUi.detail.nothingToSave": "لا توجد تعديلات لحفظها",
+  "platformCompaniesUi.detail.saveLockedDuringDeletion":
+    "لا يمكن حفظ بيانات الشركة وحذفها جارٍ. ألغِ الحذف أولاً إن أردت تعديلها.",
 
   "platformCompaniesUi.status.suspend": "إيقاف الشركة",
   "platformCompaniesUi.status.activate": "إعادة التفعيل",
@@ -71,6 +75,44 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.status.reasonInvalid": "اكتب سبباً لا يقل عن 3 محارف.",
   "platformCompaniesUi.status.confirm": "تأكيد",
   "platformCompaniesUi.status.busy": "جارٍ التنفيذ…",
+
+  "platformCompaniesUi.filter.archived": "المؤرشفة",
+  "platformCompaniesUi.status.archived": "مؤرشفة",
+
+  "platformCompaniesUi.archive.button": "أرشفة",
+  "platformCompaniesUi.archive.title": "أرشفة الشركة",
+  "platformCompaniesUi.archive.body":
+    "تُوقَف الشركة وتختفي من قائمة الشركات، وتبقى كل بياناتها. يمكن استعادتها لاحقاً.",
+  "platformCompaniesUi.archive.reason": "سبب الأرشفة",
+  "platformCompaniesUi.archive.reasonHint": "حتى 500 محرف، ويُكتب في سجل تدقيق المنصة.",
+  "platformCompaniesUi.archive.confirm": "أرشفة",
+  "platformCompaniesUi.restore.button": "استعادة",
+  "platformCompaniesUi.restore.title": "استعادة الشركة",
+  "platformCompaniesUi.restore.body": "تعود الشركة نشطة إلى قائمة الشركات بكل بياناتها كما هي.",
+  "platformCompaniesUi.restore.confirm": "استعادة",
+  "platformCompaniesUi.archive.archivedAt": "وقت الأرشفة",
+
+  "platformCompaniesUi.delete.title": "حذف الشركة نهائياً",
+  "platformCompaniesUi.delete.body":
+    "يحذف الشركة وكل حساباتها وبياناتها وملفاتها ولا يمكن التراجع عنه. بعد التأكيد لا يمكن استعادة الشركة ولا تفعيلها، وتُحذف الملفات العامة أولاً. إن تعذّر حذف بعضها فقد تكون ملفات عامة أخرى حُذفت بالفعل، ويمكنك إعادة المحاولة أو إلغاء الحذف. رابط الشركة يبقى محجوزاً.",
+  "platformCompaniesUi.delete.button": "حذف الشركة نهائياً",
+  "platformCompaniesUi.delete.blocked":
+    "لا يمكن الحذف: الحذف متاح فقط لشركة موقوفة لا تحمل عقوداً ولا فواتير ولا مدفوعات ولا طلبات دفع ولا مصروفات ولا رواتب ولا مستندات أو رسائل مستأجرين. أوقف الشركة أو أرشفها أولاً.",
+  "platformCompaniesUi.delete.contracts": "العقود",
+  "platformCompaniesUi.delete.invoices": "الفواتير",
+  "platformCompaniesUi.delete.concessionInvoices": "فواتير الامتيازات",
+  "platformCompaniesUi.delete.payments": "المدفوعات",
+  "platformCompaniesUi.delete.paymentRequests": "طلبات الدفع",
+  "platformCompaniesUi.delete.expenses": "المصروفات",
+  "platformCompaniesUi.delete.salaries": "الرواتب",
+  "platformCompaniesUi.delete.renterHistory": "مستندات ورسائل المستأجرين",
+  "platformCompaniesUi.delete.inProgressTitle": "حذف الشركة جارٍ ولم يكتمل",
+  "platformCompaniesUi.delete.inProgressBody":
+    "بدأ حذف هذه الشركة ولم يكتمل، فقد تكون بعض ملفاتها العامة حُذفت بالفعل. لا يمكن استعادتها ولا تفعيلها حتى تعيد محاولة الحذف أو تلغيه. الإلغاء لا يعيد الملفات المحذوفة.",
+  "platformCompaniesUi.delete.retry": "إعادة محاولة الحذف",
+  "platformCompaniesUi.delete.cancelDeletion": "إلغاء الحذف",
+  "platformCompaniesUi.delete.confirmLabel": "اكتب اسم الشركة بالعربية أو الإنجليزية للتأكيد",
+  "platformCompaniesUi.delete.confirm": "حذف نهائياً",
 
   "platformCompaniesUi.users.title": "حسابات الشركة",
   "platformCompaniesUi.users.create": "حساب جديد",

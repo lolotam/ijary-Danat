@@ -10,7 +10,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useI18n } from "@/i18n/provider";
-import type { PlatformCompanySummary } from "@/platform/companies";
+import type { PlatformCompanySummary } from "@/platform/companyList";
 
 /** ما يعرضه جدول الشركات. */
 export interface CompaniesTableProps {

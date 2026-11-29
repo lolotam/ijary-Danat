@@ -5,13 +5,12 @@ import { supabase } from "@/integrations/supabase/client";
 import { parseServerInput } from "@/lib/parseServerInput";
 import {
   createCompanySchema,
-  listCompaniesSchema,
   platformCreateCompany,
   platformGetCompany,
-  platformListCompanies,
   platformUpdateCompany,
   updateCompanySchema,
 } from "@/platform/companies";
+import { listCompaniesSchema, platformListCompanies } from "@/platform/companyList";
 import { companyStatusSchema, platformSetCompanyStatus } from "@/platform/companyStatus";
 import {
   platformGetModules,
@@ -38,9 +37,9 @@ import {
 /**
  * أغلفة دوال الخادم لعمليات لوحة المنصة، مع ما يستدعيها منها المتصفح.
  *
- * The operations themselves live in `companies.ts`, `users.ts` and
- * `companyStatus.ts` and are plain async functions; this file is the seam
- * between them and the browser. Each wrapper validates its input with the
+ * The operations themselves live in `companies.ts`, `companyList.ts`,
+ * `users.ts` and `companyStatus.ts` and are plain async functions; this file
+ * is the seam between them and the browser. Each wrapper validates its input with the
  * schema that describes the contract, so a request that carries garbage is
  * refused before it reaches a write.
  *

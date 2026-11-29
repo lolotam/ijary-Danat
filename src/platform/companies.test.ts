@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
@@ -27,7 +27,8 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   },
 }));
 
-import { platformCreateCompany, platformListCompanies, platformUpdateCompany } from "./companies";
+import { platformCreateCompany, platformUpdateCompany } from "./companies";
+import { platformListCompanies } from "./companyList";
 import { PLATFORM_ADMIN_REQUIRED } from "./requirePlatformAdmin.server";
 import { SLUG_IMMUTABLE, SLUG_INVALID, SLUG_RESERVED, SLUG_TAKEN } from "./slug";
 
@@ -121,9 +122,23 @@ function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
     return chain;
   });
 
-  mocks.rpc.mockImplementation(async (fn: string) => {
+  // Like PostgREST, a row-returning function answers with an array unless the
+  // call asks for one object with `.single()`.
+  mocks.rpc.mockImplementation((fn: string) => {
     const outcome = outcomeFor(fn);
-    return { data: outcome.data ?? null, error: outcome.error ?? null };
+    const answer = { data: outcome.data ?? null, error: outcome.error ?? null };
+    const single = () => {
+      if (answer.error || !Array.isArray(answer.data)) return Promise.resolve(answer);
+      return Promise.resolve(
+        answer.data.length === 1
+          ? { data: answer.data[0], error: null }
+          : {
+              data: null,
+              error: { message: "JSON object requested, multiple (or no) rows returned" },
+            },
+      );
+    };
+    return Object.assign(Promise.resolve(answer), { single: vi.fn(single) });
   });
 
   return { writes };
@@ -151,7 +166,11 @@ const COMPANY_ROW = {
   address_ar: null,
   address_en: null,
   created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-02T00:00:00.123456+00:00",
 };
+
+/** نسخة الصف التي حمّلتها الصفحة قبل الحفظ. */
+const LOADED_VERSION = COMPANY_ROW.updated_at;
 
 describe("the platform company operations", () => {
   beforeEach(() => {
@@ -340,7 +359,7 @@ describe("the platform company operations", () => {
   describe("platformListCompanies", () => {
     it("returns the companies with the number of accounts each one holds", async () => {
       installFakeDatabase({
-        "companies:select": { data: [COMPANY_ROW], count: 1 },
+        "companies:select": { data: [{ ...COMPANY_ROW, archived_at: null }], count: 1 },
         "profiles:select": { data: [{ company_id: COMPANY_ID }, { company_id: COMPANY_ID }] },
       });
 
@@ -353,7 +372,23 @@ describe("the platform company operations", () => {
         nameEn: "Acme",
         status: "active",
         userCount: 2,
+        archivedAt: null,
       });
+    });
+
+    it("hides archived companies by default and shows only them when asked", async () => {
+      installFakeDatabase({ "companies:select": { data: [], count: 0 } });
+
+      await platformListCompanies({});
+      const liveQuery = mocks.from.mock.results[0]?.value as Record<string, Mock>;
+      expect(liveQuery.is).toHaveBeenCalledWith("archived_at", null);
+      expect(liveQuery.not).not.toHaveBeenCalled();
+
+      mocks.from.mockClear();
+      await platformListCompanies({ archived: true });
+      const archivedQuery = mocks.from.mock.results[0]?.value as Record<string, Mock>;
+      expect(archivedQuery.not).toHaveBeenCalledWith("archived_at", "is", null);
+      expect(archivedQuery.is).not.toHaveBeenCalled();
     });
 
     it("refuses a caller that is not a platform admin", async () => {
@@ -365,52 +400,73 @@ describe("the platform company operations", () => {
   });
 
   describe("platformUpdateCompany", () => {
-    it("writes the new names and contact details", async () => {
+    it("sends only the edited fields, the loaded version and the admin to one database call", async () => {
       const { writes } = installFakeDatabase({
-        "companies:select": { data: COMPANY_ROW },
-        "companies:update": { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
+        platform_update_company: { data: [{ ...COMPANY_ROW, name_en: "Acme Holding" }] },
       });
 
       const result = await platformUpdateCompany({
         companyId: COMPANY_ID,
         nameEn: "Acme Holding",
-        phone: "51234567",
+        phone: null,
+        expectedUpdatedAt: LOADED_VERSION,
       });
 
       expect(result.nameEn).toBe("Acme Holding");
-      expect(writeTo(writes, "companies", "update")?.payload).toEqual({
-        name_en: "Acme Holding",
-        phone: "51234567",
+      // The row comes back as PostgREST sends it, a one-row array; its version must survive.
+      expect(result.updatedAt).toBe(LOADED_VERSION);
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_update_company", {
+        p_company_id: COMPANY_ID,
+        p_expected_updated_at: LOADED_VERSION,
+        p_patch: { name_en: "Acme Holding", phone: null },
+        p_actor_id: ADMIN_ID,
       });
+      // The edit and its audit row are one database transaction, not two writes from here.
+      expect(writes).toEqual([]);
     });
 
-    it("writes one audit row carrying the state before and after", async () => {
-      const { writes } = installFakeDatabase({
-        "companies:select": { data: COMPANY_ROW },
-        "companies:update": { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
-      });
+    it("still sends a save with nothing to change, so the database checks its version", async () => {
+      installFakeDatabase({ platform_update_company: { data: [COMPANY_ROW] } });
 
-      await platformUpdateCompany({ companyId: COMPANY_ID, nameEn: "Acme Holding" });
+      await platformUpdateCompany({ companyId: COMPANY_ID, expectedUpdatedAt: LOADED_VERSION });
 
-      const audits = writes.filter((write) => write.table === "platform_audit_log");
-      expect(audits).toHaveLength(1);
-      expect(audits[0].payload).toMatchObject({
-        action: "company.update",
-        entity: "company",
-        entity_id: COMPANY_ID,
-        company_id: COMPANY_ID,
-        actor_id: ADMIN_ID,
-        before: { name_en: "Acme" },
-        after: { name_en: "Acme Holding" },
-      });
+      expect(mocks.rpc).toHaveBeenCalledWith(
+        "platform_update_company",
+        expect.objectContaining({ p_patch: {}, p_expected_updated_at: LOADED_VERSION }),
+      );
     });
 
     it("refuses a short name change, which the database freezes after the insert", async () => {
-      installFakeDatabase({ "companies:select": { data: COMPANY_ROW } });
+      installFakeDatabase();
 
       await expect(
-        platformUpdateCompany({ companyId: COMPANY_ID, slug: "another-name" }),
+        platformUpdateCompany({
+          companyId: COMPANY_ID,
+          slug: "another-name",
+          expectedUpdatedAt: LOADED_VERSION,
+        }),
       ).rejects.toThrow(SLUG_IMMUTABLE);
+      expect(mocks.rpc).not.toHaveBeenCalledWith("platform_update_company", expect.anything());
+    });
+
+    it.each([
+      ["COMPANY_UPDATE_CONFLICT", "COMPANY_UPDATE_CONFLICT"],
+      [
+        "COMPANY_DELETION_IN_PROGRESS: the company name and link are locked while its deletion runs",
+        "COMPANY_DELETION_IN_PROGRESS",
+      ],
+      ["COMPANY_NOT_FOUND", "COMPANY_NOT_FOUND"],
+      ['insert on "platform_audit_log" violates a check', "COMPANY_UPDATE_FAILED"],
+    ])("turns the database refusal %j into %s, with no database text", async (raised, code) => {
+      installFakeDatabase({ platform_update_company: { error: { message: raised } } });
+
+      await expect(
+        platformUpdateCompany({
+          companyId: COMPANY_ID,
+          nameEn: "Acme Holding",
+          expectedUpdatedAt: LOADED_VERSION,
+        }),
+      ).rejects.toThrow(new Error(code));
     });
   });
 });

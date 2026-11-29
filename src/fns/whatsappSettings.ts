@@ -166,8 +166,9 @@ function toSummary(row: WhatsappConnectionRow, includeQr = true): WhatsappConnec
  *
  * When `mayReplaceEvolution` is false, `evolution_qr` is excluded from the
  * deactivate update so a race between the permission check and the write cannot
- * switch Evolution off; activation then hits the one-active unique index and
- * maps to the standard permission refusal.
+ * switch Evolution off (D1). Any violation of the one-active unique index
+ * during activation — whether from an active Evolution row or a concurrent
+ * activation — maps to a conflict error telling the caller to reload.
  */
 async function activateConnectionRow(
   db: SupabaseClient<Database>,
@@ -198,8 +199,10 @@ async function activateConnectionRow(
     .single();
 
   if (activateError) {
-    if (!mayReplaceEvolution && activateError.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
-      throw new Error(MANAGE_WHATSAPP_PERMISSION_REFUSAL);
+    if (activateError.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
+      throw new Error(
+        "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
+      );
     }
     throw new Error(`Failed to activate WhatsApp method: ${activateError.message}`);
   }

@@ -27,15 +27,14 @@ export const COEXISTENCE_FEATURE_TYPE = "whatsapp_business_app_onboarding";
 const EMBEDDED_SIGNUP_SESSION_INFO_VERSION = "3";
 const PHONE_NUMBER_IN_USE_CONSTRAINT = "whatsapp_connections_active_phone_number_id_uidx";
 const ONE_ACTIVE_CONNECTION_CONSTRAINT = "whatsapp_connections_one_active_per_company";
-const MANAGE_WHATSAPP_PERMISSION_REFUSAL =
-  "You do not have permission to manage the WhatsApp connection.";
 
 /** رموز الأخطاء القياسية لتدفق التسجيل المدمج وحفظ بيانات Cloud API. */
 export type EmbeddedSignupErrorCode =
   | "META_CONFIG_MISSING"
   | "NUMBER_IN_USE"
   | "NUMBER_NOT_IN_WABA"
-  | "META_GRAPH_ERROR";
+  | "META_GRAPH_ERROR"
+  | "ACTIVE_METHOD_CHANGED";
 
 /**
  * خطأ موحّد لأعطال التسجيل المدمج: نقص إعدادات Meta، تعارض رقم هاتف نشط، أو رفض Graph API.
@@ -299,13 +298,20 @@ async function assertPhoneNumberAvailable(
 }
 
 /**
- * يحوّل خطأ قاعدة البيانات الناتج عن قيد تفرد `phone_number_id` النشط إلى `NUMBER_IN_USE`.
+ * يحوّل أخطاء قيود التفرد في قاعدة البيانات إلى أخطاء `EmbeddedSignupError` واضحة
+ * (`NUMBER_IN_USE` لتكرار رقم الهاتف النشط، و`ACTIVE_METHOD_CHANGED` لتعارض التفعيل المتزامن).
  */
 function mapConnectionWriteError(action: string, message: string): Error {
   if (message.includes(PHONE_NUMBER_IN_USE_CONSTRAINT)) {
     return new EmbeddedSignupError(
       "NUMBER_IN_USE",
       "NUMBER_IN_USE: this WhatsApp phone number is already connected to another company.",
+    );
+  }
+  if (message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
+    return new EmbeddedSignupError(
+      "ACTIVE_METHOD_CHANGED",
+      "ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
     );
   }
   return new Error(`Failed to ${action} WhatsApp Cloud connection: ${message}`);
@@ -436,9 +442,10 @@ async function upsertAndActivateCloudConnection(
  * nothing in its place. A number another company activated in the meantime
  * surfaces here, through the active `phone_number_id` unique index.
  * When `mayReplaceEvolution` is false, `evolution_qr` is excluded from
- * deactivation to close the check-then-deactivate race; if Evolution is
- * active, the one-active unique index fails activation and maps to the
- * standard permission refusal.
+ * deactivation so Evolution is never switched off without D1; any violation
+ * of the one-active unique index (whether from Evolution or a concurrent
+ * activation) maps via `mapConnectionWriteError` to `ACTIVE_METHOD_CHANGED`
+ * so the caller is told to reload.
  */
 async function switchActiveConnection(
   db: SupabaseClient<Database>,
@@ -467,9 +474,6 @@ async function switchActiveConnection(
     .select("*")
     .single();
   if (activateError) {
-    if (!mayReplaceEvolution && activateError.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
-      throw new Error(MANAGE_WHATSAPP_PERMISSION_REFUSAL);
-    }
     throw mapConnectionWriteError("activate", activateError.message);
   }
   return activated;

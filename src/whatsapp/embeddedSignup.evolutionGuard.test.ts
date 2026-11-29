@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { saveCloudCredentials } from "@/whatsapp/embeddedSignup";
+import { EmbeddedSignupError, saveCloudCredentials } from "@/whatsapp/embeddedSignup";
 import {
   COMPANY_ID,
   MASTER_KEY_B64,
@@ -52,9 +52,13 @@ describe("WhatsApp Embedded Signup — evolution_qr guard", () => {
         expect(saved.method).toBe("cloud_api");
         expect(saved.is_active).toBe(true);
       } else {
-        await expect(attempt).rejects.toThrow(
-          "You do not have permission to manage the WhatsApp connection.",
-        );
+        await expect(attempt).rejects.toMatchObject({
+          name: "EmbeddedSignupError",
+          code: "ACTIVE_METHOD_CHANGED",
+          message:
+            "ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
+        });
+        await expect(attempt).rejects.toBeInstanceOf(EmbeddedSignupError);
       }
 
       expect(db.connections.find((c) => c.method === "evolution_qr")?.is_active).toBe(

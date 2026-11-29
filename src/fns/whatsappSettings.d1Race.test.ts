@@ -78,6 +78,7 @@ import { whatsappActivate } from "@/fns/whatsappSettings";
 function createRaceFakeDb(
   initialRows: WhatsappConnectionRow[],
   onBeforeFirstUpdate?: (rows: WhatsappConnectionRow[]) => void,
+  onBeforeActivate?: (rows: WhatsappConnectionRow[]) => void,
 ) {
   const rows: WhatsappConnectionRow[] = initialRows.map((r) => ({ ...r }));
   let updateFired = false;
@@ -104,6 +105,7 @@ function createRaceFakeDb(
           filters.every((fn) => fn(row as unknown as Record<string, unknown>)),
         );
         if (pendingUpdate.is_active === true) {
+          onBeforeActivate?.(rows);
           const otherActive = rows.some(
             (r) => r.company_id === COMPANY_ID && r.is_active && !matched.includes(r),
           );
@@ -221,10 +223,49 @@ describe("whatsappSettings D1 check-then-deactivate race", () => {
     dbBoundary.client = db.client;
 
     await expect(whatsappActivate({ data: { method: "cloud_api" } })).rejects.toThrow(
-      "You do not have permission to manage the WhatsApp connection.",
+      "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
     );
 
     expect(db.rows.find((r) => r.method === "evolution_qr")?.is_active).toBe(true);
     expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
+  });
+
+  test("maps concurrent one-active index violation to conflict error without raw DB text when mayReplaceEvolution is true", async () => {
+    dbBoundary.deniedPermissions = new Set();
+
+    const evoRow = makeConnection({
+      id: EVO_ID,
+      method: "evolution_qr",
+      is_active: true,
+      instance_name: `ijary-${COMPANY_ID.replace(/-/g, "")}`,
+    });
+    const cloudRow = makeConnection({ id: CLOUD_ID, method: "cloud_api", is_active: false });
+    const coexRow = makeConnection({ id: COEX_ID, method: "cloud_coexistence", is_active: false });
+
+    // Simulate another request activating cloud_coexistence after deactivate
+    // cleared evolution_qr, right before activateConnectionRow activates cloud_api.
+    const db = createRaceFakeDb([evoRow, cloudRow, coexRow], undefined, (rows) => {
+      for (const row of rows) {
+        row.is_active = row.method === "cloud_coexistence";
+      }
+    });
+    dbBoundary.client = db.client;
+
+    let caught: unknown;
+    try {
+      await whatsappActivate({ data: { method: "cloud_api" } });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toBe(
+      "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
+    );
+    expect(message).not.toContain("duplicate key");
+    expect(message).not.toContain("whatsapp_connections_one_active_per_company");
+    expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
+    expect(db.rows.find((r) => r.method === "cloud_coexistence")?.is_active).toBe(true);
   });
 });

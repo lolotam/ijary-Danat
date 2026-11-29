@@ -340,7 +340,9 @@ $$;
  * الحجز ما زال لهذه المحاولة. يعيد true إن سُجّل الانتظار.
  *
  * A reservation that already belongs to a newer attempt is left untouched;
- * an expired one the attempt still names is dropped and refused.
+ * an expired one the attempt still names is dropped and records no hold. It
+ * answers false (skip the sweep) only when a newer company-side write holds a
+ * live lease; otherwise true, so sessions are still signed out (fail closed).
  */
 create or replace function public.record_platform_password_reset_ambiguous(
   p_user_id uuid,
@@ -358,8 +360,13 @@ begin
   delete from public.platform_password_reset_inflight i
    where i.user_id = p_user_id and i.owner_id = p_attempt_id
   returning i.reserved_until > clock_timestamp() into v_live;
-  if not coalesce(v_live, false) then
+  if v_live is null then
     return false;
+  end if;
+  if not v_live then
+    return not exists (
+      select 1 from public.password_reset_inflight c
+       where c.user_id = p_user_id and c.reserved_until > clock_timestamp());
   end if;
   -- Stamped after the lock, on the clock the hold readers use.
   insert into public.platform_password_reset_events (kind, account_key, created_at)

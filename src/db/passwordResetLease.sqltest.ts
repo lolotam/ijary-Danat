@@ -78,14 +78,27 @@ async function recordPlatformAmbiguous(
 }
 
 describe("an ambiguous hold needs a live lease (348, 349)", () => {
-  test("an expired company lease the attempt still names is refused and starts no hold", async () => {
+  test("an expired company lease with no newer write starts no hold but still asks for the sweep", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const user = A.users.admin.id;
       const attempt = await reserveWriteAs(client, A.id, user);
       await expireLease(client, "password_reset_inflight", user);
 
-      expect(await recordAmbiguousAs(client, A.id, user, attempt)).toBe(false);
+      expect(await recordAmbiguousAs(client, A.id, user, attempt)).toBe(true);
+      expect(await leaseState(client, user)).toEqual({ company: 0, platform: 0, holds: 0 });
+    });
+  });
+
+  test("an expired platform lease with no newer write starts no hold but still asks for the sweep", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const user = A.users.admin.id;
+      await addPlatformAdmin(client, user);
+      const attempt = await reservePlatformAs(client, user);
+      await expireLease(client, "platform_password_reset_inflight", user);
+
+      expect(await recordPlatformAmbiguous(client, user, attempt)).toBe(true);
       expect(await leaseState(client, user)).toEqual({ company: 0, platform: 0, holds: 0 });
     });
   });

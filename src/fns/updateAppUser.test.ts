@@ -703,4 +703,31 @@ describe("updateAppUser company primary owner", () => {
       expect.objectContaining({ user_metadata: { display_name: "Updated Owner Name" } }),
     );
   });
+
+  it("strips unchanged username, email, and phone when another admin updates the owner's displayName", async () => {
+    const profileUpdates: Array<Record<string, unknown>> = [];
+    stubCompanyOwnerProfile(profileUpdates);
+
+    await expect(
+      callUpdate({
+        username: "owner.user",
+        email: "owner@example.com",
+        phone: "+965 5123 4567",
+        displayName: "Updated Owner Name",
+      }),
+    ).resolves.toEqual({
+      updated: true,
+      userId: USER,
+      tenantContactSynced: true,
+    });
+
+    expect(profileUpdates).toEqual([{ display_name: "Updated Owner Name" }]);
+    expect(mocks.updateUserById).toHaveBeenCalledTimes(1);
+    const [, authPayload] = mocks.updateUserById.mock.calls[0] as [string, Record<string, unknown>];
+    expect(authPayload).not.toHaveProperty("email");
+    expect(authPayload).not.toHaveProperty("phone");
+    expect(authPayload).toEqual({
+      user_metadata: { display_name: "Updated Owner Name" },
+    });
+  });
 });

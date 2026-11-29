@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import {
@@ -57,24 +57,32 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<PlatformUserForm>(EMPTY_PLATFORM_USER_FORM);
+  const listGenerationRef = useRef(0);
 
   /** يقرأ الصفحة الأولى من حسابات الشركة ويعرضها. */
   const loadUsers = useCallback(async () => {
+    const generation = ++listGenerationRef.current;
     setLoading(true);
+    setLoadingMore(false);
     try {
       const result = await fetchPlatformCompanyUsers({ companyId, limit: PAGE_SIZE, offset: 0 });
+      if (generation !== listGenerationRef.current) return;
       setRows(result.rows);
       setTotal(result.count);
       setError(null);
     } catch (cause) {
+      if (generation !== listGenerationRef.current) return;
       setError(platformErrorMessage(t, cause));
     } finally {
-      setLoading(false);
+      if (generation === listGenerationRef.current) {
+        setLoading(false);
+      }
     }
   }, [companyId, t]);
 
   /** يقرأ الصفحة التالية من حسابات الشركة ويلحقها بالقائمة المعروضة. */
   async function loadMore() {
+    const generation = listGenerationRef.current;
     setActionError(null);
     setLoadingMore(true);
     try {
@@ -83,12 +91,16 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
         limit: PAGE_SIZE,
         offset: rows.length,
       });
+      if (generation !== listGenerationRef.current) return;
       setRows((current) => [...current, ...result.rows]);
       setTotal(result.count);
     } catch (cause) {
+      if (generation !== listGenerationRef.current) return;
       setActionError(platformErrorMessage(t, cause));
     } finally {
-      setLoadingMore(false);
+      if (generation === listGenerationRef.current) {
+        setLoadingMore(false);
+      }
     }
   }
 

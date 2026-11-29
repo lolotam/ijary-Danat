@@ -283,6 +283,7 @@ export async function platformCreateCompany(input: {
       phone: creation.firstAdmin.phone,
       role: "admin",
       isCompanyOwner: true,
+      actorId: admin.userId,
     });
     adminUserId = account.userId;
 

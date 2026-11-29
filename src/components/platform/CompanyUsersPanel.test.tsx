@@ -303,4 +303,55 @@ describe("the company users panel", () => {
       offset: 0,
     });
   });
+
+  it("discards a stale loadMore response if a refresh resolves first", async () => {
+    let resolveLoadMore!: (value: { rows: (typeof OWNER)[]; count: number }) => void;
+    const loadMorePromise = new Promise<{ rows: (typeof OWNER)[]; count: number }>((resolve) => {
+      resolveLoadMore = resolve;
+    });
+
+    const FIRST_PAGE_ADMIN = {
+      ...OWNER,
+      displayName: "First Page Admin",
+    };
+
+    const STALE_PAGE_ADMIN = {
+      ...SECOND_ADMIN,
+      displayName: "Stale Page Admin",
+    };
+
+    const REFRESHED_ADMIN = {
+      ...SECOND_ADMIN,
+      displayName: "Refreshed Admin",
+    };
+
+    mocks.fetchPlatformCompanyUsers
+      .mockResolvedValueOnce({ rows: [FIRST_PAGE_ADMIN], count: 2 })
+      .mockReturnValueOnce(loadMorePromise)
+      .mockResolvedValueOnce({ rows: [REFRESHED_ADMIN], count: 2 });
+
+    mount();
+    await settle();
+
+    // Start loadMore, leaving its request pending.
+    await act(async () => button("platformCompaniesUi.users.loadMore").click());
+
+    // Trigger refresh while loadMore is still in flight; refresh resolves first.
+    await act(async () => button("platformCompaniesUi.users.refresh").click());
+    await settle();
+
+    expect(document.body.textContent).toContain("Refreshed Admin");
+    expect(document.body.textContent).not.toContain("First Page Admin");
+    expect(document.body.textContent).not.toContain("Stale Page Admin");
+
+    // Now the stale loadMore resolves; its rows must be discarded.
+    await act(async () => {
+      resolveLoadMore({ rows: [STALE_PAGE_ADMIN], count: 2 });
+    });
+    await settle();
+
+    expect(document.body.textContent).toContain("Refreshed Admin");
+    expect(document.body.textContent).not.toContain("Stale Page Admin");
+    expect(document.body.textContent).not.toContain("First Page Admin");
+  });
 });

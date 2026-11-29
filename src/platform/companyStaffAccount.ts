@@ -32,8 +32,8 @@ export const OWNER_MUST_BE_ADMIN = "OWNER_MUST_BE_ADMIN";
 /** رفض: يجب أن يكون المالك الأساسي نشطاً. */
 export const OWNER_MUST_BE_ACTIVE = "OWNER_MUST_BE_ACTIVE";
 
-/** بيانات حساب موظف داخل شركة. */
-export interface PlatformStaffAccount {
+/** الحقول المشتركة لحساب موظف داخل شركة. */
+interface PlatformStaffAccountBase {
   /** معرّف مشرف المنصة الذي ينشئ الحساب؛ يُكتب في `user_roles.granted_by`. */
   grantedBy: string;
   /** الشركة التي ينتمي إليها الحساب. */
@@ -48,9 +48,24 @@ export interface PlatformStaffAccount {
   phone?: string | null;
   /** الدور داخل الشركة. */
   role: "admin" | "accountant" | "collector" | "readonly";
-  /** هل هذا الحساب هو المالك الأساسي للشركة (اختياري). */
-  isCompanyOwner?: boolean;
 }
+
+/** بيانات حساب موظف داخل شركة؛ يتطلّب `actorId` عند تعيينه مالكاً أساسياً. */
+export type PlatformStaffAccount = PlatformStaffAccountBase &
+  (
+    | {
+        /** هل هذا الحساب هو المالك الأساسي للشركة. */
+        isCompanyOwner: true;
+        /** معرّف مشرف المنصة الذي يُسجَّل في تدقيق نقل الملكية. */
+        actorId: string;
+      }
+    | {
+        /** هل هذا الحساب هو المالك الأساسي للشركة (اختياري). */
+        isCompanyOwner?: false;
+        /** معرّف مشرف المنصة (اختياري عند عدم تعيين المالك). */
+        actorId?: string;
+      }
+  );
 
 /**
  * يولّد كلمة مرور مؤقتة تُعاد مرة واحدة إلى مشرف المنصة.
@@ -235,15 +250,28 @@ export async function createPlatformStaffAccount(
   }
 
   if (account.isCompanyOwner) {
-    const ownerFlag = await supabaseAdmin
-      .from("profiles")
-      .update({ is_company_owner: true })
-      .eq("id", userId)
-      .eq("company_id", account.companyId);
+    const ownerResult = await supabaseAdmin.rpc("platform_set_company_owner", {
+      p_company_id: account.companyId,
+      p_user_id: userId,
+      p_actor_id: account.actorId,
+    });
 
-    if (ownerFlag.error) {
-      await deleteAuthUser(userId);
-      throw new Error(`profile owner flag update failed: ${ownerFlag.error.message}`);
+    if (ownerResult.error) {
+      const cleanupProblems: string[] = [];
+      const released = await releaseOwnerFlagForRollback(userId);
+      if (released.error) {
+        cleanupProblems.push(
+          `the primary owner flag could not be cleared: ${released.error.message}`,
+        );
+      }
+      const deleted = await deleteAuthUser(userId);
+      if (deleted.error) {
+        cleanupProblems.push(
+          `the administrator account could not be deleted: ${deleted.error.message}`,
+        );
+      }
+      const suffix = cleanupProblems.length > 0 ? ` (${cleanupProblems.join("; ")})` : "";
+      throw new Error(`platform_set_company_owner failed: ${ownerResult.error.message}${suffix}`);
     }
   }
 

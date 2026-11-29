@@ -170,6 +170,13 @@ declare
   v_has_admin boolean := false;
   v_prev_owner_id uuid;
 begin
+  -- Serialize concurrent ownership transfers per company so a second transfer
+  -- waits for the first to commit and then sees the updated owner.
+  perform 1
+    from public.companies
+   where id = p_company_id
+     for update;
+
   -- Lock the target profile, its admin role row, and the current owner profile
   -- before validating: the triggers on profiles/user_roles re-read the flag
   -- after the lock is released, so a concurrent demote/deactivate either waits

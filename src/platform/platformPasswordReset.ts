@@ -9,6 +9,7 @@ import {
   type FloorClock,
   type MaskedChannel,
 } from "@/auth/passwordResetCode.server";
+import { type ResetSendClaim, resetSendClaimOutcome } from "@/auth/passwordResetClaim.server";
 import { PasswordWriteBusyError, writePasswordUnderReservation } from "@/auth/passwordWrite.server";
 import { brandNameFor, PLATFORM_BRANDING } from "@/fns/publicBranding";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
@@ -196,13 +197,18 @@ async function loadRecentPlatformRequest(requestId: string): Promise<PlatformRes
 }
 
 /**
- * يحجز الإرسال على طلب المنصة ذرّياً ويكتب حالته، ويعيد true لمن فاز بالحجز وحده.
+ * يحجز الإرسال على طلب المنصة ذرّياً ويكتب حالته، ويعيد نتيجة الحجز.
  *
  * Compare-and-set on `sends`, `consumed_at` and `locked_at`, as in the company
  * flow: of two concurrent sends only one delivers. Decoys, real sends and
- * skipped sends write the same columns; `destination_hint` stays null.
+ * skipped sends write the same columns; `destination_hint` stays null. A new
+ * hash is refused while a password write of the admin is in flight
+ * (`guard_password_reset_code`, 350), leaving the request pending.
  */
-async function claimPlatformSend(row: PlatformResetRow, codeHash: string | null): Promise<boolean> {
+async function claimPlatformSend(
+  row: PlatformResetRow,
+  codeHash: string | null,
+): Promise<ResetSendClaim> {
   const now = Date.now();
   const { data, error } = await supabaseAdmin
     .from("platform_password_reset_codes")
@@ -218,8 +224,7 @@ async function claimPlatformSend(row: PlatformResetRow, codeHash: string | null)
     .is("consumed_at", null)
     .is("locked_at", null)
     .select("id");
-  if (error) throw new Error("platform_password_reset_codes update failed");
-  return (data ?? []).length === 1;
+  return resetSendClaimOutcome("platform_password_reset_codes", error, data);
 }
 
 /**
@@ -230,7 +235,7 @@ async function claimPlatformSend(row: PlatformResetRow, codeHash: string | null)
  * placeholder.
  */
 async function claimSkippedPlatformSend(row: PlatformResetRow): Promise<boolean> {
-  if (!row.code_hash) return claimPlatformSend(row, null);
+  if (!row.code_hash) return (await claimPlatformSend(row, null)) === "claimed";
   const { data, error } = await supabaseAdmin
     .from("platform_password_reset_codes")
     .update({ last_sent_at: new Date().toISOString(), sends: row.sends + 1 })
@@ -265,7 +270,9 @@ async function deliverPlatformCode(
     return "ACCOUNT_UNAVAILABLE";
   }
   const code = generateResetCode();
-  if (!(await claimPlatformSend(row, hashResetCode(row.id, code)))) return "SEND_RACE_LOST";
+  const claim = await claimPlatformSend(row, hashResetCode(row.id, code));
+  if (claim === "lost") return "SEND_RACE_LOST";
+  if (claim === "write_in_flight") return "PASSWORD_WRITE_IN_FLIGHT";
   const senderName = brandNameFor(PLATFORM_BRANDING, "ar");
   const message = passwordResetCodeEmail({ locale: "ar", senderName, code });
   const delivery = await deliverPlatformEmail({

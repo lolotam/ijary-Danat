@@ -27,12 +27,12 @@
 --     a live reservation. Issuing it also closes every open recovery link and
 --     code of the user, in both scopes, so a credential issued before the
 --     change dies even when GoTrue's answer is lost or the finalize fails.
---   - After GoTrue accepts a password, `finalize_password_reset` logs a
---     'reset' event FIRST, then releases only its own attempt's reservation
---     and, while that reservation is still its own, closes the user's open
---     links and codes in both scopes and, for a recovery, clears the
+--   - After GoTrue accepts a password, `finalize_password_reset` deletes its
+--     own attempt's reservation row and, only while that lease was still its
+--     own and live, logs the 'reset' event and, for a recovery, clears the
 --     forced-change flag, in one transaction: an older recovery can never
---     clear the flag a newer super admin reset of the same account just set.
+--     clear the flag a newer super admin reset of the same account just set,
+--     nor log a late 'reset' that blocks a newer attempt's reopen.
 --   - Residual case, by design: GoTrue writes carry no attempt id, so the
 --     guard of 351 can only match a write to the user's one live permit, not
 --     to the request that sent it. A GoTrue request delayed past its own
@@ -41,19 +41,29 @@
 --     and reads ambiguous (hold, no credential reopened); a reset that
 --     completed is never overwritten, and the older write had already been
 --     reported as failed or ambiguous to its own caller.
---   - No recovery credential can be born while a write of its user is in
---     flight: `guard_password_reset_request` takes the user lock on every new
---     link, company code and platform code, refuses a link and turns a code
---     into a decoy while a live reservation exists in either scope. So the
---     permit's close is complete, and a stale finalize (reservation lost
---     after its write) must close nothing: what is open then was requested
---     after that write and belongs to a newer recovery.
+--   - No usable recovery credential can be born while a write of its user is
+--     in flight (a live reservation in either scope). A link carries its
+--     token from the insert, so `guard_password_reset_link` refuses the
+--     insert, under the user lock. A code request is only a row until a send
+--     writes its hash, so the request itself stays real (identify keeps
+--     showing the real channels) and `guard_password_reset_code` refuses the
+--     hash write instead: the send answers the same silent acknowledgement,
+--     the request stays pending, and a resend once the write is clear
+--     delivers. That guard never waits on the user lock (a real account must
+--     answer as fast as a decoy) and reads contention as a write in flight.
+--     Both guards first check that a company row's user is a profile of the
+--     row's company, so a row the foreign key will reject never reveals a
+--     reservation. With them the permit's close is complete, and the
+--     finalize closes nothing: what is open then was requested after the
+--     write.
 --
 -- Rollback (after 351):
---   drop trigger if exists guard_password_reset_request on public.password_reset_tokens;
---   drop trigger if exists guard_password_reset_request on public.password_reset_codes;
---   drop trigger if exists guard_password_reset_request on public.platform_password_reset_codes;
---   drop function if exists public.guard_password_reset_request();
+--   drop trigger if exists guard_password_reset_link on public.password_reset_tokens;
+--   drop trigger if exists guard_password_reset_code on public.password_reset_codes;
+--   drop trigger if exists guard_password_reset_code on public.platform_password_reset_codes;
+--   drop function if exists public.guard_password_reset_code();
+--   drop function if exists public.guard_password_reset_link();
+--   drop function if exists public.password_write_in_flight(uuid);
 --   drop function if exists public.finalize_password_reset(uuid, uuid, uuid, boolean);
 --   drop function if exists public.issue_platform_password_write_permit(uuid, uuid);
 --   drop function if exists public.issue_password_write_permit(uuid, uuid, uuid, boolean);
@@ -72,6 +82,11 @@ drop function if exists public.unconsume_password_reset_token(uuid);
 drop function if exists public.revoke_password_reset_credentials(uuid);
 drop function if exists public.finalize_password_reset(uuid, uuid, uuid);
 drop function if exists public.issue_password_write_permit(uuid, uuid, uuid);
+-- An earlier draft guarded every insert with one trigger that made codes decoys.
+drop trigger if exists guard_password_reset_request on public.password_reset_tokens;
+drop trigger if exists guard_password_reset_request on public.password_reset_codes;
+drop trigger if exists guard_password_reset_request on public.platform_password_reset_codes;
+drop function if exists public.guard_password_reset_request();
 
 /*
  * يستهلك رابط استعادة كلمة المرور المرسل بالبريد ذرّياً تحت قفل المستخدم نفسه،
@@ -258,8 +273,8 @@ begin
     return;
   end if;
   perform public.lock_password_reset_user(p_user_id);
-  insert into public.password_reset_events (company_id, kind, account_key)
-  values (v_company, 'reset', p_user_id::text);
+  insert into public.password_reset_events (company_id, kind, account_key, created_at)
+  values (v_company, 'reset', p_user_id::text, clock_timestamp());
   perform public.close_open_password_reset_credentials(v_company, p_user_id);
 end;
 $$;
@@ -368,22 +383,24 @@ end;
 $$;
 
 /*
- * يُنهي كتابة كلمة مرور مستخدم الشركة بعد قبول GoTrue لها: يسجّل حدث 'reset' دائماً، ثم
- * يحرّر حجز هذه المحاولة وحدها، وما دام الحجز لها يُغلق بيانات الاستعادة المفتوحة في
- * الجانبين ويزيل وسم التغيير الإجباري عند الطلب، في معاملة واحدة. يعيد true إن كان
- * الحجز ما زال لها.
+ * يُنهي كتابة كلمة مرور مستخدم الشركة بعد قبول GoTrue لها: يحذف صف حجز هذه المحاولة،
+ * وما دام الحجز لها وحيّاً يسجّل حدث 'reset' ويزيل وسم التغيير الإجباري عند الطلب، في
+ * معاملة واحدة. يعيد true إن كان الحجز لها وحيّاً.
  *
- * The 'reset' event never depends on the reservation: it is what stops an
- * older consume from being reopened. The close does: the permit already
- * closed every credential open before the write and none can be created
- * while the reservation is live (`guard_password_reset_request`), so an
- * owned finalize closes, in both scopes, only what slipped past as a second
- * line; a stale one closes nothing, since whatever is open then was
- * requested after its write and belongs to a newer recovery. The flag clear
- * also runs only while this attempt still owns the reservation, under the
- * user lock, so an older recovery can never clear the flag a newer super
- * admin reset just set. The super admin reset keeps the default
- * `p_clear_must_change => false`, since its permit sets the flag.
+ * Ownership is the owner id AND a live lease, judged under the user lock on
+ * `clock_timestamp()`: an expired lease is no longer this attempt's, even
+ * when no newer attempt replaced it. Nothing is closed here. Every
+ * credential open at permit time was closed by the permit; while the lease
+ * is live no link can be born and no code can get a usable hash (the guards
+ * below); so whatever is open at finalize was requested after this write
+ * and must survive. A stale finalize (lease lost or expired) logs no 'reset'
+ * event either: stamped this late, it would postdate a newer attempt's
+ * consume and block that attempt's reopen after a definitive refusal, while
+ * every consume it could have protected was closed by the permit already.
+ * Its own expired row is still deleted. The flag clear runs only for a live
+ * owner, so an older recovery can never clear the flag a newer super admin
+ * reset just set; that reset keeps `p_clear_must_change => false`, since its
+ * permit sets the flag.
  */
 create or replace function public.finalize_password_reset(
   p_user_id uuid,
@@ -398,20 +415,20 @@ set search_path = public
 as $$
 declare
   v_company uuid := public.password_reset_scope_company(p_company_id);
+  v_live boolean;
 begin
   if v_company is null then
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
   end if;
   perform public.lock_password_reset_user(p_user_id);
-  insert into public.password_reset_events (company_id, kind, account_key)
-  values (v_company, 'reset', p_user_id::text);
   delete from public.password_reset_inflight i
-   where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id;
-  if not found then
+   where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id
+  returning i.reserved_until > clock_timestamp() into v_live;
+  if not coalesce(v_live, false) then
     return false;
   end if;
-  perform public.close_open_password_reset_credentials(v_company, p_user_id);
-  perform public.close_open_platform_password_reset_codes(p_user_id);
+  insert into public.password_reset_events (company_id, kind, account_key, created_at)
+  values (v_company, 'reset', p_user_id::text, clock_timestamp());
   if p_clear_must_change then
     update public.profiles p
        set must_change_password = false
@@ -422,61 +439,117 @@ end;
 $$;
 
 /*
- * يمنع ولادة بيانات استعادة جديدة لمستخدم ما دامت كتابة كلمة مرور له قيد التنفيذ: يقفل
- * المستخدم، ثم يرفض رابط البريد ويحوّل الرمز إلى طلب وهمي إن وُجد حجز حيّ في أي جانب.
+ * يخبر هل للمستخدم كتابة كلمة مرور قيد التنفيذ: حجز حيّ في الشركة أو على جانب المنصة.
  *
- * BEFORE INSERT on the company links and codes and on the platform codes.
- * The permit closes every credential open before the write; without this a
- * link or code requested between the permit and the write would survive it.
- * A code is not refused but made a decoy (no user): the start step must
- * answer a real account exactly like an unknown one. A link is refused with
- * a fixed code; its request path logs it and still answers the same
- * acknowledgement. Security definer: the company side must see the platform
- * reservation table and the reverse. It reads only the row's own user, and
- * no API role can call a trigger function.
+ * Read by the two guards below only, which run as the table owner: no API
+ * role can call it, and it reveals nothing to a caller.
  */
-create or replace function public.guard_password_reset_request()
+create or replace function public.password_write_in_flight(p_user_id uuid)
+returns boolean
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.password_reset_inflight i
+     where i.user_id = p_user_id and i.reserved_until > clock_timestamp())
+  or exists (
+    select 1 from public.platform_password_reset_inflight i
+     where i.user_id = p_user_id and i.reserved_until > clock_timestamp());
+$$;
+
+/*
+ * يرفض رابط استعادة جديداً لمستخدم ما دامت كتابة كلمة مرور له قيد التنفيذ، تحت قفله.
+ *
+ * BEFORE INSERT on `password_reset_tokens`: the token is usable from the
+ * insert, so the link is refused with a fixed code; its request path logs
+ * it and still answers the same acknowledgement. A user who is not a
+ * profile of the row's company is passed through untouched, so the
+ * composite foreign key rejects it exactly as without this guard and no
+ * reservation is read for it. Fail-closed: this one waits on the user lock.
+ * Security definer: it must see the platform reservation table.
+ */
+create or replace function public.guard_password_reset_link()
 returns trigger
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if new.user_id is null then
+  if new.user_id is null or not exists (
+    select 1 from public.profiles p where p.company_id = new.company_id and p.id = new.user_id
+  ) then
     return new;
   end if;
   perform public.lock_password_reset_user(new.user_id);
-  if exists (
-    select 1 from public.password_reset_inflight i
-     where i.user_id = new.user_id and i.reserved_until > clock_timestamp())
-  or exists (
-    select 1 from public.platform_password_reset_inflight i
-     where i.user_id = new.user_id and i.reserved_until > clock_timestamp())
-  then
-    if tg_table_name = 'password_reset_tokens' then
-      raise exception 'PASSWORD_RESET_WRITE_IN_FLIGHT' using errcode = '55000';
-    end if;
-    new.user_id := null;
+  if public.password_write_in_flight(new.user_id) then
+    raise exception 'PASSWORD_RESET_WRITE_IN_FLIGHT' using errcode = '55000';
   end if;
   return new;
 end;
 $$;
 
-revoke execute on function public.guard_password_reset_request()
+/*
+ * يرفض كتابة بصمة رمز استعادة جديدة لمستخدم ما دامت كتابة كلمة مرور له قيد التنفيذ،
+ * دون انتظار قفله.
+ *
+ * BEFORE INSERT OR UPDATE OF code_hash on the company and platform code
+ * tables. A request row stays real at the start step; only the send's hash
+ * write makes it usable, so the refusal lands there: the update is rolled
+ * back, the request stays pending, and a resend after the write delivers.
+ * The user lock is only tried, never waited on, so a real account answers
+ * as fast as a decoy; contention (a consume, permit or finalize of the user
+ * running right now) reads as a write in flight. A company row whose user is
+ * not a profile of its company is passed through for the foreign key, as in
+ * the link guard. Security definer: it must see both reservation tables.
+ */
+create or replace function public.guard_password_reset_code()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if new.user_id is null or new.code_hash is null
+     or (tg_op = 'UPDATE' and new.code_hash is not distinct from old.code_hash) then
+    return new;
+  end if;
+  -- Nested: NEW of the platform table has no company_id to read.
+  if tg_table_name = 'password_reset_codes' then
+    if not exists (
+      select 1 from public.profiles p where p.company_id = new.company_id and p.id = new.user_id
+    ) then
+      return new;
+    end if;
+  end if;
+  if not public.try_lock_password_reset_user(new.user_id)
+     or public.password_write_in_flight(new.user_id) then
+    raise exception 'PASSWORD_RESET_WRITE_IN_FLIGHT' using errcode = '55000';
+  end if;
+  return new;
+end;
+$$;
+
+revoke execute on function public.password_write_in_flight(uuid)
+  from public, anon, authenticated, company_service, service_role;
+revoke execute on function public.guard_password_reset_link()
+  from public, anon, authenticated, company_service, service_role;
+revoke execute on function public.guard_password_reset_code()
   from public, anon, authenticated, company_service, service_role;
 
-drop trigger if exists guard_password_reset_request on public.password_reset_tokens;
-create trigger guard_password_reset_request
+drop trigger if exists guard_password_reset_link on public.password_reset_tokens;
+create trigger guard_password_reset_link
   before insert on public.password_reset_tokens
-  for each row execute function public.guard_password_reset_request();
-drop trigger if exists guard_password_reset_request on public.password_reset_codes;
-create trigger guard_password_reset_request
-  before insert on public.password_reset_codes
-  for each row execute function public.guard_password_reset_request();
-drop trigger if exists guard_password_reset_request on public.platform_password_reset_codes;
-create trigger guard_password_reset_request
-  before insert on public.platform_password_reset_codes
-  for each row execute function public.guard_password_reset_request();
+  for each row execute function public.guard_password_reset_link();
+drop trigger if exists guard_password_reset_code on public.password_reset_codes;
+create trigger guard_password_reset_code
+  before insert or update of code_hash on public.password_reset_codes
+  for each row execute function public.guard_password_reset_code();
+drop trigger if exists guard_password_reset_code on public.platform_password_reset_codes;
+create trigger guard_password_reset_code
+  before insert or update of code_hash on public.platform_password_reset_codes
+  for each row execute function public.guard_password_reset_code();
 
 revoke execute on function public.consume_password_reset_token(text) from public, anon, authenticated;
 revoke execute on function public.unconsume_password_reset_token(uuid, uuid) from public, anon, authenticated;

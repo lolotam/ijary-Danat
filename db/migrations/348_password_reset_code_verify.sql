@@ -58,7 +58,9 @@
 --   drop function if exists public.password_reset_scope_company(uuid);
 --   drop function if exists public.password_write_permit_ttl();
 --   drop function if exists public.password_reset_inflight_ttl();
+--   drop function if exists public.try_lock_password_reset_user(uuid);
 --   drop function if exists public.lock_password_reset_user(uuid);
+--   drop function if exists public.password_reset_user_lock_key(uuid);
 
 ------------------------------------------------------------
 -- 0. Signatures superseded by earlier drafts of 345-351
@@ -81,13 +83,27 @@ drop function if exists public.unconsume_password_reset_code(uuid);
 ------------------------------------------------------------
 
 /*
- * يقفل كتابات كلمة مرور مستخدم واحد في GoTrue حتى نهاية المعاملة، لتتسلسل كل
- * محاولات الاستهلاك والحجز والتصريح والتراجع والإنهاء له، في الشركة والمنصة معاً.
+ * يعيد مفتاح القفل الاستشاري لكتابات كلمة مرور مستخدم واحد في GoTrue.
  *
  * The key is the auth user id alone, with no scope: a company profile and a
  * platform admin row can belong to the same GoTrue user and share one
  * password, so the company writers and the platform writers of that user
- * take the same lock.
+ * take the same lock. One function, so the blocking and the non-blocking
+ * acquire can never drift apart.
+ */
+create or replace function public.password_reset_user_lock_key(p_user_id uuid)
+returns bigint
+language sql
+immutable
+security invoker
+set search_path = public
+as $$
+  select hashtextextended('pwreset:user:' || p_user_id::text, 0);
+$$;
+
+/*
+ * يقفل كتابات كلمة مرور مستخدم واحد في GoTrue حتى نهاية المعاملة، لتتسلسل كل
+ * محاولات الاستهلاك والحجز والتصريح والتراجع والإنهاء له، في الشركة والمنصة معاً.
  */
 create or replace function public.lock_password_reset_user(p_user_id uuid)
 returns void
@@ -95,7 +111,23 @@ language sql
 security invoker
 set search_path = public
 as $$
-  select pg_advisory_xact_lock(hashtextextended('pwreset:user:' || p_user_id::text, 0));
+  select pg_advisory_xact_lock(public.password_reset_user_lock_key(p_user_id));
+$$;
+
+/*
+ * يحاول أخذ قفل المستخدم نفسه دون انتظار، ويعيد true إن أخذه.
+ *
+ * For a path whose timing must not tell a real account from a decoy (the
+ * code send guard of 350): it never waits, so a request for a real account
+ * answers as fast as one for nobody; contention reads as a write in flight.
+ */
+create or replace function public.try_lock_password_reset_user(p_user_id uuid)
+returns boolean
+language sql
+security invoker
+set search_path = public
+as $$
+  select pg_try_advisory_xact_lock(public.password_reset_user_lock_key(p_user_id));
 $$;
 
 /*
@@ -317,8 +349,10 @@ begin
   if not found then
     return false;
   end if;
-  insert into public.password_reset_events (company_id, kind, account_key)
-  values (v_company, 'ambiguous', p_user_id::text);
+  -- Stamped after the lock, on the clock the hold readers use: the default
+  -- `now()` is the transaction start, which may be before the lock wait.
+  insert into public.password_reset_events (company_id, kind, account_key, created_at)
+  values (v_company, 'ambiguous', p_user_id::text, clock_timestamp());
   return true;
 end;
 $$;
@@ -505,8 +539,12 @@ begin
 end;
 $$;
 
+revoke execute on function public.password_reset_user_lock_key(uuid) from public, anon, authenticated;
+grant execute on function public.password_reset_user_lock_key(uuid) to company_service, service_role;
 revoke execute on function public.lock_password_reset_user(uuid) from public, anon, authenticated;
 grant execute on function public.lock_password_reset_user(uuid) to company_service, service_role;
+revoke execute on function public.try_lock_password_reset_user(uuid) from public, anon, authenticated;
+grant execute on function public.try_lock_password_reset_user(uuid) to company_service, service_role;
 revoke execute on function public.password_reset_inflight_ttl() from public, anon, authenticated;
 grant execute on function public.password_reset_inflight_ttl() to company_service, service_role;
 revoke execute on function public.password_write_permit_ttl() from public, anon, authenticated;

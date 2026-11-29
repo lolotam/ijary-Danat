@@ -2832,10 +2832,15 @@ export interface Database {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
       };
-      /** Migration 345 — يعيد رسالة واتساب محجوزة إلى حصة الشركة الحالية الشهرية. */
+      /** Migration 345 — يعيد رسالة واتساب محجوزة إلى حصة الشهر الذي حُجزت عليه. */
       refund_whatsapp_quota: {
-        Args: Record<PropertyKey, never>;
+        Args: { p_month: string };
         Returns: undefined;
+      };
+      /** Migration 345 — يحجز رسالة واتساب لرمز الاستعادة ويعيد الشهر المحسوب، أو null إن نفدت. */
+      reserve_reset_whatsapp_quota: {
+        Args: Record<PropertyKey, never>;
+        Returns: string | null;
       };
       /** Migration 323 — هل يتسع حد التخزين للشركة الحالية لملف بهذا الحجم. */
       storage_within_limit: {
@@ -3678,7 +3683,7 @@ export interface Database {
         Args: { p_user_id: string; p_company_id?: string | null };
         Returns: undefined;
       };
-      /** Migration 350 — يسجّل حدث 'reset' ويحرّر حجز هذه المحاولة، ويُغلق بيانات الاستعادة ويزيل الوسم ما دام الحجز لها؛ true إن حُرّر. */
+      /** Migration 350 — يحذف حجز هذه المحاولة، وما دام لها وحيّاً يسجّل حدث 'reset' ويزيل الوسم؛ true إن كان لها وحيّاً. */
       finalize_password_reset: {
         Args: {
           p_user_id: string;

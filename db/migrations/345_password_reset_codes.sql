@@ -35,11 +35,13 @@
 --     expiry, so a crashed server process never locks the user out for good.
 --   - Company tables are reachable only through `company_service` (no grant to
 --     `anon` / `authenticated`), with hoisted `current_company_id()` policies.
---   - Every function is `security invoker`: the caller's role and RLS decide
---     what it can touch, so no definer allow-list entry is needed.
+--   - Every function is `security invoker`, except `refund_whatsapp_quota`:
+--     it writes `company_usage_monthly` like the definer
+--     `consume_whatsapp_quota` (323) does, for `current_company_id()` only.
 --
 -- Rollback (after 351, 350, 349 and 348 are rolled back):
---   drop function if exists public.refund_whatsapp_quota();
+--   drop function if exists public.refund_whatsapp_quota(date);
+--   drop function if exists public.reserve_reset_whatsapp_quota();
 --   drop function if exists public.reserve_password_reset_slot(text, text, text);
 --   drop table if exists public.password_reset_inflight;
 --   drop table if exists public.password_reset_events;
@@ -274,17 +276,51 @@ $$;
 revoke execute on function public.reserve_password_reset_slot(text, text, text) from public, anon, authenticated;
 grant execute on function public.reserve_password_reset_slot(text, text, text) to company_service;
 
+-- An earlier draft of this file refunded the month of the refund itself.
+drop function if exists public.refund_whatsapp_quota();
+
 /*
- * يعيد رسالة واتساب واحدة إلى الحصة الشهرية للشركة الحالية بعد حجز لم يُرسَل عليه شيء.
+ * يحجز رسالة واتساب واحدة من حصة الشركة الشهرية لرمز الاستعادة، ويعيد الشهر الذي حُسبت
+ * عليه، أو null إن نفدت الحصة.
  *
- * The reset code flow reserves the quota (`consume_whatsapp_quota`, 323)
- * before it claims the request row; when another request wins that claim, no
- * message goes out, so the reservation is handed back here. Same company
- * context, same Asia/Kuwait month and same advisory lock key as the consume,
- * so a refund never races a consume of the same month; the counter never
- * drops below zero.
+ * Wraps `consume_whatsapp_quota` (323, released, so its signature stays).
+ * Both compute the month from `now()`, the transaction start, inside this one
+ * call, so the month returned is always the month that was charged. The
+ * caller keeps it for `refund_whatsapp_quota`, which runs in a later
+ * transaction, possibly after midnight in Asia/Kuwait.
  */
-create or replace function public.refund_whatsapp_quota()
+create or replace function public.reserve_reset_whatsapp_quota()
+returns date
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_month date := date_trunc('month', now() at time zone 'Asia/Kuwait')::date;
+begin
+  if public.consume_whatsapp_quota() then
+    return v_month;
+  end if;
+  return null;
+end;
+$$;
+
+revoke all on function public.reserve_reset_whatsapp_quota() from public, anon, authenticated;
+grant execute on function public.reserve_reset_whatsapp_quota() to company_service;
+
+/*
+ * يعيد رسالة واتساب واحدة إلى حصة الشهر الذي حُجزت عليه للشركة الحالية، بعد حجز لم
+ * يُرسَل عليه شيء.
+ *
+ * The reset code flow reserves the quota (`reserve_reset_whatsapp_quota`)
+ * before it claims the request row; when the claim is lost or refused, no
+ * message goes out, so the reservation is handed back here. `p_month` is the
+ * month that reservation returned, never the month of the refund: the two run
+ * in separate transactions. Same company context and same advisory lock key
+ * as the consume of that month, so a refund never races it; the counter
+ * never drops below zero.
+ */
+create or replace function public.refund_whatsapp_quota(p_month date)
 returns void
 language plpgsql
 security definer
@@ -292,9 +328,9 @@ set search_path = public
 as $$
 declare
   v_company_id uuid := public.current_company_id();
-  v_month      date := date_trunc('month', now() at time zone 'Asia/Kuwait')::date;
+  v_month      date := date_trunc('month', p_month)::date;
 begin
-  if v_company_id is null then
+  if v_company_id is null or p_month is null then
     return;
   end if;
   perform pg_advisory_xact_lock(
@@ -306,5 +342,5 @@ begin
 end;
 $$;
 
-revoke all on function public.refund_whatsapp_quota() from public, anon, authenticated;
-grant execute on function public.refund_whatsapp_quota() to company_service;
+revoke all on function public.refund_whatsapp_quota(date) from public, anon, authenticated;
+grant execute on function public.refund_whatsapp_quota(date) to company_service;

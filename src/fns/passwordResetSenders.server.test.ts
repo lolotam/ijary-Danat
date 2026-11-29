@@ -17,8 +17,13 @@ vi.mock("@/lib/providers/smtp", () => ({ sendWithSmtp: mocks.sendWithSmtp }));
 vi.mock("@/lib/providers/evolution", () => ({ sendWithEvolution: mocks.sendWithEvolution }));
 vi.mock("@/lib/providers/whatsapp", () => ({ sendWithWhatsApp: mocks.sendWithWhatsApp }));
 
-const { redactResetCode, reserveResetWhatsAppQuota, sendResetCodeEmail, sendResetCodeWhatsApp } =
-  await import("@/fns/passwordResetSenders.server");
+const {
+  redactResetCode,
+  refundResetWhatsAppQuota,
+  reserveResetWhatsAppQuota,
+  sendResetCodeEmail,
+  sendResetCodeWhatsApp,
+} = await import("@/fns/passwordResetSenders.server");
 const { buildIngestRow } = await import("@/fns/evolutionIngestRow");
 const { RESET_CODE_REDACTED_BODY } = await import("@/lib/passwordResetCodeTemplates");
 
@@ -30,7 +35,7 @@ const SMTP = { provider: "smtp", config: { k: 2 }, from: "mail@danat.com" };
 /**
  * يبني عميل قاعدة وهمياً يجيب على حجز حصة واتساب بالقيمة المعطاة.
  */
-function quotaDb(result: { data: boolean | null; error: { message: string } | null }) {
+function quotaDb(result: { data: string | null; error: { message: string } | null }) {
   return { rpc: vi.fn(async () => result) } as never;
 }
 
@@ -133,23 +138,35 @@ describe("sendResetCodeWhatsApp", () => {
 });
 
 describe("reserveResetWhatsAppQuota", () => {
-  it("answers false once the monthly quota is spent", async () => {
-    await expect(reserveResetWhatsAppQuota(quotaDb({ data: false, error: null }))).resolves.toBe(
-      false,
-    );
-  });
-
-  it("answers true while the quota has room", async () => {
-    await expect(reserveResetWhatsAppQuota(quotaDb({ data: true, error: null }))).resolves.toBe(
-      true,
-    );
+  it.each([
+    { label: "null once the monthly quota is spent", data: null, expected: null },
+    {
+      label: "the charged month while the quota has room",
+      data: "2026-10-01",
+      expected: "2026-10-01",
+    },
+  ])("answers $label", async ({ data, expected }) => {
+    await expect(reserveResetWhatsAppQuota(quotaDb({ data, error: null }))).resolves.toBe(expected);
   });
 
   it("throws a fixed code, never the database text, when the check fails", async () => {
     const failing = quotaDb({ data: null, error: { message: "relation secret_table" } });
 
     await expect(reserveResetWhatsAppQuota(failing)).rejects.toThrow(
-      "consume_whatsapp_quota failed: WHATSAPP_QUOTA_CHECK_FAILED",
+      "reserve_reset_whatsapp_quota failed: WHATSAPP_QUOTA_CHECK_FAILED",
+    );
+  });
+});
+
+describe("refundResetWhatsAppQuota", () => {
+  it("hands the message back to the month it was charged to", async () => {
+    const db = quotaDb({ data: null, error: null });
+
+    await refundResetWhatsAppQuota(db, "2026-10-01");
+
+    expect((db as { rpc: ReturnType<typeof vi.fn> }).rpc).toHaveBeenCalledWith(
+      "refund_whatsapp_quota",
+      { p_month: "2026-10-01" },
     );
   });
 });

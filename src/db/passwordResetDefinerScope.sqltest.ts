@@ -4,19 +4,13 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { PoolClient } from "pg";
 
 import { runAsCompanyService, seedTwoCompanies } from "@/db/isolation/twoCompanies";
-import {
-  addPlatformAdmin,
-  insertCode,
-  insertToken,
-  reserveAndPermitAs,
-  reserveWriteAs,
-} from "@/db/passwordResetSql.testkit";
-import { actAs, actAsSuperuser, captureRaise, closePool, withRollback } from "@/db/testDb";
+import { addPlatformAdmin, reserveWriteAs } from "@/db/passwordResetSql.testkit";
+import { actAs, actAsSuperuser, closePool, withRollback } from "@/db/testDb";
 
 /**
  * توقيعات الدوال بعد إسقاط القديمة، وحصر دوال المنصة المتاحة لـ`company_service` في ملفات
- * شركته، ومنع ولادة بيانات استعادة أثناء كتابة قيد التنفيذ، ووسم التغيير الإجباري مع
- * التصريح، واسترداد حصة واتساب (migrations 345 و348-350).
+ * شركته، ووسم التغيير الإجباري مع التصريح، واسترداد حصة واتساب لشهرها (migrations 345
+ * و348-350).
  */
 
 afterAll(closePool);
@@ -36,10 +30,12 @@ const RESHAPED_FUNCTIONS = [
   "finalize_password_reset",
   "revoke_password_reset_credentials",
   "issue_password_write_permit",
+  "refund_whatsapp_quota",
 ] as const;
 
 /** دوال أُزيلت كلياً في المسودات اللاحقة. */
 const REMOVED_FUNCTIONS = [
+  "guard_password_reset_request",
   "record_password_reset_success",
   "record_platform_password_reset_success",
 ] as const;
@@ -170,50 +166,6 @@ describe("platform recovery helpers reach only the caller's own profiles (349)",
   });
 });
 
-describe("no recovery credential is born while a write is in flight (350)", () => {
-  test("a link is refused and codes turn into decoys between the permit and the write", async () => {
-    await withRollback(async (client) => {
-      const { A } = await seedTwoCompanies(client);
-      const user = A.users.admin.id;
-      await addPlatformAdmin(client, user);
-      await reserveAndPermitAs(client, A.id, user);
-
-      const linkError = await captureRaise(client, () =>
-        insertToken(client, A.id, user, "token-during-write"),
-      );
-      const companyCode = await insertCode(client, A.id, user);
-      const platformCode = await insertPlatformCode(client, user);
-
-      expect(linkError).toContain("PASSWORD_RESET_WRITE_IN_FLIGHT");
-      const { rows } = await client.query<{ company: string | null; platform: string | null }>(
-        `select (select user_id from public.password_reset_codes where id = $1) as company,
-                (select user_id from public.platform_password_reset_codes where id = $2) as platform`,
-        [companyCode, platformCode],
-      );
-      expect(rows[0]).toEqual({ company: null, platform: null });
-    });
-  });
-
-  test("a credential requested once the reservation is gone belongs to the user again", async () => {
-    await withRollback(async (client) => {
-      const { A } = await seedTwoCompanies(client);
-      const user = A.users.admin.id;
-      const attempt = await reserveAndPermitAs(client, A.id, user);
-      await runAsCompanyService(client, A.id, () =>
-        client.query(`select public.finalize_password_reset($1, $2)`, [user, attempt]),
-      );
-
-      const code = await insertCode(client, A.id, user);
-
-      const { rows } = await client.query<{ user_id: string | null }>(
-        `select user_id from public.password_reset_codes where id = $1`,
-        [code],
-      );
-      expect(rows[0].user_id).toBe(user);
-    });
-  });
-});
-
 describe("the super admin reset's forced change rides on the permit (350)", () => {
   /**
    * يصدر تصريحاً بدور `service_role` باسم الشركة مع وسم التغيير الإجباري، ويعيد هل صدر.
@@ -275,22 +227,50 @@ describe("the super admin reset's forced change rides on the permit (350)", () =
   });
 });
 
-describe("a WhatsApp reservation can be handed back (345)", () => {
-  test("the refund undoes one consume and never drops below zero", async () => {
+describe("a WhatsApp reservation is handed back to the month it was charged to (345)", () => {
+  test("a refund after midnight names the charged month and never drops below zero", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await client.query(
+        `insert into public.company_usage_monthly (company_id, month, whatsapp_sent)
+         values ($1, '2026-10-01', 1), ($1, '2026-11-01', 1)`,
+        [A.id],
+      );
+
+      await runAsCompanyService(client, A.id, async () => {
+        await client.query(`select public.refund_whatsapp_quota('2026-10-01')`);
+        await client.query(`select public.refund_whatsapp_quota('2026-10-01')`);
+      });
+
+      const { rows } = await client.query<{ month: string; sent: number }>(
+        `select to_char(month, 'YYYY-MM-DD') as month, whatsapp_sent as sent
+           from public.company_usage_monthly where company_id = $1 order by month`,
+        [A.id],
+      );
+      expect(rows).toEqual([
+        { month: "2026-10-01", sent: 0 },
+        { month: "2026-11-01", sent: 1 },
+      ]);
+    });
+  });
+
+  test("the reservation returns the month it charged", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
 
-      const sent = await runAsCompanyService(client, A.id, async () => {
-        await client.query(`select public.consume_whatsapp_quota()`);
-        await client.query(`select public.refund_whatsapp_quota()`);
-        await client.query(`select public.refund_whatsapp_quota()`);
-        const { rows } = await client.query<{ sent: number }>(
-          `select coalesce(sum(whatsapp_sent), 0)::int as sent from public.company_usage_monthly`,
+      const charged = await runAsCompanyService(client, A.id, async () => {
+        const { rows } = await client.query<{ month: string }>(
+          `select to_char(public.reserve_reset_whatsapp_quota(), 'YYYY-MM-DD') as month`,
         );
-        return rows[0].sent;
+        return rows[0].month;
       });
 
-      expect(sent).toBe(0);
+      const { rows } = await client.query<{ month: string }>(
+        `select to_char(month, 'YYYY-MM-DD') as month from public.company_usage_monthly
+          where company_id = $1 and whatsapp_sent = 1`,
+        [A.id],
+      );
+      expect(rows).toEqual([{ month: charged }]);
     });
   });
 });

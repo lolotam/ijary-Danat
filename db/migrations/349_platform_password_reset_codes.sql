@@ -354,8 +354,9 @@ begin
   if not found then
     return false;
   end if;
-  insert into public.platform_password_reset_events (kind, account_key)
-  values ('ambiguous', p_user_id::text);
+  -- Stamped after the lock, on the clock the hold readers use.
+  insert into public.platform_password_reset_events (kind, account_key, created_at)
+  values ('ambiguous', p_user_id::text, clock_timestamp());
   return true;
 end;
 $$;
@@ -562,26 +563,27 @@ begin
     return;
   end if;
   perform public.lock_password_reset_user(p_user_id);
-  insert into public.platform_password_reset_events (kind, account_key)
-  values ('reset', p_user_id::text);
+  insert into public.platform_password_reset_events (kind, account_key, created_at)
+  values ('reset', p_user_id::text, clock_timestamp());
   perform public.close_open_platform_password_reset_codes(p_user_id);
 end;
 $$;
 
 /*
- * يُنهي كتابة كلمة مرور مشرف المنصة بعد قبول GoTrue لها: يسجّل حدث 'reset' دائماً، ثم
- * يحرّر حجز هذه المحاولة وحدها، ويُغلق بيانات الاستعادة المفتوحة للمستخدم في الجانبين ما
- * دام الحجز لها، في معاملة واحدة. يعيد true إن كان الحجز مازال لها.
+ * يُنهي كتابة كلمة مرور مشرف المنصة بعد قبول GoTrue لها: يحذف صف حجز هذه المحاولة، وما
+ * دام الحجز لها وحيّاً يسجّل حدث 'reset'. يعيد true إن كان الحجز لها وحيّاً.
  *
- * The 'reset' event never depends on the reservation: it is what stops an
- * older consume from being reopened. The close does: every credential open
- * at permit time was already closed by the permit (350), and no new one can
- * be created while the reservation is live (`guard_password_reset_request`,
- * 350), so an owned finalize closes only what slipped past as a second line,
- * in both scopes (plpgsql: the company close is created by 350). A stale
- * finalize (its reservation expired after its write)
- * closes nothing: whatever is open now was requested after this write could
- * still land, so it belongs to a newer recovery and must survive.
+ * Ownership is the owner id AND a live lease, judged under the user lock on
+ * `clock_timestamp()`: an expired lease is no longer this attempt's, even
+ * when no newer attempt replaced it. Nothing else is closed here. Every
+ * credential open at permit time was closed by the permit (350); while the
+ * lease is live no link can be born and no code can get a usable hash
+ * (350 guards); so whatever is open at finalize was requested after this
+ * write and must survive. A stale finalize (lease lost or expired) logs no
+ * 'reset' event either: stamped this late, it would postdate a newer
+ * attempt's consume and block that attempt's reopen after a definitive
+ * refusal, while every consume it could have protected was closed by the
+ * permit already. Its own expired row is still deleted.
  */
 create or replace function public.finalize_platform_password_reset(
   p_user_id uuid,
@@ -593,21 +595,17 @@ security invoker
 set search_path = public
 as $$
 declare
-  v_company uuid;
+  v_live boolean;
 begin
   perform public.lock_password_reset_user(p_user_id);
-  insert into public.platform_password_reset_events (kind, account_key)
-  values ('reset', p_user_id::text);
   delete from public.platform_password_reset_inflight i
-   where i.user_id = p_user_id and i.owner_id = p_attempt_id;
-  if not found then
+   where i.user_id = p_user_id and i.owner_id = p_attempt_id
+  returning i.reserved_until > clock_timestamp() into v_live;
+  if not coalesce(v_live, false) then
     return false;
   end if;
-  perform public.close_open_platform_password_reset_codes(p_user_id);
-  select p.company_id into v_company from public.profiles p where p.id = p_user_id;
-  if v_company is not null then
-    perform public.close_open_password_reset_credentials(v_company, p_user_id);
-  end if;
+  insert into public.platform_password_reset_events (kind, account_key, created_at)
+  values ('reset', p_user_id::text, clock_timestamp());
   return true;
 end;
 $$;

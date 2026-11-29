@@ -12,6 +12,7 @@ import {
   OTHER_COMPANY,
   resetCodeState,
   USER_ID,
+  WHATSAPP_QUOTA_MONTH,
 } from "@/fns/passwordResetCode.testkit";
 
 const mocks = vi.hoisted(() => ({
@@ -39,9 +40,12 @@ vi.mock("@/fns/passwordResetDestinations.server", async (importOriginal) => ({
 vi.mock("@/fns/passwordResetSenders.server", () => ({
   redactResetCode: (message: string, code: string) => message.split(code).join("[code]"),
   reserveResetWhatsAppQuota: async (db: { rpc: (name: string) => Promise<{ data: unknown }> }) =>
-    (await db.rpc("consume_whatsapp_quota")).data !== false,
-  refundResetWhatsAppQuota: async (db: { rpc: (name: string) => Promise<unknown> }) => {
-    await db.rpc("refund_whatsapp_quota");
+    (await db.rpc("reserve_reset_whatsapp_quota")).data ?? null,
+  refundResetWhatsAppQuota: async (
+    db: { rpc: (name: string, args: object) => Promise<unknown> },
+    month: string,
+  ) => {
+    await db.rpc("refund_whatsapp_quota", { p_month: month });
   },
   sendResetCodeEmail: mocks.sendResetCodeEmail,
   sendResetCodeWhatsApp: mocks.sendResetCodeWhatsApp,
@@ -349,6 +353,7 @@ describe("sendResetCode", () => {
     expect(result).toEqual({ ok: true });
     expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
     expect(codeState.whatsappReserved).toBe(0);
+    expect(codeState.whatsappRefundMonths).toEqual([WHATSAPP_QUOTA_MONTH]);
     expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "SEND_RACE_LOST" });
   });
 

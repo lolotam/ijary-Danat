@@ -95,29 +95,39 @@ export async function sendResetCodeEmail(
 }
 
 /**
- * يحجز رسالة واتساب واحدة من حصة الشركة الشهرية قبل استبدال رمز الطلب؛ false إن نفدت.
+ * يحجز رسالة واتساب واحدة من حصة الشركة الشهرية قبل استبدال رمز الطلب، ويعيد الشهر
+ * الذي حُسبت عليه (YYYY-MM-DD)، أو null إن نفدت.
  *
  * Reserved BEFORE the new code's hash replaces the old one: a refused quota
  * then takes the skipped-send path and the code already delivered keeps
  * working. A send that fails after the reservation stays counted because the
- * provider may have delivered it. A database error throws a fixed code,
- * never the DB text.
+ * provider may have delivered it. The month returned is what a refund must
+ * name. A database error throws a fixed code, never the DB text.
  */
-export async function reserveResetWhatsAppQuota(db: SupabaseClient<Database>): Promise<boolean> {
-  const quota = await db.rpc("consume_whatsapp_quota");
-  if (quota.error) throw new Error("consume_whatsapp_quota failed: WHATSAPP_QUOTA_CHECK_FAILED");
-  return quota.data !== false;
+export async function reserveResetWhatsAppQuota(
+  db: SupabaseClient<Database>,
+): Promise<string | null> {
+  const quota = await db.rpc("reserve_reset_whatsapp_quota");
+  if (quota.error) {
+    throw new Error("reserve_reset_whatsapp_quota failed: WHATSAPP_QUOTA_CHECK_FAILED");
+  }
+  return quota.data ?? null;
 }
 
 /**
- * يعيد رسالة واتساب محجوزة إلى حصة الشركة حين يخسر الطلب سباق الحجز ولا يُرسل شيئاً.
+ * يعيد رسالة واتساب محجوزة إلى حصة الشهر الذي حُجزت عليه، حين لا يُرسل الطلب شيئاً.
  *
- * Best effort: the reset answer never depends on it, so a failure is logged
- * with a fixed code only and the month keeps one message too many.
+ * `month` is what `reserveResetWhatsAppQuota` returned: the refund may run
+ * after midnight, so it never uses the current month. Best effort: the reset
+ * answer never depends on it, so a failure is logged with a fixed code only
+ * and that month keeps one message too many.
  */
-export async function refundResetWhatsAppQuota(db: SupabaseClient<Database>): Promise<void> {
+export async function refundResetWhatsAppQuota(
+  db: SupabaseClient<Database>,
+  month: string,
+): Promise<void> {
   try {
-    const refunded = await db.rpc("refund_whatsapp_quota");
+    const refunded = await db.rpc("refund_whatsapp_quota", { p_month: month });
     if (!refunded.error) return;
   } catch {
     // Reported below with the same fixed code.

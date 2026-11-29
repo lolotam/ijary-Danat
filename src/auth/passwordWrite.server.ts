@@ -22,8 +22,9 @@ export { PASSWORD_WRITE_BUSY };
  *   - definitively refused: the caller's compensation (reopen the code or
  *     link), then release;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
- *     slow audit write can never delay it, then sweep the user's sessions
- *     (best effort), since the password may have changed.
+ *     slow audit write can never delay it, then, only when the hold was
+ *     accepted, sweep the user's sessions (best effort), since the password
+ *     may have changed.
  */
 
 /** رمز السجل حين يفشل الإنهاء بعد قبول كلمة المرور (إبطال الروابط والرموز المفتوحة). */
@@ -144,23 +145,25 @@ async function issuePermit(
 }
 
 /**
- * يحوّل الحجز إلى فترة الانتظار، ويعيد المحاولة مرة واحدة إن رمى الاستدعاء الأول.
+ * يحوّل الحجز إلى فترة الانتظار، ويعيد المحاولة مرة واحدة إن رمى الاستدعاء الأول، ويعيد
+ * true إن قُبل (أي إن كانت المحاولة ما زالت تملك الحجز).
  *
  * Without the hold a lost answer leaves no ambiguous event, so the code or
  * link could be reused against a password that did change. One retry covers
  * a transient DB blip; after it only a fixed code is logged and the
  * reservation expires on its own.
  */
-async function holdWithRetry(store: PasswordWriteStore, scope: string): Promise<void> {
+async function holdWithRetry(store: PasswordWriteStore, scope: string): Promise<boolean> {
   let held: boolean;
   try {
     held = await store.hold();
   } catch {
     const retried = await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
-    if (retried === null) return;
+    if (retried === null) return false;
     held = retried;
   }
   if (!held) logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
+  return held;
 }
 
 /**
@@ -197,7 +200,10 @@ export interface PasswordWriteOptions {
  * already show); nothing else is passed on. A failed finalize is reported as
  * `revokeFailed`, so the caller audits and answers with a fixed cleanup
  * code; open credentials were already closed when the permit was issued.
- * An ambiguous answer persists the hold first, then sweeps the sessions.
+ * An ambiguous answer persists the hold first, then sweeps the sessions only
+ * when the hold was accepted: a refused hold means a newer attempt owns the
+ * user now, and its sessions were opened after its own write; an unknown
+ * outcome (the hold threw twice) cannot prove ownership either.
  */
 export async function writePasswordUnderReservation(
   store: PasswordWriteStore,
@@ -208,8 +214,8 @@ export async function writePasswordUnderReservation(
   await issuePermit(store, scope, onRejected);
   const outcome = await updatePasswordWithOutcome(run);
   if (outcome.kind === "ambiguous") {
-    await holdWithRetry(store, scope);
-    if (signOutOnAmbiguous) await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
+    const held = await holdWithRetry(store, scope);
+    if (held && signOutOnAmbiguous) await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
     logStepFailure(scope, "PASSWORD_UPDATE_AMBIGUOUS");
     return { kind: "ambiguous" };
   }

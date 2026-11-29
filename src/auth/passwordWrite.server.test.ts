@@ -164,6 +164,30 @@ describe("writePasswordUnderReservation", () => {
     expect(signOutOnAmbiguous).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { label: "refused", hold: false as StepAnswer | StepAnswer[], logged: "PASSWORD_HOLD_REFUSED" },
+    {
+      label: "failed twice",
+      hold: [new Error("connection reset"), new Error("connection reset")],
+      logged: "PASSWORD_HOLD_FAILED",
+    },
+  ])("never sweeps the sessions when the hold was $label", async ({ hold, logged }) => {
+    const { store } = fakeStore({ hold });
+    const signOutOnAmbiguous = vi.fn(async () => ({ error: null }));
+
+    await expect(
+      writePasswordUnderReservation(
+        store,
+        async () => {
+          throw new Error("fetch failed");
+        },
+        { scope: "t", signOutOnAmbiguous },
+      ),
+    ).resolves.toEqual({ kind: "ambiguous" });
+    expect(signOutOnAmbiguous).not.toHaveBeenCalled();
+    expect(loggedLines()).toContain(`[t] ${logged}`);
+  });
+
   it("keeps the ambiguous answer and logs SESSION_REVOKE_FAILED when the sweep fails", async () => {
     const { store } = fakeStore();
     const signOutOnAmbiguous = vi.fn(async () => ({ error: { message: "rpc unavailable" } }));

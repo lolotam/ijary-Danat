@@ -52,11 +52,13 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // read `current_company_id()` through `password_reset_caller_owns_user`.
   "platform_password_write_busy",
   "close_open_platform_password_reset_codes",
-  // Recovery request guard (D7, migration 350): a BEFORE INSERT trigger on
-  // the company links and codes and the platform codes. It reads only the
-  // inserted row's own user's reservations in both scopes, and is
-  // executable by no API role.
-  "guard_password_reset_request",
+  // Recovery credential guards (D7, migration 350): BEFORE triggers on the
+  // company links (insert) and on the company and platform codes (insert or
+  // hash update). Each reads only the row's own user's profile in the row's
+  // company and that user's reservations in both scopes, and is executable
+  // by no API role.
+  "guard_password_reset_link",
+  "guard_password_reset_code",
 ]);
 
 interface DefinerRow {

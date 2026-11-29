@@ -9,6 +9,7 @@ import {
   frozenClock,
   resetCodeState,
   USER_ID,
+  WHATSAPP_QUOTA_MONTH,
 } from "@/fns/passwordResetCode.testkit";
 
 /**
@@ -41,7 +42,13 @@ vi.mock("@/fns/passwordResetDestinations.server", async (importOriginal) => ({
 vi.mock("@/fns/passwordResetSenders.server", () => ({
   redactResetCode: (message: string, code: string) => message.split(code).join("[code]"),
   reserveResetWhatsAppQuota: async (db: { rpc: (name: string) => Promise<{ data: unknown }> }) =>
-    (await db.rpc("consume_whatsapp_quota")).data !== false,
+    (await db.rpc("reserve_reset_whatsapp_quota")).data ?? null,
+  refundResetWhatsAppQuota: async (
+    db: { rpc: (name: string, args: object) => Promise<unknown> },
+    month: string,
+  ) => {
+    await db.rpc("refund_whatsapp_quota", { p_month: month });
+  },
   sendResetCodeEmail: mocks.sendResetCodeEmail,
   sendResetCodeWhatsApp: mocks.sendResetCodeWhatsApp,
 }));
@@ -185,5 +192,24 @@ describe("sendResetCode WhatsApp quota", () => {
       newPassword: "N3w-passw0rd",
     });
     expect(confirmed).toEqual({ ok: true, portalAccount: false });
+  });
+});
+
+describe("sendResetCode while a password write of the user is in flight", () => {
+  it("delivers nothing during the write and delivers on a resend once it is clear", async () => {
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+    const send = { requestId: started.requestId, channel: "whatsapp" as const };
+    codeState.writeInFlightUsers.add(USER_ID);
+
+    expect(await sendResetCode(contextFor(), send)).toEqual({ ok: true });
+    expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
+    expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "PASSWORD_WRITE_IN_FLIGHT" });
+    expect(codeState.whatsappRefundMonths).toEqual([WHATSAPP_QUOTA_MONTH]);
+    expect(codeState.rows[0]).toMatchObject({ user_id: USER_ID, code_hash: null, sends: 0 });
+
+    codeState.writeInFlightUsers.clear();
+    expect(await sendResetCode(contextFor(), send)).toEqual({ ok: true });
+    expect(mocks.sendResetCodeWhatsApp).toHaveBeenCalledTimes(1);
   });
 });

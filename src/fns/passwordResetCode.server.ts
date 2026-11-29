@@ -13,6 +13,7 @@ import {
   type MaskedChannel,
   type ResetChannel,
 } from "@/auth/passwordResetCode.server";
+import { type ResetSendClaim, resetSendClaimOutcome } from "@/auth/passwordResetClaim.server";
 import { PasswordWriteBusyError, writePasswordUnderReservation } from "@/auth/passwordWrite.server";
 import { companyClient } from "@/company/companyClient.server";
 import type { RequestCompany } from "@/company/requestCompany.server";
@@ -219,7 +220,6 @@ async function loadRecentRequest(
 
 /**
  * يحجز الإرسال على الطلب ذرّياً ويكتب حالته: القناة، وبصمة الرمز إن وُجدت، والصلاحية.
- * يعيد true لمن فاز بالحجز وحده.
  *
  * Compare-and-set on `sends`, `consumed_at` and `locked_at`: of two concurrent
  * sends for one request only one row update matches, so only its caller
@@ -228,13 +228,16 @@ async function loadRecentRequest(
  * the same columns (the hash aside), so the row state never tells them apart.
  * `destination_hint` stays null: the screen's hint comes from the typed
  * identifier, and the stored contact is never masked into the database.
+ * A new hash is refused by the database while a password write of the user
+ * is in flight (`guard_password_reset_code`, 350): nothing is written, so the
+ * request stays pending and a later resend works.
  */
 async function claimSend(
   db: SupabaseClient<Database>,
   row: ResetCodeRow,
   channel: ResetChannel,
   codeHash: string | null,
-): Promise<boolean> {
+): Promise<ResetSendClaim> {
   const now = Date.now();
   const { data, error } = await db
     .from("password_reset_codes")
@@ -252,8 +255,7 @@ async function claimSend(
     .is("consumed_at", null)
     .is("locked_at", null)
     .select("id");
-  if (error) throw new Error("password_reset_codes update failed");
-  return (data ?? []).length === 1;
+  return resetSendClaimOutcome("password_reset_codes", error, data);
 }
 
 /**
@@ -270,7 +272,7 @@ async function claimSkippedSend(
   row: ResetCodeRow,
   channel: ResetChannel,
 ): Promise<boolean> {
-  if (!row.code_hash) return claimSend(db, row, channel, null);
+  if (!row.code_hash) return (await claimSend(db, row, channel, null)) === "claimed";
   const { data, error } = await db
     .from("password_reset_codes")
     .update({ last_sent_at: new Date().toISOString(), sends: row.sends + 1 })
@@ -323,8 +325,9 @@ async function deliverRealCode(
  * delivery leaves an unusable hash behind. A skipped send (hidden cap, account
  * or channel no longer eligible, WhatsApp quota spent) still claims the row
  * (`claimSkippedSend`), keeping a code already delivered: the WhatsApp quota
- * is reserved before the claim for that reason, and handed back when the
- * claim is lost to a concurrent request (nothing is sent then).
+ * is reserved before the claim for that reason, and handed back to the month
+ * it was charged to when the claim is lost to a concurrent request or refused
+ * because a password write of the user is in flight (nothing is sent then).
  */
 async function deliverIfAllowed(
   db: SupabaseClient<Database>,
@@ -349,16 +352,19 @@ async function deliverIfAllowed(
   }
 
   const usesQuota = channel === "whatsapp" && Boolean(channels.whatsapp);
-  if (usesQuota && !(await reserveResetWhatsAppQuota(db))) {
+  const quotaMonth = usesQuota ? await reserveResetWhatsAppQuota(db) : null;
+  if (usesQuota && !quotaMonth) {
     await claimSkippedSend(db, row, channel);
     return "WHATSAPP_QUOTA_REACHED";
   }
 
   const code = generateResetCode();
-  if (!(await claimSend(db, row, channel, hashResetCode(row.id, code)))) {
-    // Another request won the claim and no message goes out on this one.
-    if (usesQuota) await refundResetWhatsAppQuota(db);
-    return "SEND_RACE_LOST";
+  const claim = await claimSend(db, row, channel, hashResetCode(row.id, code));
+  if (claim !== "claimed") {
+    // No message goes out on this one: another request won the claim, or a
+    // password write of the user is in flight and no usable code may exist.
+    if (quotaMonth) await refundResetWhatsAppQuota(db, quotaMonth);
+    return claim === "lost" ? "SEND_RACE_LOST" : "PASSWORD_WRITE_IN_FLIGHT";
   }
   try {
     if (channel === "email") {

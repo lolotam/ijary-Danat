@@ -40,6 +40,8 @@ export const OTHER_COMPANY = {
   id: "22222222-2222-4222-8222-222222222222",
   slug: "other",
 };
+/** الشهر الذي يعيده حجز حصة واتساب الوهمي، كي يُثبت الاختبار أن الاسترداد يسمّيه. */
+export const WHATSAPP_QUOTA_MONTH = "2026-10-01";
 /** المستخدم الحقيقي خلف المعرّف "owner". */
 export const USER_ID = "33333333-3333-4333-8333-333333333333";
 /** الحساب الذي تعيده قراءة المعرّف "owner". */
@@ -113,6 +115,10 @@ export const codeState = {
   whatsappQuota: true,
   /** رسائل واتساب المحجوزة من الحصة بعد الاسترداد. */
   whatsappReserved: 0,
+  /** الشهر الذي يسمّيه كل استرداد لحصة واتساب. */
+  whatsappRefundMonths: [] as string[],
+  /** مستخدمون لهم كتابة كلمة مرور قيد التنفيذ: كتابة بصمة رمز لهم تُرفض بـ 55000. */
+  writeInFlightUsers: new Set<string>(),
   /** يُستدعى قبل إصدار التصريح، ليحاكي الاختبار انتهاء الحجز أو الاستيلاء عليه. */
   beforePermit: null as (() => void) | null,
   /** قيمة `p_clear_must_change` في كل إنهاء. */
@@ -137,6 +143,8 @@ export function resetCodeState(): void {
   codeState.permits = [];
   codeState.whatsappQuota = true;
   codeState.whatsappReserved = 0;
+  codeState.whatsappRefundMonths = [];
+  codeState.writeInFlightUsers = new Set();
   codeState.beforePermit = null;
   codeState.clearFlags = [];
 }
@@ -242,10 +250,21 @@ function codesTable(companyId: string) {
           filters[key] = value;
           return chain;
         },
-        select: async () =>
-          codeState.failUpdates
-            ? { data: null, error: { message: "update refused" } }
-            : { data: apply().map((row) => ({ id: row.id })), error: null },
+        select: async () => {
+          if (codeState.failUpdates) return { data: null, error: { message: "update refused" } };
+          // The send guard of migration 350: a new hash for a user whose write is in flight.
+          const guarded = matching(companyId, filters).some(
+            (row) =>
+              values.code_hash && row.user_id && codeState.writeInFlightUsers.has(row.user_id),
+          );
+          if (guarded) {
+            return {
+              data: null,
+              error: { code: "55000", message: "PASSWORD_RESET_WRITE_IN_FLIGHT" },
+            };
+          }
+          return { data: apply().map((row) => ({ id: row.id })), error: null };
+        },
         then(resolve: (result: { error: null }) => void) {
           apply();
           resolve({ error: null });
@@ -341,11 +360,13 @@ function rpc(companyId: string, name: string, args: Record<string, unknown>) {
       if (owned) codeState.permits.push({ userId, attemptId });
       return { data: owned, error: null };
     }
-    case "consume_whatsapp_quota":
-      if (codeState.whatsappQuota) codeState.whatsappReserved += 1;
-      return { data: codeState.whatsappQuota, error: null };
+    case "reserve_reset_whatsapp_quota":
+      if (!codeState.whatsappQuota) return { data: null, error: null };
+      codeState.whatsappReserved += 1;
+      return { data: WHATSAPP_QUOTA_MONTH, error: null };
     case "refund_whatsapp_quota":
       codeState.whatsappReserved = Math.max(codeState.whatsappReserved - 1, 0);
+      codeState.whatsappRefundMonths.push(args.p_month as string);
       return { data: null, error: null };
     case "finalize_password_reset": {
       codeState.clearFlags.push(args.p_clear_must_change === true);

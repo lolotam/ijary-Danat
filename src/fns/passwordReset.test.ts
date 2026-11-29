@@ -154,6 +154,16 @@ describe("requesting a password reset", () => {
     expect(resetState.tokens[0].user_id).toBe(RESET_USER.id);
   });
 
+  it("treats an all-digit input as a phone, as sign-in does, so an all-digit username alone is not found", async () => {
+    resetState.profiles[0].username = "87654321";
+    resetState.profiles[0].phone = null;
+
+    const result = await requestReset({ identifier: "87654321" });
+
+    expect(result).toEqual({ ok: true });
+    expect(resetState.tokens).toHaveLength(0);
+  });
+
   it("mints nothing for a deactivated account", async () => {
     resetState.profiles[0].is_active = false;
 
@@ -239,14 +249,96 @@ describe("confirming a password reset", () => {
 
     await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
 
-    expect(resetState.audits).toContainEqual({
-      action: "user.password_reset",
-      entity_id: RESET_USER.id,
-      result: "success",
+    expect(resetState.audits).toContainEqual(
+      expect.objectContaining({
+        action: "user.password_reset",
+        entity_id: RESET_USER.id,
+        result: "success",
+      }),
+    );
+  });
+
+  it("frees the reservation and closes the user's open links and codes after the change", async () => {
+    stageToken();
+
+    await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
+
+    expect(resetState.finalized).toEqual([
+      { userId: RESET_USER.id, attemptId: expect.any(String) },
+    ]);
+    expect(resetState.inflight.size).toBe(0);
+    expect(resetState.revokedFor).toEqual([RESET_USER.id]);
+  });
+
+  it("issues the permit right before GoTrue and finalizes before the session sweep", async () => {
+    stageToken();
+
+    await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
+
+    expect(resetState.calls).toEqual([
+      "issue_password_write_permit",
+      "updateAuthUserById",
+      "finalize_password_reset",
+      "signOutAuthUser",
+    ]);
+  });
+
+  it("still revokes the open links when the session sweep fails", async () => {
+    stageToken();
+    resetBoundary.signOutAuthUser.mockRejectedValue(new Error("GoTrue down"));
+
+    const result = await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
+
+    expect(result).toEqual({ ok: true, portalAccount: false });
+    expect(resetState.revokedFor).toEqual([RESET_USER.id]);
+    expect(resetState.audits.at(-1)).toMatchObject({
+      after: { via: "email", cleanup_failed: true },
     });
   });
 
-  it("revokes other open reset tokens for the same user in the company", async () => {
+  it("reports success with cleanup_failed when the finalize RPC fails", async () => {
+    stageToken();
+    resetState.failingRpcs.add("finalize_password_reset");
+
+    const result = await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
+
+    expect(result).toEqual({ ok: true, portalAccount: false });
+    expect(resetState.audits.at(-1)).toMatchObject({
+      action: "user.password_reset",
+      after: { via: "email", cleanup_failed: true },
+    });
+  });
+
+  it("reports success with cleanup_failed when cleanup fails after GoTrue accepted", async () => {
+    stageToken();
+    resetBoundary.signOutAuthUser.mockResolvedValue({ data: null, error: { message: "down" } });
+
+    const result = await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
+
+    expect(result).toEqual({ ok: true, portalAccount: false });
+    expect(resetState.audits.at(-1)).toMatchObject({
+      action: "user.password_reset",
+      after: { via: "email", cleanup_failed: true },
+    });
+  });
+
+  it("reopens the link and frees the reservation on a definitive GoTrue rejection", async () => {
+    stageToken();
+    resetBoundary.updateAuthUserById.mockResolvedValue({
+      data: { user: null },
+      error: { message: "weak password", status: 422 },
+    });
+
+    await expect(confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD })).rejects.toThrow(
+      /rejected/,
+    );
+
+    expect(resetState.tokens[0].used_at).toBeNull();
+    expect(resetState.released).toEqual([{ userId: RESET_USER.id, attemptId: expect.any(String) }]);
+    expect(resetState.finalized).toEqual([]);
+  });
+
+  it("invalidates every other open reset link of the same user (D6)", async () => {
     stageToken();
     stageToken({
       id: "55555555-5555-4555-8555-555555555555",
@@ -256,9 +348,47 @@ describe("confirming a password reset", () => {
 
     await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
 
-    const secondToken = resetState.tokens[1];
-    expect(secondToken.used_at).toBeNull();
-    expect(new Date(secondToken.expires_at).getTime()).toBeLessThanOrEqual(Date.now());
+    expect(resetState.tokens[1].used_at).not.toBeNull();
+    expect(resetState.finalized).toHaveLength(1);
+  });
+
+  it("answers RESET_HELD while an earlier reset of the user is unresolved (D7)", async () => {
+    stageToken();
+    resetState.heldUsers.add(RESET_USER.id);
+
+    const result = await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
+
+    expect(result).toEqual({ ok: false, error: "RESET_HELD" });
+    expect(resetState.tokens[0].used_at).toBeNull();
+    expect(resetBoundary.updateAuthUserById).not.toHaveBeenCalled();
+  });
+
+  it("holds the user and audits an ambiguous GoTrue answer instead of reporting success", async () => {
+    stageToken();
+    resetBoundary.updateAuthUserById.mockResolvedValue({
+      data: { user: null },
+      error: { message: "upstream timeout", status: 504 },
+    });
+
+    await expect(confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD })).rejects.toThrow(
+      /PASSWORD_UPDATE_AMBIGUOUS/,
+    );
+
+    expect(resetState.heldUsers.has(RESET_USER.id)).toBe(true);
+    expect(resetState.audits).toContainEqual(
+      expect.objectContaining({
+        action: "auth.password_reset.ambiguous",
+        entity_id: RESET_USER.id,
+        result: "failure",
+      }),
+    );
+    expect(resetState.finalized).toEqual([]);
+    expect(resetState.released).toEqual([]);
+    expect(resetState.inflight.size).toBe(0);
+    // permit, GoTrue, then the hold: before any audit I/O.
+    expect(resetState.calls.indexOf("record_password_reset_ambiguous")).toBe(2);
+    // The password may have changed: the sessions are swept anyway.
+    expect(resetBoundary.signOutAuthUser).toHaveBeenCalledWith(RESET_USER.id);
   });
 
   it("refuses a second confirm with the same token and updates the password once", async () => {
@@ -270,7 +400,9 @@ describe("confirming a password reset", () => {
     ]);
 
     expect([first, second]).toContainEqual({ ok: true, portalAccount: false });
-    expect([first, second]).toContainEqual({ ok: false, error: "INVALID_TOKEN" });
+    // The first consume holds the user's reservation, so the second reads it
+    // as held before it ever sees the spent token.
+    expect([first, second]).toContainEqual({ ok: false, error: "RESET_HELD" });
     expect(resetBoundary.updateAuthUserById).toHaveBeenCalledTimes(1);
   });
 });
@@ -290,6 +422,7 @@ describe("changing the signed-in account's password", () => {
     expect(resetBoundary.signOutAuthUser).toHaveBeenCalledTimes(1);
     expect(resetBoundary.signOutAuthUser).toHaveBeenCalledWith(RESET_USER.id);
     expect(resetState.profiles[0].must_change_password).toBe(false);
+    expect(resetState.revokedFor).toEqual([RESET_USER.id]);
   });
 
   it("allows a non-forced change when the current password verifies and revokes every session", async () => {
@@ -372,6 +505,41 @@ describe("changing the signed-in account's password", () => {
     await expect(changeOwn({ password: NEW_PASSWORD })).rejects.toThrow("Unauthorized");
     expect(resetBoundary.updateAuthUserById).not.toHaveBeenCalled();
     expect(resetBoundary.signOutAuthUser).not.toHaveBeenCalled();
+    // Refused by the read-only profile check, before any reservation.
+    expect(resetState.calls).not.toContain("reserve_password_write");
+  });
+
+  it("answers PASSWORD_WRITE_BUSY while a recovery of the account is in flight", async () => {
+    resetState.profiles[0].must_change_password = true;
+    resetState.inflight.set(RESET_USER.id, "recovery-attempt");
+    changeOwn.context = { userId: RESET_USER.id, supabase: {} };
+
+    const result = await changeOwn({ password: NEW_PASSWORD });
+
+    expect(result).toEqual({ ok: false, error: "PASSWORD_WRITE_BUSY" });
+    expect(resetBoundary.updateAuthUserById).not.toHaveBeenCalled();
+    expect(resetState.inflight.get(RESET_USER.id)).toBe("recovery-attempt");
+  });
+
+  it("refuses a recovery that overlaps a signed-in change, so only one write runs", async () => {
+    resetState.profiles[0].must_change_password = true;
+    stageToken();
+    let finishWrite: (value: unknown) => void = () => undefined;
+    resetBoundary.updateAuthUserById.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishWrite = resolve;
+      }),
+    );
+    changeOwn.context = { userId: RESET_USER.id, supabase: {} };
+
+    const change = changeOwn({ password: NEW_PASSWORD });
+    await vi.waitFor(() => expect(resetBoundary.updateAuthUserById).toHaveBeenCalledTimes(1));
+    const recovery = await confirmReset({ token: RAW_TOKEN, password: "OtherPassw0rd!" });
+    finishWrite({ data: { user: {} }, error: null });
+
+    expect(recovery).toEqual({ ok: false, error: "RESET_HELD" });
+    await expect(change).resolves.toEqual({ ok: true });
+    expect(resetBoundary.updateAuthUserById).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a password shorter than the platform's minimum", async () => {

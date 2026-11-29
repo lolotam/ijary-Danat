@@ -65,6 +65,8 @@ export const users: Record<string, string> = {
   "users.credentialsSendFailed": "Could not send the credentials. Resend from the user's page.",
   "users.tenantPortalEnableFailed":
     "The account was saved, but the tenant portal could not be switched on. Enable it from the tenant page before the tenant signs in.",
+  "users.passwordCleanupFailed":
+    "The password was changed, but some old reset links or codes may stay open for a while.",
   "users.tenantContactSyncFailed":
     "The account was saved, but the linked tenant record's email or WhatsApp could not be updated.",
   "users.updated": "User updated.",
@@ -405,6 +407,8 @@ export const users: Record<string, string> = {
   "portal.profile.passwordRequirements": "The password must be at least 8 characters.",
   "portal.profile.passwordMismatch": "The passwords do not match.",
   "portal.profile.passwordChanged": "Password changed successfully.",
+  "portal.profile.passwordChangedCleanupWarning":
+    "Password changed, but some old reset links or codes may stay open for a while.",
   "properties.occupancy": "Occupancy",
   "properties.occupied": "Occupied",
   "properties.vacant": "Vacant",

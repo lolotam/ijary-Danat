@@ -78,6 +78,9 @@ async function readMfaStatus(): Promise<PlatformMfaStatus | null> {
   }
 }
 
+/** صفحات المنصة التي تُعرض بلا جلسة: تسجيل الدخول واستعادة كلمة المرور. */
+const ANONYMOUS_PLATFORM_PAGES = new Set(["/platform/login", "/platform/forgot-password"]);
+
 export const Route = createFileRoute("/platform")({
   ssr: false,
   component: PlatformLayout,
@@ -106,7 +109,9 @@ export function PlatformLayout() {
   // Only the identity matters here; a token refresh must not re-run the guard.
   const userId = user?.id;
 
-  const isSignInPage = pathname === "/platform/login";
+  // The forgot-password page is reached without a session, exactly like the
+  // sign-in form, so it gets the same anonymous outlet (D15).
+  const isSignInPage = ANONYMOUS_PLATFORM_PAGES.has(pathname);
   const isMfaPage = pathname === "/platform/mfa";
   const routeKind: PlatformRouteKind = isSignInPage ? "login" : isMfaPage ? "mfa" : "panel";
 

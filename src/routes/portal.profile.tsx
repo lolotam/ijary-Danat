@@ -11,6 +11,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { LtrText } from "@/components/ui/ltr-text";
 import { usePortalIdentity } from "@/hooks/usePortalData";
 import { useI18n } from "@/i18n/provider";
+import { PASSWORD_WRITE_BUSY, RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import { changeOwnPassword } from "@/fns/changeOwnPassword";
 import { describeError } from "@/lib/toastError";
 import { tenantDisplayName } from "@/lib/tenantDisplayName";
@@ -53,9 +54,18 @@ function PortalProfilePage() {
       return;
     }
     setSubmitting(true);
+    let cleanupFailed: boolean;
     // T201 F1: through the server so a support session cannot change it.
     try {
-      await changeOwnPassword({ data: { password: parsed.data.password } });
+      const result = await changeOwnPassword({ data: { password: parsed.data.password } });
+      if (!result.ok) {
+        setSubmitting(false);
+        setError(
+          t(result.error === PASSWORD_WRITE_BUSY ? "passwordReset.busy" : "passwordReset.failed"),
+        );
+        return;
+      }
+      cleanupFailed = result.warning === RESET_CLEANUP_FAILED;
     } catch (updateError) {
       setSubmitting(false);
       setError(describeError(updateError) ?? t("common.error"));
@@ -64,7 +74,13 @@ function PortalProfilePage() {
     setSubmitting(false);
     setPassword("");
     setConfirmPassword("");
-    setMessage(t("portal.profile.passwordChanged"));
+    setMessage(
+      t(
+        cleanupFailed
+          ? "portal.profile.passwordChangedCleanupWarning"
+          : "portal.profile.passwordChanged",
+      ),
+    );
   }
 
   const fields = [

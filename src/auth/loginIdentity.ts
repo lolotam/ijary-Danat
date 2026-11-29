@@ -33,6 +33,39 @@ export function nationalPhoneDigits(value: string | null | undefined): string | 
   return digits.slice(-NATIONAL_NUMBER_LENGTH);
 }
 
+/**
+ * يحوّل رقم جوال كويتياً إلى صيغة E.164 (`+965XXXXXXXX`)، أو null لأي شكل آخر.
+ *
+ * Accepted: the 8-digit subscriber number alone, or behind `+965`, `00965` or
+ * `965`. Only spaces, dashes, dots and parentheses count as separators, and
+ * the input is checked for anything else (letters, other symbols, a `+` not at
+ * the start) BEFORE they are stripped, so `abc51234567` is refused rather than
+ * read as a number. Any other `+` or `00` international prefix is another
+ * country and returns null even when its digits happen to total 8, so
+ * `+1 234 567 89` is never read as a Kuwaiti mobile. A WhatsApp send to a
+ * number that cannot be normalized would fail after the code was issued, so
+ * callers hide the channel instead.
+ */
+export function kuwaitE164(value: string | null | undefined): string | null {
+  const trimmed = (value ?? "").trim();
+  if (!/^\+?[\d ().-]+$/.test(trimmed)) return null;
+  const international = trimmed.startsWith("+");
+  const digits = trimmed.replace(/\D/g, "");
+  let national: string;
+  if (international) {
+    if (!digits.startsWith("965")) return null;
+    national = digits.slice(3);
+  } else if (digits.startsWith("00")) {
+    if (!digits.startsWith("00965")) return null;
+    national = digits.slice(5);
+  } else if (digits.length === NATIONAL_NUMBER_LENGTH + 3 && digits.startsWith("965")) {
+    national = digits.slice(3);
+  } else {
+    national = digits;
+  }
+  return /^\d{8}$/.test(national) ? `+965${national}` : null;
+}
+
 export type IdentifierKind = "email" | "phone" | "username";
 
 /**

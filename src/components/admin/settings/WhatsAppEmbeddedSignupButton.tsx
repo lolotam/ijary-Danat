@@ -268,7 +268,7 @@ export function WhatsAppEmbeddedSignupButton({
         headers,
       });
     },
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: WHATSAPP_STATUS_QUERY_KEY });
     },
   });

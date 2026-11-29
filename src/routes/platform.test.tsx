@@ -37,7 +37,10 @@ const state = vi.hoisted(() => ({
     currentLevel: string | null;
     nextLevel: string | null;
   },
+  aalError: null as { message: string } | null,
   rpc: vi.fn(),
+  rpcError: null as { message: string } | null,
+  signIn: vi.fn(),
   getMfaStatus: vi.fn(),
   listFactors: vi.fn(),
   enroll: vi.fn(),
@@ -127,8 +130,12 @@ vi.mock("@/integrations/supabase/client", () => {
     supabase: {
       auth: {
         signOut: () => state.auth.signOut(),
+        signInWithPassword: (args: unknown) => state.signIn(args),
         mfa: {
-          getAuthenticatorAssuranceLevel: async () => ({ data: state.aal, error: null }),
+          getAuthenticatorAssuranceLevel: async () => ({
+            data: state.aalError ? null : state.aal,
+            error: state.aalError,
+          }),
           listFactors: () => state.listFactors(),
           enroll: (args: unknown) => state.enroll(args),
           unenroll: (args: unknown) => state.unenroll(args),
@@ -137,8 +144,8 @@ vi.mock("@/integrations/supabase/client", () => {
         },
       },
       rpc: async (name: string, args: unknown) => ({
-        data: await state.rpc(name, args),
-        error: null,
+        data: state.rpcError ? null : await state.rpc(name, args),
+        error: state.rpcError,
       }),
       from(table: string) {
         state.audit.table = table;
@@ -150,6 +157,7 @@ vi.mock("@/integrations/supabase/client", () => {
 
 const { ThemeProvider } = await import("@/components/ThemeProvider");
 const { PlatformLayout } = await import("@/routes/platform");
+const { PlatformLoginPage } = await import("@/routes/platform.login");
 const { PlatformMfaPage } = await import("@/routes/platform.mfa");
 const { PlatformAuditPage } = await import("@/routes/platform.audit");
 const { AuditTable } = await import("@/components/platform/AuditTable");
@@ -287,8 +295,11 @@ beforeEach(() => {
   state.navigate.mockReset();
   state.pathname = "/platform";
   state.aal = { currentLevel: "aal1", nextLevel: "aal1" };
+  state.aalError = null;
   state.rpc.mockReset();
   state.rpc.mockResolvedValue(true);
+  state.rpcError = null;
+  state.signIn.mockReset();
   state.getMfaStatus.mockReset();
   state.getMfaStatus.mockResolvedValue({ enabled: false, hasVerifiedFactor: false });
   state.listFactors.mockReset();
@@ -316,6 +327,83 @@ afterEach(() => {
     act(() => root.unmount());
     container.remove();
   }
+});
+
+/** يملأ نموذج دخول المشرف العام ويرسله عبر معالج الإرسال الحقيقي. */
+async function submitLogin(email: string, password: string): Promise<void> {
+  mount(<PlatformLoginPage />);
+  typeInto(container.querySelector<HTMLInputElement>("#platform-login-email")!, email);
+  typeInto(container.querySelector<HTMLInputElement>("#platform-login-password")!, password);
+  await submit(container.querySelector("form")!);
+  await settle();
+}
+
+describe("platform sign-in", () => {
+  it("shows one generic refusal for invalid credentials", async () => {
+    state.signIn.mockResolvedValue({
+      data: { session: null },
+      error: { message: "invalid login credentials" },
+    });
+
+    await submitLogin("admin@ijary.app", "wrong-password");
+
+    expect(container.textContent).toContain("platform.login.error.invalid");
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it("routes a password-only (aal1) admin requiring a second factor to /platform/mfa", async () => {
+    state.signIn.mockResolvedValue({ data: { session: { user: { id: "admin-1" } } }, error: null });
+    state.aal = { currentLevel: "aal1", nextLevel: "aal2" };
+    state.rpc.mockResolvedValue(false);
+
+    await submitLogin("admin@ijary.app", "correct-password");
+
+    expect(state.rpc).toHaveBeenCalledWith("is_platform_admin", undefined);
+    expect(state.navigate).toHaveBeenCalledWith({ to: "/platform/mfa" });
+    expect(state.auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "aal1 with MFA disabled (rpc returns true)", level: "aal1", expectRpc: true },
+    { label: "aal2 session", level: "aal2", expectRpc: false },
+  ])("routes an admin allowed straight in ($label) to /platform", async ({ level, expectRpc }) => {
+    state.signIn.mockResolvedValue({ data: { session: { user: { id: "admin-1" } } }, error: null });
+    state.aal = { currentLevel: level, nextLevel: level };
+    state.rpc.mockResolvedValue(true);
+
+    await submitLogin("admin@ijary.app", "correct-password");
+
+    expect(state.navigate).toHaveBeenCalledWith({ to: "/platform" });
+    expect(state.auth.signOut).not.toHaveBeenCalled();
+    expect(state.rpc.mock.calls).toEqual(expectRpc ? [["is_platform_admin", undefined]] : []);
+  });
+
+  it.each([
+    { label: "assurance level lookup fails", setup: () => (state.aalError = { message: "err" }) },
+    { label: "is_platform_admin rpc fails", setup: () => (state.rpcError = { message: "err" }) },
+  ])("shows generic error without navigating when $label", async ({ setup }) => {
+    state.signIn.mockResolvedValue({ data: { session: { user: { id: "admin-1" } } }, error: null });
+    setup();
+
+    await submitLogin("admin@ijary.app", "correct-password");
+
+    expect(container.textContent).toContain("platform.login.error.generic");
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.auth.signOut).not.toHaveBeenCalled();
+  });
+});
+
+describe("platform forgot password page", () => {
+  it("opens without a session and is never redirected to sign-in", async () => {
+    state.pathname = "/platform/forgot-password";
+
+    mount(<PlatformLayout />);
+    await settle();
+
+    expect(container.querySelector("[data-testid=outlet]")).not.toBeNull();
+    expect(state.navigate).not.toHaveBeenCalledWith({ to: "/platform/login" });
+  });
 });
 
 describe("platform second factor", () => {

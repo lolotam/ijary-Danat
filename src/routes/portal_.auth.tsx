@@ -241,6 +241,12 @@ function PortalAuthPage() {
               <Button type="submit" disabled={submitting} className="mt-2 py-6">
                 {submitting ? "…" : t("auth.submit")}
               </Button>
+              <Link
+                to="/portal/auth/forgot-password"
+                className="inline-flex min-h-11 items-center justify-center text-xs text-muted-foreground underline hover:text-accent"
+              >
+                {t("forgotPassword.link")}
+              </Link>
             </form>
 
             <div className="mt-6 text-center">

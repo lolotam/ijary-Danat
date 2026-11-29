@@ -85,7 +85,9 @@ export function PlatformPasswordForm({ changePassword }: PlatformPasswordFormPro
         t(
           outcome.reason === "rate_limited"
             ? "account.platformPassword.error.rateLimited"
-            : "account.platformPassword.error.wrongPassword",
+            : outcome.reason === "busy"
+              ? "account.platformPassword.error.busy"
+              : "account.platformPassword.error.wrongPassword",
         ),
       );
       return;

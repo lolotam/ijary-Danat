@@ -88,78 +88,41 @@ describe("writePasswordUnderReservation", () => {
     expect(loggedLines()).toContain("[t] PASSWORD_PERMIT_REFUSED");
   });
 
-  it("throws the fixed PASSWORD_PERMIT_FAILED code, never the database text, when the permit fails", async () => {
+  it("logs only the fixed PASSWORD_PERMIT_FAILED code, never the database text, when the permit fails", async () => {
     const { store, calls } = fakeStore({ permit: new Error("relation does not exist") });
     const run = vi.fn(async () => ({ error: null }));
 
-    const thrown = await writePasswordUnderReservation(store, run, { scope: "t" }).catch(
-      (error: unknown) => error,
-    );
+    await expect(writePasswordUnderReservation(store, run, { scope: "t" })).resolves.toEqual({
+      kind: "ambiguous",
+    });
 
-    expect(thrown).toEqual(new Error(PASSWORD_PERMIT_FAILED));
-    expect((thrown as Error).cause).toBeUndefined();
     expect(run).not.toHaveBeenCalled();
-    expect(calls).toEqual(["permit", "revokePermit", "release"]);
+    expect(calls).toEqual(["permit", "hold"]);
+    expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
     expect(loggedLines().join("\n")).not.toContain("relation does not exist");
   });
 
-  it.each([
-    {
-      label: "the revoke answered true",
-      revokePermit: true as StepAnswer,
-      reopened: true,
-      revokeFailed: false,
-    },
-    {
-      label: "the revoke answered false",
-      revokePermit: false as StepAnswer,
-      reopened: false,
-      revokeFailed: false,
-    },
-    {
-      label: "the revoke threw",
-      revokePermit: new Error("connection reset"),
-      reopened: false,
-      revokeFailed: true,
-    },
-  ])(
-    "a failed permit ($label) reopens the credential only while the permit is unspent",
-    async ({ revokePermit, reopened, revokeFailed }) => {
-      const { store, calls } = fakeStore({
-        permit: new Error("relation does not exist"),
-        revokePermit,
-      });
-      const run = vi.fn(async () => ({ error: null }));
-      const onRejected = vi.fn(async () => {
-        calls.push("reopen");
-      });
-      const signOutOnAmbiguous = vi.fn(async () => {
-        calls.push("sign-out");
-        return { error: null };
-      });
+  it("treats a failed permit RPC as ambiguous: holds, sweeps, never calls GoTrue, revokes, or reopens", async () => {
+    const { store, calls } = fakeStore({ permit: new Error("relation does not exist") });
+    const run = vi.fn(async () => ({ error: null }));
+    const onRejected = vi.fn(async () => {
+      calls.push("reopen");
+    });
+    const signOutOnAmbiguous = vi.fn(async () => {
+      calls.push("sign-out");
+      return { error: null };
+    });
 
-      await expect(
-        writePasswordUnderReservation(store, run, { scope: "t", onRejected, signOutOnAmbiguous }),
-      ).rejects.toThrow(PASSWORD_PERMIT_FAILED);
+    await expect(
+      writePasswordUnderReservation(store, run, { scope: "t", onRejected, signOutOnAmbiguous }),
+    ).resolves.toEqual({ kind: "ambiguous" });
 
-      expect(run).not.toHaveBeenCalled();
-      expect(loggedLines()).toContain("[t] PASSWORD_PERMIT_FAILED");
-      if (reopened) {
-        expect(onRejected).toHaveBeenCalledOnce();
-        expect(calls).toEqual(["permit", "revokePermit", "reopen", "release"]);
-        expect(signOutOnAmbiguous).not.toHaveBeenCalled();
-        expect(loggedLines()).not.toContain("[t] PASSWORD_PERMIT_SPENT");
-      } else {
-        // The permit may be live: the credential stays closed and the attempt
-        // ends ambiguously, so the sessions are swept.
-        expect(onRejected).not.toHaveBeenCalled();
-        expect(calls).toEqual(["permit", "revokePermit", "hold", "sign-out"]);
-        expect(signOutOnAmbiguous).toHaveBeenCalledOnce();
-        expect(loggedLines()).toContain("[t] PASSWORD_PERMIT_SPENT");
-      }
-      if (revokeFailed) expect(loggedLines()).toContain("[t] PERMIT_REVOKE_FAILED");
-    },
-  );
+    expect(run).not.toHaveBeenCalled();
+    expect(onRejected).not.toHaveBeenCalled();
+    expect(calls).toEqual(["permit", "hold", "sign-out"]);
+    expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
+    expect(loggedLines().join("\n")).not.toContain("relation does not exist");
+  });
 
   it("logs PASSWORD_HOLD_REFUSED when the hold no longer owns the reservation", async () => {
     const { store, calls } = fakeStore({ hold: false });

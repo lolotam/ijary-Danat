@@ -1,5 +1,7 @@
 import { vi } from "vitest";
 
+import { reservationRpc } from "@/fns/passwordResetReservation.testkit";
+
 /**
  * عدّة اختبار إعادة تعيين كلمة المرور: حدود Supabase وGoTrue الوهمية، وحالة
  * الحسابات والرموز.
@@ -8,8 +10,8 @@ import { vi } from "vitest";
  * `password_reset_tokens`, `notifications` and `notification_templates` reads
  * stand for what RLS lets one company's client see), the GoTrue admin call
  * that sets the password, and the audit writer that carries the sign-in
- * throttle. The token minting, the digest, the expiry rules and the flag
- * clearing are the real code.
+ * throttle. The token minting, the digest and the expiry rules are the real
+ * code; the reservation RPCs are faked in `passwordResetReservation.testkit.ts`.
  *
  * The `.testkit.ts` suffix keeps this out of the vitest include glob.
  */
@@ -89,7 +91,28 @@ export const resetState = {
   notifications: [] as NotificationRow[],
   templates: [] as TemplateRow[],
   jobs: [] as Array<{ kind: string; payload: unknown; dedupe_key: string | null }>,
-  audits: [] as Array<{ action: string; entity_id: string | null; result: string | null }>,
+  audits: [] as Array<{
+    action: string;
+    entity_id: string | null;
+    result: string | null;
+    after: unknown;
+  }>,
+  /** مستخدمون في مهلة انتظار بعد نتيجة غير محسومة (D7). */
+  heldUsers: new Set<string>(),
+  /** حجز «قيد التنفيذ» القائم لكل مستخدم: معرّف المحاولة التي تملكه. */
+  inflight: new Map<string, string>(),
+  /** كل إنهاء ناجح (إبطال ثم تحرير)، بالمستخدم والمحاولة. */
+  finalized: [] as Array<{ userId: string; attemptId: string }>,
+  /** كل تحرير لحجز «قيد التنفيذ»، بالمستخدم والمحاولة. */
+  released: [] as Array<{ userId: string; attemptId: string }>,
+  /** دوال RPC تُرجع خطأً عمداً لاختبار مسارات الفشل. */
+  failingRpcs: new Set<string>(),
+  /** ترتيب استدعاءات الحجز وGoTrue، لاختبار أن الإبطال يسبق التحرير والجلسات. */
+  calls: [] as string[],
+  /** مستخدمون أُبطلت روابطهم ورموزهم المفتوحة بعد تغيير كلمة المرور. */
+  revokedFor: [] as string[],
+  /** يُستدعى قبل إصدار التصريح، ليحاكي الاختبار انتهاء الحجز أو الاستيلاء عليه. */
+  beforePermit: null as (() => void) | null,
 };
 
 /** الوظائف الوهمية عند الحدود. */
@@ -283,6 +306,11 @@ function fakeClient(companyId: string) {
   return {
     from: (table: string) => fakeTable(table, companyId),
     rpc: async (name: string, args: Record<string, unknown>) => {
+      if (resetState.failingRpcs.has(name)) {
+        return { data: null, error: { message: `${name} failed` } };
+      }
+      const reserved = reservationRpc(resetState, companyId, name, args);
+      if (reserved) return reserved;
       if (name === "find_profiles_by_phone_digits") {
         const digits = String(args._digits ?? "");
         const rows = resetState.profiles
@@ -307,6 +335,7 @@ function fakeClient(companyId: string) {
           action: String(args.p_action),
           entity_id: (args.p_entity_id as string | null) ?? null,
           result: (args.p_result as string | null) ?? null,
+          after: args.p_after ?? null,
         });
         return { data: crypto.randomUUID(), error: null };
       }
@@ -372,8 +401,14 @@ export function requestCompanyModule() {
  */
 export function authAdminModule() {
   return {
-    updateAuthUserById: resetBoundary.updateAuthUserById,
-    signOutAuthUser: resetBoundary.signOutAuthUser,
+    updateAuthUserById: (...args: unknown[]) => {
+      resetState.calls.push("updateAuthUserById");
+      return resetBoundary.updateAuthUserById(...args);
+    },
+    signOutAuthUser: (...args: unknown[]) => {
+      resetState.calls.push("signOutAuthUser");
+      return resetBoundary.signOutAuthUser(...args);
+    },
   };
 }
 
@@ -418,6 +453,14 @@ export function resetFixtures() {
   resetState.templates = [];
   resetState.jobs = [];
   resetState.audits = [];
+  resetState.heldUsers = new Set();
+  resetState.inflight = new Map();
+  resetState.finalized = [];
+  resetState.released = [];
+  resetState.failingRpcs = new Set();
+  resetState.calls = [];
+  resetState.revokedFor = [];
+  resetState.beforePermit = null;
   process.env.SUPABASE_URL = "http://localhost:54321";
   process.env.SUPABASE_ANON_KEY = "anon-test-key";
   resetBoundary.updateAuthUserById.mockReset().mockResolvedValue({

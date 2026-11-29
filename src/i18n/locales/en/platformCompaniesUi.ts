@@ -142,6 +142,8 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.users.tempPassword": "Temporary password",
   "platformCompaniesUi.users.tempPasswordWarning":
     "This password will not be shown again. Copy it now and hand it to the account's owner.",
+  "platformCompaniesUi.users.cleanupWarning":
+    "The password was changed, but some old sessions or reset links may not have been closed. Reset it again if in doubt.",
   "platformCompaniesUi.users.copy": "Copy",
   "platformCompaniesUi.users.copied": "The password was copied.",
   "platformCompaniesUi.users.password.title": "Reset the password",

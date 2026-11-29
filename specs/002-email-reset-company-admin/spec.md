@@ -138,9 +138,13 @@ Company pages are company hosts only (A1 covers `/auth/*`; `/portal/*` already).
    rules; ambiguous match = no match), requiring an active profile of the right
    audience (staff page: staff account; renter page: `profiles.tenant_id` set).
    Super admin: active `platform_admins` row whose `auth.users.email` equals the
-   input. The response is always `{ requestId, channels: [{ channel, masked }] }`.
-2. **Choose channel** — the screen lists masked destinations
-   (`w***@gmail.com`, `****1234`); the user picks one; server sends a code.
+   input. The response is always `{ requestId, channels: [{ channel, masked }] }`,
+   listing every channel the company has enabled (`enabledResetChannels`),
+   whether the identifier matches an account or not.
+2. **Choose channel** — the screen lists all channels the company has enabled
+   with hints derived solely from the typed identifier (`w***@gmail.com`,
+   `****1234`, or generic labels); the user picks one; server sends a code if
+   the account exists and has a usable destination on that channel.
 3. **Verify + new password** — user enters the 6-digit code and the new password
    (with confirmation, same strength rule as the existing password change). On
    success the password is updated, every session of that user is revoked, and
@@ -148,30 +152,34 @@ Company pages are company hosts only (A1 covers `/auth/*`; `/portal/*` already).
 
 ### B3. Channel availability
 
-- **Email** shown when the account has a real email (staff: `profiles.email`;
-  renter: `profiles.email`, else `tenants.email`; super admin: auth email) and,
-  for companies, the company email option resolves to a sender (PR A). Synthetic
-  `@auth.ijary.invalid` / `@users.local` addresses never count.
-- **WhatsApp** shown when the account has a phone (staff: `profiles.phone`;
-  renter: `tenants.whatsapp`, else `tenants.mobile`, else `profiles.phone`), the
-  company `whatsapp` module is enabled, and the company has an enabled WhatsApp
-  provider that can deliver free text now: Evolution with an active connected
-  session, or Cloud API only when a `password-reset-code` template mapping
-  exists. Otherwise hidden.
-- A channel the company has not enabled, or the account has no destination for,
-  is hidden.
+- At step 1 (identify), a channel is listed whenever the **company** has it
+  enabled (`enabledResetChannels`):
+  - **Email**: the company email option resolves to a sender (PR A).
+  - **WhatsApp**: the company `whatsapp` module is enabled, and the company has
+    an enabled WhatsApp provider that can deliver free text now: Evolution with
+    an active connected session, or Cloud API only when a
+    `password-reset-code` template mapping exists.
+- At step 2 (send), delivery happens only when the account also has a usable
+  destination on the chosen channel:
+  - **Email**: a real email (`profiles.email`; super admin: auth email).
+    Synthetic `@auth.ijary.invalid` / `@users.local` addresses never count.
+  - **WhatsApp**: a Kuwaiti E.164 phone (`profiles.phone` — never
+    `tenants.email` / `whatsapp` / `mobile`, per D3).
+- If the user picks a channel the account has no usable destination for,
+  nothing is sent, and every observable outcome is identical to a decoy send.
 
 ### B4. Same response for unknown accounts
 
 For an unknown, inactive, ambiguous or wrong-audience identifier the server
 still creates a request row (with `user_id null`) and returns a `requestId`
-plus **decoy** masked destinations, computed deterministically from an HMAC of
-the normalized identifier so repeated attempts look identical. When the
-identifier itself is an email or a phone, the decoy mask for that channel is the
-mask of the typed value, which is exactly what a real account would show.
-Decoy channels follow the company's enabled channels. Sending to a decoy does
-nothing but returns the same success shape; verifying always fails with the
-generic "الرمز غير صحيح أو منتهي".
+plus the **exact same** channel list as a real account: every channel the
+company has enabled (`enabledResetChannels`), with hints computed solely from
+the typed identifier (`identifierHints`). When the identifier itself is an
+email or a phone, the hint for that channel is the mask of the typed value;
+otherwise it is `null` (generic label), which is identical to what a real
+account shows. Sending to a decoy (or to a channel a real account lacks) does
+nothing and returns the same `{ ok: true }` acknowledgement and timing floor;
+verifying always fails with the generic "الرمز غير صحيح أو منتهي".
 
 ### B5. Code rules
 
@@ -435,12 +443,24 @@ tests assert that this function is the only `public` function that deletes from
 - **D3 (B3).** Renter destinations are account-bound only: `profiles.email`
   and `profiles.phone`. `tenants.email` / `whatsapp` / `mobile` are never used
   for recovery.
-- **D4 (B4).** Decoy channel sets are chosen deterministically from the HMAC
-  (email only / WhatsApp only / both, restricted to channels the company has
-  enabled), so the number of channels is not a tell. Send failures, decoy sends
-  and real sends return the same acknowledgement `{ ok: true }`; failures are
-  logged without the code. Residual risk (channel set for a real account is
-  stable, decoy set is stable too) is accepted and stated in the PR.
+- **D4 (B4).** Updated 2026-11-29 (owner decision after PR #9 / CodeRabbit
+  review: "نعرض كل الطرق للكل"): the identify response lists **all** channels the
+  company has enabled (`identifierHints(identifier, enabledResetChannels(channels))`),
+  identically for real accounts and unknown identifiers — no per-account
+  channel filtering and no HMAC decoy channel-set selection. Masks come only
+  from the typed identifier, never from the stored contact: a typed email is
+  masked as typed on the email channel, a typed phone on the WhatsApp channel;
+  every other channel, and every channel for a typed username, carries `null`
+  and the screen shows the generic label «البريد المسجّل» / «واتساب المسجّل».
+  `destination_hint` is always written as `null`. If the user then chooses a
+  channel the real account has no usable destination for, nothing is sent, and
+  every observable outcome (response `{ ok: true }`, HTTP status, timing path
+  via `runWithinDeadline` + `withResponseFloor`, no code hash written unless an
+  earlier send already wrote one) is identical to sending to a decoy.
+  WhatsApp is delivered only for a stored Kuwait E.164 number, and the send
+  uses that normalized number. Send failures, decoy sends, unavailable-channel
+  sends and real sends all return `{ ok: true }`; failures are logged without
+  the code.
 - **D5 (B5).** Rate limits are reserved atomically before any send: one SQL
   function `reserve_password_reset_slot` takes
   `pg_advisory_xact_lock` on the account key (user id, or identifier hash for
@@ -448,10 +468,29 @@ tests assert that this function is the only `public` function that deletes from
   `password_reset_events` log in both rolling windows, inserts the event and
   returns allowed/refused. Decoys are limited by identifier hash exactly like
   real accounts. Same for the platform (separate platform table/function).
+  Amended in PR B review: the limit the browser can see (`send`) is keyed on
+  the identifier hash for real and decoy requests alike, so an account-level
+  limit is never an existence oracle; the per-account cap of B5 is a second,
+  hidden reservation (`user_send`, keyed on the user id) that, once spent,
+  skips delivery behind the usual `{ ok: true }` and is audited server-side
+  as `ACCOUNT_RATE_LIMITED`. The D7 hold is reported only for a correct code,
+  so a wrong guess on a held account reads like any wrong code.
 - **D6 (B5).** A successful reset invalidates every outstanding recovery
   credential of that user: all open code requests and all
-  `password_reset_tokens` (`revokeOpenTokens`); the link flow
-  (`confirmPasswordReset`) also invalidates open code requests.
+  `password_reset_tokens`; the link flow (`confirmPasswordReset`) also
+  invalidates open code requests. Amended in PR B review: **every** password
+  change does the same, not only a reset — the code and link resets, the
+  signed-in changes (the renter portal's `src/fns/changeOwnPassword.ts` and
+  the staff `changeOwnPassword` in `src/fns/passwordReset.ts`), a staff edit that sets a password (`updateAppUser`),
+  the super admin's reset of a company user (`platformResetPassword`), and,
+  for super admins, `changePlatformAdminPassword` and the platform code reset.
+  Company paths call `finalize_password_reset` and platform paths
+  `finalize_platform_password_reset` right after GoTrue accepts the password.
+  Each finalize first revokes (`revoke_password_reset_credentials` /
+  `revoke_platform_password_reset_codes`, under the per-user lock, logging a
+  `reset` event so an earlier consume can never be reopened after the change),
+  then releases only its own attempt's reservation, in one transaction. The
+  revoke runs even when the caller outlived its reservation.
 - **D7 (B5).** Confirm order: per-user `pg_advisory_xact_lock` on the user
   id (shared by the code flow and `confirmPasswordReset`, so two confirmations
   for one user never run their password updates concurrently) → atomic consume
@@ -465,12 +504,104 @@ tests assert that this function is the only `public` function that deletes from
   GoTrue update may still commit later, an ambiguous outcome also records an
   `ambiguous` event for that user, and for `RESET_AMBIGUOUS_HOLD` (2 minutes,
   far above the GoTrue call timeout of 10 s set on that request) every consume
-  for that user (code or link) returns `held` without consuming, so a late
-  write of the earlier attempt can never land after a newer reset. The user
+  for that user (code or link) returns `held` without consuming, so no newer
+  reset starts while a late write of the earlier attempt may still commit.
+  The hold and the write guard match a write to the user's one live permit,
+  not to the attempt that sent it: a GoTrue request delayed past its own
+  permit can still land on a newer attempt's live permit. That newer
+  attempt's own write then fails and reads ambiguous, and a completed reset
+  is never overwritten (accepted residual, Owner decisions item 3; see
+  `db/migrations/350_password_reset_link_coordination.sql`). The user
   is told to try again in a few minutes. Session revocation /
   flag clear / audit failures after the
   password changed are logged and audited as `…success` with
   `cleanup_failed: true`; the response is still success.
+  Amended in PR B review — persisted in-flight reservation: the advisory lock
+  ends with the consume's transaction, before the GoTrue call, so it cannot
+  serialize two password updates on its own. Each successful consume (code or
+  link) therefore also writes one `password_reset_inflight` row per user
+  (`platform_password_reset_inflight` for super admins), owned by a fresh
+  attempt uuid that the consume returns (`attempt_id`); a code or link
+  reopened and consumed again gets a new one, so a delayed release of the
+  first attempt never touches the second. **Every** password writer reserves
+  the same row before writing: the signed-in changes, `updateAppUser` and
+  `platformResetPassword` call `reserve_password_write`, and
+  `changePlatformAdminPassword` calls `reserve_platform_password_write`. While the
+  row is live (or a hold is), every consume returns `held` and every reserve
+  returns null, which the app answers with `PASSWORD_WRITE_BUSY` before
+  writing anything. A GoTrue user has one password, so the reservation is
+  one per user across both scopes: one per-user lock
+  (`lock_password_reset_user(user_id)`), and every reserve, consume and
+  hold check looks at the company and the platform rows, so a super admin
+  who is also a company profile can never have a company write and a
+  platform write in flight together. The signed-in changes reserve
+  **before** checking the current password (staff `changeOwnPassword`,
+  `changePlatformAdminPassword`), so no recovery can change the password
+  between the check and the write; a wrong password or an exception
+  releases the reservation. `platformResetPassword` releases it when a step
+  before the write (session sweep, flag write) fails or throws. After a definitive rejection the attempt releases its
+  own row (the link or code is reopened too); an ambiguous outcome first
+  turns its own row into the 2-minute hold, then audits; neither touches a
+  row a newer attempt owns. If the process dies in between, the row expires
+  on its own after `password_reset_inflight_ttl()` (60 s). Every consume also
+  rechecks the account at the moment of use — an active company profile, or
+  an active `platform_admins` row — and the send step rechecks it before
+  delivering.
+  Amended in PR B review — late write permit and database write fence: a
+  timed-out request does not stop GoTrue committing, so the reservation row
+  also carries a write permit (`write_permit_until`,
+  `password_write_permit_ttl()` = 30 s). A reserve or consume leaves it null;
+  the app issues it right before the GoTrue call
+  (`issue_password_write_permit` / `issue_platform_password_write_permit`,
+  migration 350), only while the calling attempt still owns a live
+  reservation (judged on `clock_timestamp()`), so slow preparation never
+  spends it. A refused permit writes nothing: confirm paths answer
+  `RESET_HELD`, change paths `PASSWORD_WRITE_BUSY`; a failed permit call
+  throws the fixed `PASSWORD_PERMIT_FAILED`. Issuing the permit also closes
+  the user's open links and codes in both scopes, so they die even if the
+  write's answer is lost; the credential this attempt consumed stays
+  reopenable by it. The `guard_password_write` trigger (migration 351;
+  BEFORE UPDATE on `auth.users`, only when `encrypted_password` changes)
+  locks the user's reservation row, then lets the change through only on a
+  live permit and a live reservation, judged on `clock_timestamp()` after
+  the lock, and consumes the permit in the same statement; otherwise it
+  raises `PASSWORD_WRITE_NOT_PERMITTED`, GoTrue answers 5xx and the attempt
+  reads ambiguous. An update that waited on the row lock past the permit is
+  refused. A released or ambiguous attempt has no permit left, so its late
+  write cannot land. A SQL test orders the bounds: GoTrue timeout (10 s) <
+  permit (30 s) < reservation (60 s). The guard ships in its own migration
+  because every web and worker instance must issue permits before it is
+  applied (rollout order in `deploy/ijary/README.md`).
+  Residual risk (accepted): GoTrue carries no attempt id, so the guard
+  cannot tell whose write it is checking. A write of attempt A that GoTrue
+  delays past A's permit and reservation can still land on the live permit
+  of a newer attempt B, in the window between B's permit and B's own write;
+  B's write then finds no permit and reads ambiguous (the user is held and
+  retries), and the password ends as A's value. Closing it fully needs an
+  attempt id carried through GoTrue, which GoTrue does not offer. The app
+  keeps the window short by issuing the permit immediately before its call.
+  Amended in PR B review — compensation is bound to the attempt:
+  `unconsume_password_reset_code`, `unconsume_password_reset_token` and
+  `unconsume_platform_password_reset_code` take the attempt id and reopen
+  only while that attempt still owns a live reservation, so a delayed
+  callback whose reservation expired and was reserved again by a newer
+  attempt reopens nothing.
+  Amended in PR B review — finalize order after GoTrue accepts: finalize
+  (revoke, then release its own reservation, then clear the
+  `must_change_password` flag when asked) → session sign-out → audit. The
+  flag clear is part of `finalize_password_reset` (`p_clear_must_change`)
+  and runs only while the attempt still owns its reservation, so an older
+  recovery never clears a forced change that a newer super admin reset set;
+  the recoveries and the staff self-change ask for it, the super admin
+  reset (which sets the flag) does not. A failed finalize or sign-out logs
+  a fixed code (`CREDENTIAL_REVOKE_FAILED`, `SESSION_REVOKE_FAILED`) and
+  sets `cleanup_failed`; the later steps still run. A finalize that no
+  longer owns the reservation logs `RESERVATION_NOT_OWNED` and the change
+  stands. The renter portal change and `updateAppUser` answer a failed
+  finalize with the fixed warning `RESET_CLEANUP_FAILED`, never plain
+  success. `platformResetPassword` returns the temporary
+  password with the fixed warning `RESET_CLEANUP_FAILED` in that case, and
+  its second session sweep runs even if the revocation threw.
 - **D8 (C3).** `company_subscriptions` has an immutability trigger raising on
   DELETE. Every `BEFORE DELETE` guard on a company-scoped table is inventoried;
   each allows the delete only when the transaction-local setting
@@ -555,6 +686,35 @@ tests assert that this function is the only `public` function that deletes from
   like `/platform/login` (anonymous allowed, anonymous outlet rendered).
 - **D16.** Guard results (`clean-code-guard`, `test-guard`, `docs-guard`) are
   part of every PR's acceptance.
+
+## Owner decisions (2026-11-29)
+
+Open points raised in PR review, settled by the owner:
+
+1. **WhatsApp Cloud reset template.** The approved `password-reset-code`
+   template is a Utility template with the code in the body. No
+   copy-code button support is added; the Cloud adapter keeps sending body
+   parameters only.
+2. **Shared Evolution number.** Accepted as is: on a shared Evolution
+   number, staff who open that number can read reset codes sent through it.
+3. **GoTrue writes carry no attempt id.** The residual case documented in
+   `db/migrations/350_password_reset_link_coordination.sql` is accepted; no
+   attempt-bound write path is built.
+4. **Permit after a policy rejection (K).** When GoTrue rejects the new
+   password, the permit is left to expire on its own lease rather than
+   revoked at once.
+5. **WhatsApp reset quota.** The monthly count starts from zero at rollout;
+   sends before rollout are not backfilled.
+6. **Storage assumptions.** The 24-hour signed URL lifetime and treating any
+   2xx response as success are accepted.
+7. **Migration 349 length.** `db/migrations/349_platform_password_reset_codes.sql`
+   stays over the 600-line ceiling as a documented exception, since it is
+   unreleased and splitting it would need a new migration number.
+8. **All enabled channels shown to everyone (D4, PR #9 / CodeRabbit).**
+   "نعرض كل الطرق للكل": the identify step always returns every channel the
+   company has enabled (`enabledResetChannels`), identically for real and
+   unknown identifiers; choosing a channel a real account lacks behaves
+   identically to a decoy send.
 
 ## Out of scope
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import type { EmailTestResult } from "@/lib/emailTestErrors";
+import type { EmailTestErrorCode, EmailTestResult } from "@/lib/emailTestErrors";
 import { emailTestFailureCode } from "@/lib/providers/emailTestFailure.server";
 import { sendWithResend } from "@/lib/providers/resend";
 import { sendWithSmtp } from "@/lib/providers/smtp";
@@ -122,29 +122,39 @@ export async function getPlatformEmailConfig(): Promise<PlatformEmailConfig> {
   };
 }
 
+/** نتيجة إرسال بريد عبر مُرسِل المنصة؛ الفشل يحمل رمزاً ثابتاً فقط، بلا نص المزوّد. */
+export type PlatformEmailDelivery = { ok: true } | { ok: false; error: EmailTestErrorCode };
+
 /**
- * يرسل رسالة الاختبار عبر مزوّد المنصة المهيّأ، ويعيد رمزاً ثابتاً عند الفشل.
+ * يرسل بريداً واحداً عبر مُرسِل المنصة المهيّأ في البيئة (Resend أو SMTP).
+ *
+ * Shared by the test email and the super admin password reset code, so both
+ * read the same environment and map a failure to the same fixed codes.
  */
-async function deliverPlatformTestEmail(
-  provider: PlatformEmailProvider,
-  from: string,
-  to: string,
-): Promise<EmailTestResult> {
-  if (provider === "none" || !from) return { ok: false, error: "EMAIL_TEST_NOT_CONFIGURED" };
-  const content = buildPlatformTestEmail();
-  const message = {
+export async function deliverPlatformEmail(message: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<PlatformEmailDelivery> {
+  const provider = readPlatformProvider();
+  const from = process.env.PLATFORM_EMAIL_FROM?.trim() || "";
+  if (provider === "none" || !from) {
+    return { ok: false, error: "EMAIL_TEST_NOT_CONFIGURED" };
+  }
+  const request = {
     from,
-    to: [to],
-    subject: content.subject,
-    body: content.html,
-    text: content.text,
+    to: [message.to],
+    subject: message.subject,
+    body: message.html,
+    text: message.text,
   };
   try {
     if (provider === "resend") {
-      await sendWithResend({ ...message, config: { secret_env: "RESEND_API_KEY" } });
+      await sendWithResend({ ...request, config: { secret_env: "RESEND_API_KEY" } });
     } else {
       await sendWithSmtp({
-        ...message,
+        ...request,
         config: {
           host_env: "SMTP_HOST",
           port_env: "SMTP_PORT",
@@ -191,8 +201,7 @@ export async function sendPlatformTestEmail(
   }
 
   const provider = readPlatformProvider();
-  const from = process.env.PLATFORM_EMAIL_FROM?.trim() || "";
-  const result = await deliverPlatformTestEmail(provider, from, to);
+  const result: EmailTestResult = await deliverPlatformEmail({ to, ...buildPlatformTestEmail() });
 
   try {
     await writePlatformAudit({

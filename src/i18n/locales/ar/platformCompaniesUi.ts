@@ -137,6 +137,8 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.users.tempPassword": "كلمة المرور المؤقتة",
   "platformCompaniesUi.users.tempPasswordWarning":
     "لن تُعرض كلمة المرور هذه مرة أخرى. انسخها الآن وسلّمها لصاحب الحساب.",
+  "platformCompaniesUi.users.cleanupWarning":
+    "تغيّرت كلمة المرور، لكن قد تبقى بعض الجلسات القديمة أو روابط الاستعادة مفتوحة. أعد التعيين مرة أخرى عند الشك.",
   "platformCompaniesUi.users.copy": "نسخ",
   "platformCompaniesUi.users.copied": "نُسخت كلمة المرور.",
   "platformCompaniesUi.users.password.title": "إعادة تعيين كلمة المرور",

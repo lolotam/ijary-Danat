@@ -28,6 +28,7 @@ export const passwordReset: Record<string, string> = {
   "passwordReset.mismatch": "كلمتا المرور غير متطابقتين.",
   "passwordReset.weak": "كلمة المرور يجب أن تكون 8 أحرف على الأقل.",
   "passwordReset.failed": "تعذّر تغيير كلمة المرور. حاول مرة أخرى.",
+  "passwordReset.busy": "يجري تغيير آخر لكلمة المرور هذه الآن. حاول مرة أخرى بعد دقائق.",
 
   "passwordReset.invalidToken": "رابط إعادة التعيين غير صالح. اطلب رابطاً جديداً.",
   "passwordReset.usedToken": "استُخدم هذا الرابط من قبل. اطلب رابطاً جديداً.",

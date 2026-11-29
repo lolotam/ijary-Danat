@@ -18,6 +18,8 @@ export const platformCompanies: Record<string, string> = {
     "This action requires a platform administrator account.",
   "platformCompanies.error.COMPANY_NOT_FOUND": "This company does not exist.",
   "platformCompanies.error.USER_NOT_FOUND": "This account does not exist in this company.",
+  "platformCompanies.error.PASSWORD_WRITE_BUSY":
+    "A password change or recovery for this account is in progress. Try again in a few minutes.",
   "platformCompanies.error.USERNAME_TAKEN":
     "This username is already taken by another account in this company.",
   "platformCompanies.error.EMAIL_TAKEN":

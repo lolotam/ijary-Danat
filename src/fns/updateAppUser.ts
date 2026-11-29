@@ -1,6 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
@@ -9,11 +11,15 @@ import { authErrorMessage } from "@/lib/authErrorMessage";
 import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { normalisePhoneForSave } from "@/lib/phoneConflicts.server";
-import { updateAuthUserById } from "@/platform/authAdmin.server";
+import { signOutAuthUser, updateAuthUserById } from "@/platform/authAdmin.server";
 import type { AppRole, TablesUpdate } from "@/integrations/supabase/database.types";
 import { syncTenantContact } from "@/fns/syncTenantContact";
 import { isTenantAccountConflict, TENANT_ALREADY_HAS_ACCOUNT } from "@/lib/tenantPortalAccount";
 import { requireRole } from "@/fns/requirePermission";
+import {
+  companyPasswordWriteStore,
+  reserveCompanyPasswordWrite,
+} from "@/fns/passwordWriteStore.server";
 import {
   assertUsernameAvailable,
   emailTakenError,
@@ -52,6 +58,59 @@ const schema = z.object({
   /** Managerial multi-tenant switcher rows (`user_tenants`). */
   tenantIds: z.array(z.string().uuid()).optional(),
 });
+
+/** شكل خطأ GoTrue كما يعيده المساعد الإداري. */
+type AuthUpdateError = NonNullable<Awaited<ReturnType<typeof updateAuthUserById>>["error"]>;
+
+/**
+ * يحوّل خطأ GoTrue عند تحديث الحساب إلى الخطأ المفهوم للشاشة (بريد مأخوذ أو رسالة GoTrue).
+ */
+async function throwAuthUpdateError(
+  error: AuthUpdateError,
+  realEmail: string | null,
+): Promise<never> {
+  if (realEmail && isEmailTaken(error)) throw await emailTakenError(realEmail);
+  throw new Error(authErrorMessage(error, "Failed to update the auth user"));
+}
+
+/**
+ * يكتب تحديث الحساب الذي يحمل كلمة مرور تحت حجز الكتابة (D7): يحجز أولاً، ثم يستدعي
+ * GoTrue مرة واحدة، ثم يُنهي (إبطال الروابط والرموز المفتوحة وتحرير الحجز).
+ *
+ * The email, metadata and password stay one GoTrue call, as before. A write
+ * already in flight for the account (or a reservation lost before the
+ * permit) fails the save with `PASSWORD_WRITE_BUSY` before anything changes;
+ * an ambiguous outcome holds the account and fails the save with a fixed
+ * code. A definitive refusal always fails the save. Returns whether the
+ * finalize failed, so the caller audits `cleanup_failed` and warns.
+ */
+async function writeAuthWithPassword(
+  db: ReturnType<typeof companyClient>,
+  userId: string,
+  authUpdates: Parameters<typeof updateAuthUserById>[1],
+  realEmail: string | null,
+): Promise<{ cleanupFailed: boolean }> {
+  // A busy reservation throws `PasswordWriteBusyError`, whose message is the
+  // fixed `PASSWORD_WRITE_BUSY` code the screens map.
+  const attempt = await reserveCompanyPasswordWrite(db, userId);
+  const captured: { error: AuthUpdateError | null } = { error: null };
+  const written = await writePasswordUnderReservation(
+    companyPasswordWriteStore(db, attempt),
+    async () => {
+      const result = await updateAuthUserById(userId, authUpdates);
+      captured.error = result.error;
+      return result;
+    },
+    { scope: "user-update", signOutOnAmbiguous: () => signOutAuthUser(userId) },
+  );
+  if (written.kind === "ambiguous") throw new Error("PASSWORD_UPDATE_AMBIGUOUS");
+  if (written.kind === "rejected") {
+    if (captured.error) await throwAuthUpdateError(captured.error, realEmail);
+    throw new Error("Failed to update the auth user");
+  }
+  if (written.revokeFailed) console.error(`[user-update] ${RESET_CLEANUP_FAILED}`);
+  return { cleanupFailed: written.revokeFailed };
+}
 
 export const updateAppUser = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -140,12 +199,12 @@ export const updateAppUser = createServerFn({ method: "POST" })
         ...(data.displayName ? { display_name: data.displayName } : {}),
       };
     }
-    if (Object.keys(authUpdates).length) {
+    let cleanupFailed = false;
+    if (data.password) {
+      ({ cleanupFailed } = await writeAuthWithPassword(db, data.userId, authUpdates, realEmail));
+    } else if (Object.keys(authUpdates).length) {
       const authRes = await updateAuthUserById(data.userId, authUpdates);
-      if (authRes.error) {
-        if (realEmail && isEmailTaken(authRes.error)) throw await emailTakenError(realEmail);
-        throw new Error(authErrorMessage(authRes.error, "Failed to update the auth user"));
-      }
+      if (authRes.error) await throwAuthUpdateError(authRes.error, realEmail);
     }
 
     const profileUpdates: TablesUpdate<"profiles"> = {};
@@ -256,6 +315,7 @@ export const updateAppUser = createServerFn({ method: "POST" })
         email: realEmail ?? null,
         phone: phone ?? null,
         password_changed: Boolean(data.password),
+        ...(cleanupFailed ? { cleanup_failed: true } : {}),
         role: data.role ?? null,
         tenant_id: data.tenantId ?? null,
         tenant_ids: data.tenantIds ?? null,
@@ -284,5 +344,10 @@ export const updateAppUser = createServerFn({ method: "POST" })
       }
     }
 
-    return { updated: true as const, userId: data.userId, tenantContactSynced };
+    return {
+      updated: true as const,
+      userId: data.userId,
+      tenantContactSynced,
+      ...(cleanupFailed ? { warning: RESET_CLEANUP_FAILED } : {}),
+    };
   });

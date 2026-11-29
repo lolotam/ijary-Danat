@@ -1,5 +1,14 @@
 import { z } from "zod";
 
+import {
+  releaseReservationQuietly,
+  writePasswordUnderReservation,
+} from "@/auth/passwordWrite.server";
+import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
+import {
+  companyPasswordWriteStore,
+  reserveCompanyPasswordWrite,
+} from "@/fns/passwordWriteStore.server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { AppRole } from "@/integrations/supabase/database.types";
 import { parseServerInput } from "@/lib/parseServerInput";
@@ -349,17 +358,24 @@ const resetPasswordSchema = z.object({
 /**
  * يغيّر كلمة مرور حساب داخل شركة إلى كلمة مؤقتة ويجبره على تغييرها.
  *
- * The sessions are revoked first — a password change does not invalidate the
- * tokens GoTrue has already handed out, and the person must not keep working
- * on the old session. The forced-change flag is written before the password,
- * so a failed password change leaves an account that still signs in with its
- * old password and is asked to change it, never an account whose password
- * nobody knows.
+ * The write is reserved first (D7, runs as `service_role` and names the
+ * company, which may be suspended), then the sessions are revoked — a password
+ * change does not invalidate the tokens GoTrue has already handed out. The
+ * forced-change flag is written by the permit, right before the password and
+ * only while this attempt owns the reservation, so a failed password change
+ * leaves an account that still signs in with its old password and is asked
+ * to change it, never an account whose password nobody knows, and a reset
+ * that lost its reservation never flags the account at all. Anything
+ * that fails or throws between the reservation and the write releases the
+ * reservation first; the write permit is issued only after all of it. Once
+ * GoTrue accepts the temporary password, a failed cleanup step returns it
+ * with the fixed `RESET_CLEANUP_FAILED` warning rather than an error; a failed
+ * audit write is logged with a fixed code and never withholds it.
  */
 export async function platformResetPassword(input: {
   companyId: string;
   userId: string;
-}): Promise<{ userId: string; tempPassword: string }> {
+}): Promise<{ userId: string; tempPassword: string; warning?: typeof RESET_CLEANUP_FAILED }> {
   const admin = await requirePlatformAdmin();
   const reset = parseServerInput(resetPasswordSchema, input);
 
@@ -371,49 +387,75 @@ export async function platformResetPassword(input: {
     .maybeSingle();
 
   if (lookupError) {
-    throw new Error(`profiles lookup failed: ${lookupError.message}`);
+    throw new Error("profiles lookup failed: PROFILE_LOOKUP_FAILED");
   }
   if (!profile) {
     throw new Error(USER_NOT_FOUND);
   }
 
-  const revoked = await signOutAuthUser(reset.userId);
-  if (revoked.error) {
-    throw new Error(`session revoke failed: ${revoked.error.message}`);
-  }
-
-  const flagged = await supabaseAdmin
-    .from("profiles")
-    .update({ must_change_password: true })
-    .eq("id", reset.userId)
-    .eq("company_id", reset.companyId);
-
-  if (flagged.error) {
-    throw new Error(`must_change_password write failed: ${flagged.error.message}`);
-  }
-
-  const tempPassword = generateTemporaryPassword();
-  const updated = await updateAuthUserById(reset.userId, { password: tempPassword });
-  if (updated.error) {
-    throw new Error(`password update failed: ${updated.error.message}`);
-  }
-
-  // A sign-in with the old password between the first revoke and the password
-  // change would open a fresh session; revoking again ends it too.
-  const revokedAgain = await signOutAuthUser(reset.userId);
-  if (revokedAgain.error) {
-    throw new Error(`session revoke failed: ${revokedAgain.error.message}`);
-  }
-
-  await writePlatformAudit({
-    action: "user.password_reset",
-    entity: "user",
-    entityId: reset.userId,
+  // Reserved before any write (D7): a recovery or another password write of
+  // this account in flight refuses the reset before sessions or flags move.
+  // A busy reservation throws `PasswordWriteBusyError`, whose message is the
+  // fixed `PASSWORD_WRITE_BUSY` code the screens map.
+  const attempt = await reserveCompanyPasswordWrite(supabaseAdmin, reset.userId, reset.companyId);
+  // The forced-change flag rides on the permit: set only while this attempt
+  // still owns the reservation, under the user lock.
+  const store = companyPasswordWriteStore(supabaseAdmin, attempt, {
     companyId: reset.companyId,
-    actorId: admin.userId,
-    before: null,
-    after: { must_change_password: true },
+    setMustChange: true,
   });
 
-  return { userId: reset.userId, tempPassword };
+  let tempPassword: string;
+  try {
+    const revoked = await signOutAuthUser(reset.userId);
+    if (revoked.error) throw new Error("session revoke failed: SESSION_REVOKE_FAILED");
+
+    tempPassword = generateTemporaryPassword();
+  } catch (error) {
+    await releaseReservationQuietly(store, "platform-user-reset");
+    throw error;
+  }
+  // Finalize (revoke every open reset link and code, then release this
+  // attempt) runs inside the write, before the second sweep below.
+  const written = await writePasswordUnderReservation(
+    store,
+    () => updateAuthUserById(reset.userId, { password: tempPassword }),
+    { scope: "platform-user-reset", signOutOnAmbiguous: () => signOutAuthUser(reset.userId) },
+  );
+  if (written.kind === "ambiguous") throw new Error("PASSWORD_UPDATE_AMBIGUOUS");
+  if (written.kind === "rejected") throw new Error(`password update failed: ${written.message}`);
+
+  // A sign-in with the old password between the first revoke and the password
+  // change would open a fresh session; this sweep always runs, and a failure
+  // only adds the warning: the operator still needs the temporary password.
+  let cleanupFailed = written.revokeFailed;
+  try {
+    const revokedAgain = await signOutAuthUser(reset.userId);
+    if (revokedAgain.error) cleanupFailed = true;
+  } catch {
+    cleanupFailed = true;
+  }
+  if (cleanupFailed) console.error(`[platform-user-reset] ${RESET_CLEANUP_FAILED}`);
+
+  // The password already changed: a failed audit write must not withhold the
+  // temporary password the operator needs.
+  try {
+    await writePlatformAudit({
+      action: "user.password_reset",
+      entity: "user",
+      entityId: reset.userId,
+      companyId: reset.companyId,
+      actorId: admin.userId,
+      before: null,
+      after: { must_change_password: true, ...(cleanupFailed ? { cleanup_failed: true } : {}) },
+    });
+  } catch {
+    console.error("[platform-user-reset] PLATFORM_AUDIT_FAILED");
+  }
+
+  return {
+    userId: reset.userId,
+    tempPassword,
+    ...(cleanupFailed ? { warning: RESET_CLEANUP_FAILED } : {}),
+  };
 }

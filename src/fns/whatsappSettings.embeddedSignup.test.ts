@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 
-import type { WhatsappConnectionRow } from "@/integrations/supabase/database.types";
 import { META_GRAPH_API_VERSION } from "@/whatsapp/cloudApi";
+import { createFakeDb } from "@/whatsapp/embeddedSignup.testkit";
 
 const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_COMPANY_ID = "99999999-9999-4999-8999-999999999999";
-const CLOUD_ID = "33333333-3333-4333-8333-333333333333";
 const TEST_MASTER_KEY = Buffer.alloc(32, 8).toString("base64");
 
 const boundary = vi.hoisted(() => ({
@@ -86,113 +85,6 @@ import {
   whatsappEmbeddedSignupConfig,
   whatsappSaveCloudCredentials,
 } from "@/fns/whatsappSettings";
-
-/**
- * عميل قاعدة بيانات وهمي لاختبار دوال خادم التسجيل المدمج وحفظ بيانات Cloud API.
- */
-function createFakeDb() {
-  const rows: WhatsappConnectionRow[] = [];
-  const secrets: Array<Record<string, unknown>> = [];
-
-  function makeQuery(table: "whatsapp_connections" | "company_secrets") {
-    const filters: Array<(row: Record<string, unknown>) => boolean> = [];
-    let pendingInsert: Record<string, unknown> | null = null;
-    let pendingUpdate: Record<string, unknown> | null = null;
-    let wantSingle = false;
-    let wantMaybeSingle = false;
-
-    const execute = (): { data: unknown; error: { message: string } | null } => {
-      if (table === "company_secrets") {
-        if (pendingInsert) {
-          secrets.push(pendingInsert);
-          return { data: null, error: null };
-        }
-        return { data: wantMaybeSingle || wantSingle ? null : [], error: null };
-      }
-
-      if (pendingInsert) {
-        const now = "2026-11-28T00:00:00.000Z";
-        const row: WhatsappConnectionRow = {
-          id: CLOUD_ID,
-          company_id: pendingInsert.company_id as string,
-          method: pendingInsert.method as WhatsappConnectionRow["method"],
-          is_active: (pendingInsert.is_active as boolean) ?? false,
-          status: (pendingInsert.status as WhatsappConnectionRow["status"]) ?? "disconnected",
-          connected_number: null,
-          instance_name: null,
-          phone_number_id: (pendingInsert.phone_number_id as string | null) ?? null,
-          waba_id: (pendingInsert.waba_id as string | null) ?? null,
-          last_qr: null,
-          last_seen_at: null,
-          last_error: null,
-          disconnect_alert_armed: false,
-          disconnected_at: null,
-          connected_at: (pendingInsert.connected_at as string | null) ?? null,
-          created_at: now,
-          updated_at: now,
-        };
-        rows.push(row);
-        return { data: wantSingle || wantMaybeSingle ? row : [row], error: null };
-      }
-
-      const matched = rows.filter((row) =>
-        filters.every((fn) => fn(row as unknown as Record<string, unknown>)),
-      );
-
-      if (pendingUpdate) {
-        for (const row of matched) Object.assign(row, pendingUpdate);
-        return {
-          data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-          error: null,
-        };
-      }
-
-      return {
-        data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-        error: null,
-      };
-    };
-
-    const builder: Record<string, unknown> = {
-      select: () => builder,
-      insert: (values: Record<string, unknown>) => {
-        pendingInsert = values;
-        return builder;
-      },
-      update: (values: Record<string, unknown>) => {
-        pendingUpdate = values;
-        return builder;
-      },
-      eq: (col: string, val: unknown) => {
-        filters.push((row) => row[col] === val);
-        return builder;
-      },
-      neq: (col: string, val: unknown) => {
-        filters.push((row) => row[col] !== val);
-        return builder;
-      },
-      order: () => builder,
-      limit: () => builder,
-      single: () => {
-        wantSingle = true;
-        return Promise.resolve(execute());
-      },
-      maybeSingle: () => {
-        wantMaybeSingle = true;
-        return Promise.resolve(execute());
-      },
-      then: (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
-        Promise.resolve(execute()).then(onFulfilled, onRejected),
-    };
-    return builder;
-  }
-
-  return {
-    rows,
-    secrets,
-    from: vi.fn((table: "whatsapp_connections" | "company_secrets") => makeQuery(table)),
-  };
-}
 
 describe("WhatsApp Embedded Signup server functions (T167)", () => {
   beforeEach(() => {

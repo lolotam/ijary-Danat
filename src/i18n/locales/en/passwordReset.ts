@@ -28,6 +28,8 @@ export const passwordReset: Record<string, string> = {
   "passwordReset.mismatch": "The two passwords do not match.",
   "passwordReset.weak": "The password must be at least 8 characters.",
   "passwordReset.failed": "The password could not be changed. Try again.",
+  "passwordReset.busy":
+    "Another change of this password is in progress. Try again in a few minutes.",
 
   "passwordReset.invalidToken": "This reset link is not valid. Request a new one.",
   "passwordReset.usedToken": "This reset link has already been used. Request a new one.",

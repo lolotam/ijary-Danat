@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { JOB_CATALOG } from "@/jobs/catalog";
+import {
+  passwordResetCodeWhatsApp,
+  RESET_CODE_REDACTED_BODY,
+} from "@/lib/passwordResetCodeTemplates";
 
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: vi.fn().mockImplementation(() => {
@@ -298,6 +302,30 @@ describe("runEvolutionHistorySweep", () => {
       chat_number: "96550123456",
       count_unread: false,
     });
+  });
+
+  it("imports the history copy of our reset code text redacted (D2)", async () => {
+    const codeText = passwordResetCodeWhatsApp({
+      locale: "en",
+      senderName: "Danat",
+      code: "042913",
+    });
+    const jid = "96550123456@s.whatsapp.net";
+    const echo = {
+      ...baileysMessage("h-echo", jid, codeText),
+      key: { id: "h-echo", remoteJid: jid, fromMe: true },
+    };
+    stubEvolution({
+      chats: [{ remoteJid: jid }],
+      messages: () => [echo, baileysMessage("h-in", jid, "شكراً")],
+    });
+
+    await runEvolutionHistorySweep({ companyId: TEST_COMPANY.id, connectionId: CONNECTION_ID });
+
+    expect(db.ingestBatches[0].map((row) => [row.message_id, row.body])).toEqual([
+      ["h-echo", RESET_CODE_REDACTED_BODY],
+      ["h-in", "شكراً"],
+    ]);
   });
 
   it("follows the paged envelope to its `pages` terminator, not short pages", async () => {

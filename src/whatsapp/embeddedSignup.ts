@@ -26,13 +26,15 @@ export const COEXISTENCE_FEATURE_TYPE = "whatsapp_business_app_onboarding";
 
 const EMBEDDED_SIGNUP_SESSION_INFO_VERSION = "3";
 const PHONE_NUMBER_IN_USE_CONSTRAINT = "whatsapp_connections_active_phone_number_id_uidx";
+const ONE_ACTIVE_CONNECTION_CONSTRAINT = "whatsapp_connections_one_active_per_company";
 
 /** رموز الأخطاء القياسية لتدفق التسجيل المدمج وحفظ بيانات Cloud API. */
 export type EmbeddedSignupErrorCode =
   | "META_CONFIG_MISSING"
   | "NUMBER_IN_USE"
   | "NUMBER_NOT_IN_WABA"
-  | "META_GRAPH_ERROR";
+  | "META_GRAPH_ERROR"
+  | "ACTIVE_METHOD_CHANGED";
 
 /**
  * خطأ موحّد لأعطال التسجيل المدمج: نقص إعدادات Meta، تعارض رقم هاتف نشط، أو رفض Graph API.
@@ -66,6 +68,7 @@ export interface CompleteEmbeddedSignupInput {
   phoneNumberId: string;
   wabaId: string;
   coexistence?: boolean;
+  mayReplaceEvolution: boolean;
 }
 
 /** مدخلات حفظ بيانات اعتماد WhatsApp Cloud API يدوياً. */
@@ -74,6 +77,7 @@ export interface SaveCloudCredentialsInput {
   phoneNumberId: string;
   wabaId: string;
   accessToken: string;
+  mayReplaceEvolution: boolean;
 }
 
 /** تبعيات قابلة للحقن للاختبار (قاعدة البيانات، فحص ملكية الرقم، والساعة). */
@@ -294,13 +298,23 @@ async function assertPhoneNumberAvailable(
 }
 
 /**
- * يحوّل خطأ قاعدة البيانات الناتج عن قيد تفرد `phone_number_id` النشط إلى `NUMBER_IN_USE`.
+ * يحوّل أخطاء قيود التفرد في قاعدة البيانات إلى أخطاء `EmbeddedSignupError` واضحة
+ * (`NUMBER_IN_USE` لتكرار رقم الهاتف النشط، و`ACTIVE_METHOD_CHANGED` لتعارض التفعيل المتزامن).
  */
 function mapConnectionWriteError(action: string, message: string): Error {
   if (message.includes(PHONE_NUMBER_IN_USE_CONSTRAINT)) {
     return new EmbeddedSignupError(
       "NUMBER_IN_USE",
       "NUMBER_IN_USE: this WhatsApp phone number is already connected to another company.",
+    );
+  }
+  if (
+    message.includes("WHATSAPP_ACTIVE_METHOD_CHANGED") ||
+    message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)
+  ) {
+    return new EmbeddedSignupError(
+      "ACTIVE_METHOD_CHANGED",
+      "ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
     );
   }
   return new Error(`Failed to ${action} WhatsApp Cloud connection: ${message}`);
@@ -362,6 +376,7 @@ async function upsertAndActivateCloudConnection(
     wabaId: string;
     accessToken: string;
     now: Date;
+    mayReplaceEvolution: boolean;
   },
 ): Promise<WhatsappConnectionRow> {
   const { data: existing, error: findError } = await db
@@ -419,40 +434,36 @@ async function upsertAndActivateCloudConnection(
   }
 
   await storeCloudAccessToken(db, params.companyId, connection.id, params.accessToken);
-  return switchActiveConnection(db, params.companyId, connection.id);
+  return switchActiveConnection(db, connection.id, params.mayReplaceEvolution);
 }
 
 /**
- * يجعل اتصال واتساب المحدد هو الطريقة النشطة الوحيدة للشركة.
+ * يجعل اتصال واتساب المحدد هو الطريقة النشطة الوحيدة للشركة عبر معاملة قاعدة بيانات واحدة
+ * تمنع استبدال `evolution_qr` النشط ما لم يُسمح بذلك صراحةً (D1).
  *
- * Runs only after the row and its encrypted token are saved, so a failed
- * save never leaves the company with its previous method switched off and
- * nothing in its place. A number another company activated in the meantime
- * surfaces here, through the active `phone_number_id` unique index.
+ * Calls `switch_active_whatsapp_connection` so deactivation, the D1 guard, and
+ * activation commit or roll back atomically in Postgres. Runs only after the
+ * row and its encrypted token are saved, so a failed save never switches the
+ * previous method off. A number another company activated in the meantime
+ * surfaces here through the active `phone_number_id` unique index.
  */
 async function switchActiveConnection(
   db: SupabaseClient<Database>,
-  companyId: string,
   connectionId: string,
+  mayReplaceEvolution: boolean,
 ): Promise<WhatsappConnectionRow> {
-  const { error: deactivateError } = await db
-    .from("whatsapp_connections")
-    .update({ is_active: false })
-    .eq("company_id", companyId)
-    .eq("is_active", true)
-    .neq("id", connectionId);
-  if (deactivateError) {
-    throw new Error(`Failed to deactivate previous WhatsApp method: ${deactivateError.message}`);
+  const { data, error } = await db
+    .rpc("switch_active_whatsapp_connection", {
+      _connection_id: connectionId,
+      _may_replace_evolution: mayReplaceEvolution,
+    })
+    .single();
+
+  if (error) {
+    throw mapConnectionWriteError("activate", error.message);
   }
 
-  const { data: activated, error: activateError } = await db
-    .from("whatsapp_connections")
-    .update({ is_active: true })
-    .eq("id", connectionId)
-    .select("*")
-    .single();
-  if (activateError) throw mapConnectionWriteError("activate", activateError.message);
-  return activated;
+  return data;
 }
 
 /**
@@ -484,6 +495,7 @@ export async function completeEmbeddedSignup(
     wabaId: input.wabaId,
     accessToken,
     now,
+    mayReplaceEvolution: input.mayReplaceEvolution,
   });
 }
 
@@ -508,5 +520,6 @@ export async function saveCloudCredentials(
     wabaId: input.wabaId,
     accessToken: input.accessToken,
     now,
+    mayReplaceEvolution: input.mayReplaceEvolution,
   });
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import {
   CompanyUserDialogs,
   EMPTY_PLATFORM_USER_FORM,
@@ -44,6 +45,8 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
   const [ownerTarget, setOwnerTarget] = useState<PlatformUserSummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PlatformUserSummary | null>(null);
   const [tempPassword, setTempPassword] = useState<string | null>(null);
+  // Set when the reset went through but a cleanup step after it failed.
+  const [cleanupWarning, setCleanupWarning] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<PlatformUserForm>(EMPTY_PLATFORM_USER_FORM);
@@ -106,6 +109,7 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
         role: form.role,
       });
       setTempPassword(result.tempPassword);
+      setCleanupWarning(false);
       setCopied(false);
       setForm(EMPTY_PLATFORM_USER_FORM);
       setCreateOpen(false);
@@ -128,6 +132,7 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
         userId: resetTarget.id,
       });
       setTempPassword(result.tempPassword);
+      setCleanupWarning(result.warning === RESET_CLEANUP_FAILED);
       setCopied(false);
       setResetTarget(null);
       await loadUsers();
@@ -212,6 +217,9 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
           <p className="text-xs text-muted-foreground">
             {t("platformCompaniesUi.users.tempPasswordWarning")}
           </p>
+          {cleanupWarning ? (
+            <p className="text-xs text-warning">{t("platformCompaniesUi.users.cleanupWarning")}</p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"

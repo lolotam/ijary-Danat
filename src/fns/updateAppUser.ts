@@ -194,38 +194,37 @@ export const updateAppUser = createServerFn({ method: "POST" })
     const company = requireRequestCompany();
     const db = companyClient(company.id);
 
-    // The profile's current tenant link is read once, before any durable
-    // write: it decides both which tenant the phone-conflict check excludes
-    // and which tenant the contact sync targets when this request does not
-    // move the link itself. Skipped when neither needs it.
+    // The profile's current state is read once, before any durable write: it
+    // enforces primary-owner protection, decides which tenant the
+    // phone-conflict check excludes, and supplies the contact-sync target when
+    // this request does not move the portal link itself.
     let updateData = data;
-    let currentTenantId: string | null = null;
     const needsRoleChangeCheck = data.role != null && data.role !== "admin";
-    const hasCredentialField =
-      data.password !== undefined ||
-      data.username !== undefined ||
-      data.email !== undefined ||
-      data.phone !== undefined;
-    if (data.tenantId === undefined || needsRoleChangeCheck || hasCredentialField) {
-      const currentProfile = await db
-        .from("profiles")
-        .select("tenant_id, is_company_owner, username, email, phone")
-        .eq("id", data.userId)
-        .single();
-      if (currentProfile.error) throw new Error(currentProfile.error.message);
-      if (currentProfile.data.is_company_owner) {
-        if (needsRoleChangeCheck) {
+    const currentProfile = await db
+      .from("profiles")
+      .select("tenant_id, is_company_owner, username, email, phone")
+      .eq("id", data.userId)
+      .single();
+    if (currentProfile.error) throw new Error(currentProfile.error.message);
+    if (currentProfile.data.is_company_owner) {
+      if (needsRoleChangeCheck) {
+        throw new Error(COMPANY_OWNER_PROTECTED);
+      }
+      if (context.userId !== data.userId) {
+        const tenantIdChanged =
+          data.tenantId !== undefined && data.tenantId !== currentProfile.data.tenant_id;
+        const tenantIdsSent = data.tenantIds !== undefined;
+        if (
+          tenantIdChanged ||
+          tenantIdsSent ||
+          ownerCredentialChangeRequested(data, currentProfile.data)
+        ) {
           throw new Error(COMPANY_OWNER_PROTECTED);
         }
-        if (context.userId !== data.userId) {
-          if (ownerCredentialChangeRequested(data, currentProfile.data)) {
-            throw new Error(COMPANY_OWNER_PROTECTED);
-          }
-          updateData = stripUnchangedOwnerCredentials(data, currentProfile.data);
-        }
+        updateData = stripUnchangedOwnerCredentials(data, currentProfile.data);
       }
-      currentTenantId = currentProfile.data.tenant_id;
     }
+    const currentTenantId = currentProfile.data.tenant_id;
 
     // `undefined` means "the form did not send this field"; an empty string
     // means "the admin cleared it". Only the second should null the column.

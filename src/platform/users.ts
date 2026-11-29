@@ -167,6 +167,7 @@ export async function platformListUsers(input: {
     .eq("company_id", listing.companyId)
     .order("is_company_owner", { ascending: false })
     .order("created_at", { ascending: false })
+    .order("id", { ascending: true })
     .range(listing.offset ?? 0, (listing.offset ?? 0) + (listing.limit ?? DEFAULT_PAGE_SIZE) - 1);
 
   if (error) {

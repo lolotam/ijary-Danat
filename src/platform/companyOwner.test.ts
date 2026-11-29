@@ -23,7 +23,12 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   },
 }));
 
-import { OWNER_MUST_BE_ACTIVE, OWNER_MUST_BE_ADMIN, USER_NOT_FOUND } from "./companyStaffAccount";
+import {
+  OWNER_MUST_BE_ACTIVE,
+  OWNER_MUST_BE_ADMIN,
+  OWNER_MUST_NOT_BE_PLATFORM_ADMIN,
+  USER_NOT_FOUND,
+} from "./companyStaffAccount";
 import {
   PLATFORM_ADMIN_PROTECTED,
   platformDeleteUser,
@@ -125,151 +130,57 @@ describe("platform company owner operations", () => {
       expect(writes.filter((w) => w.table === "platform_audit_log")).toHaveLength(0);
     });
 
-    it.each([USER_NOT_FOUND, OWNER_MUST_BE_ADMIN, OWNER_MUST_BE_ACTIVE])(
+    it.each([
+      USER_NOT_FOUND,
+      OWNER_MUST_BE_ADMIN,
+      OWNER_MUST_BE_ACTIVE,
+      OWNER_MUST_NOT_BE_PLATFORM_ADMIN,
+    ])("maps RPC error %s to Error(code)", async (code) => {
+      installFakeDatabase();
+      mocks.rpc.mockResolvedValue({ data: null, error: { message: code } });
+
+      await expect(
+        platformSetCompanyOwner({ companyId: COMPANY_ID, userId: USER_ID }),
+      ).rejects.toThrow(code);
+    });
+  });
+
+  describe("platformDeleteUser", () => {
+    it("calls platform_delete_company_user RPC atomically without separate profile/GoTrue/audit writes", async () => {
+      const { writes } = installFakeDatabase();
+      mocks.rpc.mockResolvedValue({ data: null, error: null });
+
+      const result = await platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID });
+
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_delete_company_user", {
+        p_company_id: COMPANY_ID,
+        p_user_id: USER_ID,
+        p_actor_id: ADMIN_ID,
+      });
+      expect(result).toEqual({ deleted: true, userId: USER_ID });
+      expect(writes).toHaveLength(0);
+      expect(mocks.deleteUser).not.toHaveBeenCalled();
+    });
+
+    it.each([USER_NOT_FOUND, PLATFORM_ADMIN_PROTECTED])(
       "maps RPC error %s to Error(code)",
       async (code) => {
         installFakeDatabase();
         mocks.rpc.mockResolvedValue({ data: null, error: { message: code } });
 
         await expect(
-          platformSetCompanyOwner({ companyId: COMPANY_ID, userId: USER_ID }),
+          platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID }),
         ).rejects.toThrow(code);
       },
     );
-  });
 
-  describe("platformDeleteUser", () => {
-    it("clears is_company_owner before GoTrue delete, deletes, and writes audit", async () => {
-      const { writes } = installFakeDatabase({
-        "profiles:select": [
-          {
-            data: {
-              id: USER_ID,
-              username: "owner",
-              display_name: "Owner",
-              is_company_owner: true,
-            },
-          },
-          { data: null }, // post-delete survivor check
-        ],
-        "platform_admins:select": { data: null },
-      });
-
-      const result = await platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID });
-
-      expect(result).toEqual({ deleted: true, userId: USER_ID });
-      expect(writes).toContainEqual({
-        table: "profiles",
-        method: "update",
-        payload: { is_company_owner: false },
-      });
-      expect(mocks.deleteUser).toHaveBeenCalledWith(USER_ID);
-      expect(writes).toContainEqual({
-        table: "platform_audit_log",
-        method: "insert",
-        payload: expect.objectContaining({
-          action: "user.delete",
-          entity_id: USER_ID,
-          company_id: COMPANY_ID,
-          before: {
-            username: "owner",
-            display_name: "Owner",
-            was_company_owner: true,
-          },
-          after: null,
-        }),
-      });
-    });
-
-    it("restores is_company_owner when GoTrue deletion fails", async () => {
-      const { writes } = installFakeDatabase({
-        "profiles:select": {
-          data: {
-            id: USER_ID,
-            username: "owner",
-            display_name: "Owner",
-            is_company_owner: true,
-          },
-        },
-        "platform_admins:select": { data: null },
-      });
-      mocks.deleteUser.mockResolvedValue({ error: { message: "gotrue down" } });
+    it("wraps unexpected RPC errors with the RPC name", async () => {
+      installFakeDatabase();
+      mocks.rpc.mockResolvedValue({ data: null, error: { message: "db connection lost" } });
 
       await expect(platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID })).rejects.toThrow(
-        /gotrue down/,
+        /platform_delete_company_user failed: db connection lost/,
       );
-
-      const profileUpdates = writes.filter((w) => w.table === "profiles" && w.method === "update");
-      expect(profileUpdates.map((w) => w.payload)).toEqual([
-        { is_company_owner: false },
-        { is_company_owner: true },
-      ]);
-    });
-
-    it("throws a combined error when GoTrue deletion fails and restoring is_company_owner also fails", async () => {
-      installFakeDatabase({
-        "profiles:select": {
-          data: {
-            id: USER_ID,
-            username: "owner",
-            display_name: "Owner",
-            is_company_owner: true,
-          },
-        },
-        "profiles:update": [{ error: null }, { error: { message: "restore failed" } }],
-        "platform_admins:select": { data: null },
-      });
-      mocks.deleteUser.mockResolvedValue({ error: { message: "gotrue down" } });
-
-      const err = (await platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID }).catch(
-        (e: unknown) => e,
-      )) as Error;
-
-      expect(err).toBeInstanceOf(Error);
-      expect(err.message).toMatch(/gotrue down/);
-      expect(err.message).toMatch(/restore failed/);
-      expect(err.message).toMatch(/without a primary owner until one is set again/);
-    });
-
-    it("throws when the post-delete survivor check fails without writing an audit row", async () => {
-      const { writes } = installFakeDatabase({
-        "profiles:select": [
-          {
-            data: {
-              id: USER_ID,
-              username: "staff",
-              display_name: "Staff",
-              is_company_owner: false,
-            },
-          },
-          { data: null, error: { message: "survivor lookup failed" } },
-        ],
-        "platform_admins:select": { data: null },
-      });
-
-      await expect(platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID })).rejects.toThrow(
-        /survivor lookup failed/,
-      );
-      expect(writes.filter((w) => w.table === "platform_audit_log")).toHaveLength(0);
-    });
-
-    it("refuses deleting a platform admin account before touching GoTrue", async () => {
-      installFakeDatabase({
-        "profiles:select": {
-          data: {
-            id: USER_ID,
-            username: "super",
-            display_name: "Super",
-            is_company_owner: false,
-          },
-        },
-        "platform_admins:select": { data: { user_id: USER_ID } },
-      });
-
-      await expect(platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID })).rejects.toThrow(
-        PLATFORM_ADMIN_PROTECTED,
-      );
-      expect(mocks.deleteUser).not.toHaveBeenCalled();
     });
   });
 });

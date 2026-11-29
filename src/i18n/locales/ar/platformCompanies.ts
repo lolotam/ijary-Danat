@@ -40,6 +40,8 @@ export const platformCompanies: Record<string, string> = {
     "يجب أن يحمل الحساب دور مدير في الشركة قبل تعيينه مالكاً أساسياً.",
   "platformCompanies.error.OWNER_MUST_BE_ACTIVE":
     "يجب أن يكون الحساب نشطاً قبل تعيينه مالكاً أساسياً للشركة.",
+  "platformCompanies.error.OWNER_MUST_NOT_BE_PLATFORM_ADMIN":
+    "لا يمكن تعيين حساب مشرف منصة مالكاً أساسياً للشركة.",
   "platformCompanies.error.COMPANY_OWNER_PROTECTED":
     "هذا حساب المالك الأساسي للشركة ولا يمكن حذفه أو إيقافه أو تغيير دوره إلا من إدارة المنصة.",
   "platformCompanies.error.PLATFORM_ADMIN_PROTECTED":

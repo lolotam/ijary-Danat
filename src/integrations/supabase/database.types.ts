@@ -2981,6 +2981,15 @@ export interface Database {
         };
         Returns: string | null;
       };
+      /** Migration 356 — يحذف حساب مستخدم داخل شركة نهائياً مع سجل تدقيق المنصة في معاملة واحدة؛ لـ service_role فقط. */
+      platform_delete_company_user: {
+        Args: {
+          p_company_id: string;
+          p_user_id: string;
+          p_actor_id: string;
+        };
+        Returns: undefined;
+      };
       platform_overview_totals: {
         Args: Record<PropertyKey, never>;
         Returns: {

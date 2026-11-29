@@ -32,6 +32,9 @@ export const OWNER_MUST_BE_ADMIN = "OWNER_MUST_BE_ADMIN";
 /** رفض: يجب أن يكون المالك الأساسي نشطاً. */
 export const OWNER_MUST_BE_ACTIVE = "OWNER_MUST_BE_ACTIVE";
 
+/** رفض: لا يمكن تعيين حساب مشرف منصة مالكاً أساسياً للشركة. */
+export const OWNER_MUST_NOT_BE_PLATFORM_ADMIN = "OWNER_MUST_NOT_BE_PLATFORM_ADMIN";
+
 /** الحقول المشتركة لحساب موظف داخل شركة. */
 interface PlatformStaffAccountBase {
   /** معرّف مشرف المنصة الذي ينشئ الحساب؛ يُكتب في `user_roles.granted_by`. */

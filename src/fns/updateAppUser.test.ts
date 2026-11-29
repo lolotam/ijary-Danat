@@ -658,15 +658,34 @@ describe("updateAppUser company primary owner", () => {
     { field: "username", payload: { username: "hijacked.owner" } },
     { field: "email", payload: { email: "attacker@example.com" } },
     { field: "phone", payload: { phone: "+965 5999 8888" } },
+    { field: "tenantId", payload: { tenantId: TENANT } },
+    { field: "tenantIds", payload: { tenantIds: [TENANT] } },
+    { field: "empty tenantIds", payload: { tenantIds: [] } },
   ])(
     "refuses another admin changing the company primary owner's $field before any GoTrue write",
     async ({ payload }) => {
-      stubCompanyOwnerProfile();
+      const profileUpdates: Array<Record<string, unknown>> = [];
+      stubCompanyOwnerProfile(profileUpdates);
 
       await expect(callUpdate(payload)).rejects.toThrow(COMPANY_OWNER_PROTECTED);
       expect(mocks.updateUserById).not.toHaveBeenCalled();
+      expect(profileUpdates).toHaveLength(0);
     },
   );
+
+  it("allows another admin to save when tenantId matches the stored null tenant_id", async () => {
+    const profileUpdates: Array<Record<string, unknown>> = [];
+    stubCompanyOwnerProfile(profileUpdates);
+
+    await expect(
+      callUpdate({ displayName: "Updated Owner Name", tenantId: null }),
+    ).resolves.toEqual({
+      updated: true,
+      userId: USER,
+      tenantContactSynced: true,
+    });
+    expect(profileUpdates).toEqual([{ display_name: "Updated Owner Name", tenant_id: null }]);
+  });
 
   it("allows the company primary owner to edit their own password", async () => {
     stubCompanyOwnerProfile();

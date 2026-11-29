@@ -338,6 +338,39 @@ describe("356_company_primary_owner: one primary owner per company and protectio
         ),
       ).toBe("OWNER_MUST_BE_ACTIVE");
 
+      // Refuses platform-admin target
+      const paProfile = await insertStaffUser(client, {
+        companyId: A.id,
+        role: "admin",
+        grantedBy: null,
+      });
+      await actAsSuperuser(client);
+      await client.query(
+        `insert into public.platform_admins (user_id, full_name, is_active) values ($1, $2, true) on conflict do nothing`,
+        [paProfile, `Platform Admin ${paProfile.slice(0, 8)}`],
+      );
+      await actAs(client, "service_role");
+      expect(
+        await captureRaise(client, () =>
+          client.query(`select public.platform_set_company_owner($1, $2, $3)`, [
+            A.id,
+            paProfile,
+            platformAdminId,
+          ]),
+        ),
+      ).toBe("OWNER_MUST_NOT_BE_PLATFORM_ADMIN");
+
+      // Refuses bad actor id
+      expect(
+        await captureRaise(client, () =>
+          client.query(`select public.platform_set_company_owner($1, $2, $3)`, [
+            A.id,
+            secondAdmin,
+            randomUUID(),
+          ]),
+        ),
+      ).toBe("PLATFORM_ACTOR_REQUIRED");
+
       // No audit row was written for any of the failed calls above.
       await actAsSuperuser(client);
       const { rows: failedAudits } = await client.query<{ id: string }>(
@@ -415,7 +448,17 @@ describe("356_company_primary_owner: one primary owner per company and protectio
         createdAt: "2026-06-01T00:00:00Z",
       });
 
-      // Run the exact backfill query from migration 356.
+      // In company B: add an earlier deactivated platform-granted admin and verify
+      // backfill still picks active B.users.admin over the deactivated one.
+      await insertStaffUser(client, {
+        companyId: B.id,
+        role: "admin",
+        grantedBy: platformAdminId,
+        createdAt: "2020-01-01T00:00:00Z",
+        isActive: false,
+      });
+
+      // Exact copy of the backfill query in migration 356.
       await client.query(`
         with ranked_owners as (
           select distinct on (p.company_id)
@@ -440,7 +483,7 @@ describe("356_company_primary_owner: one primary owner per company and protectio
                 where existing.company_id = p.company_id
                   and existing.is_company_owner
              )
-           order by p.company_id, (pa_grant.user_id is not null) desc, p.created_at asc, p.id asc
+           order by p.company_id, p.is_active desc, (pa_grant.user_id is not null) desc, p.created_at asc, p.id asc
         )
         update public.profiles p
            set is_company_owner = true
@@ -499,6 +542,47 @@ describe("356_company_primary_owner: one primary owner per company and protectio
         [A.id],
       );
       expect(audits).toHaveLength(0);
+    });
+  });
+
+  test("authenticated admin cannot update owner phone, while owner updating own phone is not blocked by trigger", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+      await actAsSuperuser(client);
+      await client.query(`update public.profiles set phone = '+965 5111 2222' where id = $1`, [
+        A.users.admin.id,
+      ]);
+
+      const secondAdminId = await insertStaffUser(client, {
+        companyId: A.id,
+        role: "admin",
+        grantedBy: null,
+      });
+
+      await runAsUser(client, { id: secondAdminId }, async () => {
+        await expectBlockedMutation(client, () =>
+          client.query(`update public.profiles set phone = '+965 5999 0000' where id = $1`, [
+            A.users.admin.id,
+          ]),
+        );
+      });
+
+      await actAsSuperuser(client);
+      const { rows: afterOther } = await client.query<{ phone: string | null }>(
+        `select phone from public.profiles where id = $1`,
+        [A.users.admin.id],
+      );
+      expect(afterOther[0].phone).toBe("+965 5111 2222");
+
+      await runAsUser(client, A.users.admin, async () => {
+        const err = await captureRaise(client, () =>
+          client.query(`update public.profiles set phone = '+965 5333 4444' where id = $1`, [
+            A.users.admin.id,
+          ]),
+        );
+        expect(err).toBeNull();
+      });
     });
   });
 });

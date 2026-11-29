@@ -20,11 +20,17 @@
 --    - Full company purge (migration 347) sets the transaction-local GUC
 --      `ijary.deleting_company = old.company_id::text`, which the DELETE
 --      trigger explicitly allows.
---    - Super-admin single-user deletion clears `is_company_owner = false`
---      first (under `service_role`, which IS privileged on UPDATE) and only
---      then deletes the `auth.users` row.
--- 4. All functions here are `security invoker` with `search_path = public, pg_temp`
---    so they respect caller identity and satisfy the SQL structure tests.
+--    - Super-admin single-user deletion (`platform_delete_company_user`) sets
+--      the transaction-local GUC `ijary.deleting_user = p_user_id::text` and
+--      deletes from `auth.users` in the same transaction, so any failure rolls
+--      back cleanly and the company keeps its owner.
+-- 4. Trigger functions and `platform_set_company_owner` are `security invoker`
+--    with `search_path = public, pg_temp`; `platform_delete_company_user` is
+--    `security definer` (matching migration 347) so it can delete from
+--    `auth.users` atomically.
+
+-- Fail fast on DDL or row locks rather than queuing behind live traffic.
+set lock_timeout = '5s';
 
 alter table public.profiles
   add column is_company_owner boolean not null default false;
@@ -34,8 +40,9 @@ create unique index profiles_one_owner_per_company
   where is_company_owner;
 
 -- Backfill: one primary owner per company.
--- Prefer the earliest-created non-platform-admin profile holding `admin` whose
--- role was granted by a platform admin; fall back to the earliest non-platform-admin
+-- Prefer an active admin over a deactivated one; within that, prefer the
+-- earliest-created non-platform-admin profile holding `admin` whose role was
+-- granted by a platform admin; fall back to the earliest non-platform-admin
 -- `admin` in that company.
 with ranked_owners as (
   select distinct on (p.company_id)
@@ -60,7 +67,7 @@ with ranked_owners as (
         where existing.company_id = p.company_id
           and existing.is_company_owner
      )
-   order by p.company_id, (pa_grant.user_id is not null) desc, p.created_at asc, p.id asc
+   order by p.company_id, p.is_active desc, (pa_grant.user_id is not null) desc, p.created_at asc, p.id asc
 )
 update public.profiles p
    set is_company_owner = true
@@ -80,7 +87,8 @@ declare
 begin
   if tg_op = 'DELETE' then
     if old.is_company_owner
-       and current_setting('ijary.deleting_company', true) is distinct from old.company_id::text then
+       and current_setting('ijary.deleting_company', true) is distinct from old.company_id::text
+       and current_setting('ijary.deleting_user', true) is distinct from old.id::text then
       raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
     end if;
     return old;
@@ -105,6 +113,20 @@ begin
        and new.company_id is distinct from old.company_id then
       raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
     end if;
+    if old.is_company_owner
+       and current_user = 'authenticated'
+       and (
+         new.username is distinct from old.username
+         or new.email is distinct from old.email
+         or new.phone is distinct from old.phone
+       ) then
+      if (select auth.uid()) is distinct from old.id then
+        -- The browser client runs as `authenticated`; block another admin from
+        -- altering the owner's sign-in/contact fields directly via RLS, while
+        -- `company_service` enforces the same rule in `updateAppUser`.
+        raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
+      end if;
+    end if;
   end if;
 
   return new;
@@ -116,6 +138,7 @@ create trigger profiles_protect_company_owner
   for each row
   execute function public.tg_profiles_protect_company_owner();
 
+-- يحمي دور المدير للمالك الأساسي للشركة في جدول أدوار المستخدمين من الحذف أو التعديل، إلا في مسارات المنصة المصرح لها أو عند حذف الشركة أو المالك.
 create or replace function public.tg_user_roles_protect_company_owner()
 returns trigger
 language plpgsql
@@ -126,8 +149,10 @@ declare
   v_privileged boolean := current_user in ('service_role', 'postgres', 'supabase_admin');
   v_deleting_company boolean :=
     coalesce(current_setting('ijary.deleting_company', true) = old.company_id::text, false);
+  v_deleting_user boolean :=
+    coalesce(current_setting('ijary.deleting_user', true) = old.user_id::text, false);
 begin
-  if not v_privileged and not v_deleting_company and old.role = 'admin' then
+  if not v_privileged and not v_deleting_company and not v_deleting_user and old.role = 'admin' then
     if tg_op = 'DELETE'
        or new.role is distinct from old.role
        or new.user_id is distinct from old.user_id
@@ -171,12 +196,14 @@ declare
   v_has_admin boolean := false;
   v_prev_owner_id uuid;
 begin
-  -- Serialize concurrent ownership transfers per company so a second transfer
-  -- waits for the first to commit and then sees the updated owner.
+  perform public.platform_require_actor(p_actor_id);
+
+  -- Serialize concurrent ownership transfers per company without blocking
+  -- inserts that reference `companies(id)`.
   perform 1
     from public.companies
    where id = p_company_id
-     for update;
+     for no key update;
 
   -- Lock the target profile, its admin role row, and the current owner profile
   -- before validating: the triggers on profiles/user_roles re-read the flag
@@ -208,6 +235,14 @@ begin
 
   if not v_profile_found then
     raise exception 'USER_NOT_FOUND' using errcode = 'P0002';
+  end if;
+
+  if exists (
+    select 1
+      from public.platform_admins pa
+     where pa.user_id = p_user_id
+  ) then
+    raise exception 'OWNER_MUST_NOT_BE_PLATFORM_ADMIN' using errcode = '22023';
   end if;
 
   if not v_has_admin then
@@ -262,4 +297,81 @@ $$;
 revoke all on function public.platform_set_company_owner(uuid, uuid, uuid, boolean)
   from public, anon, authenticated, company_service;
 grant execute on function public.platform_set_company_owner(uuid, uuid, uuid, boolean)
+  to service_role;
+
+-- يحذف حساب مستخدم داخل شركة نهائياً من المصادقة والملف الشخصي ويسجّل ذلك في سجل تدقيق المنصة ضمن معاملة واحدة؛ لـ service_role فقط.
+create or replace function public.platform_delete_company_user(
+  p_company_id uuid,
+  p_user_id uuid,
+  p_actor_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_profile public.profiles%rowtype;
+begin
+  perform public.platform_require_actor(p_actor_id);
+
+  perform 1
+    from public.companies
+   where id = p_company_id
+     for no key update;
+
+  select p.*
+    into v_profile
+    from public.profiles p
+   where p.id = p_user_id
+     and p.company_id = p_company_id
+     for update;
+
+  if not found then
+    raise exception 'USER_NOT_FOUND' using errcode = 'P0002';
+  end if;
+
+  if exists (
+    select 1
+      from public.platform_admins pa
+     where pa.user_id = p_user_id
+  ) then
+    raise exception 'PLATFORM_ADMIN_PROTECTED' using errcode = '42501';
+  end if;
+
+  perform set_config('ijary.deleting_user', p_user_id::text, true);
+
+  delete from auth.users where id = p_user_id;
+
+  if exists (select 1 from public.profiles where id = p_user_id) then
+    delete from public.profiles where id = p_user_id;
+  end if;
+
+  perform set_config('ijary.deleting_user', '', true);
+
+  insert into public.platform_audit_log (
+    actor_id,
+    company_id,
+    action,
+    entity,
+    entity_id,
+    before
+  ) values (
+    p_actor_id,
+    p_company_id,
+    'user.delete',
+    'user',
+    p_user_id,
+    jsonb_build_object(
+      'username', v_profile.username,
+      'display_name', v_profile.display_name,
+      'was_company_owner', v_profile.is_company_owner
+    )
+  );
+end;
+$$;
+
+revoke all on function public.platform_delete_company_user(uuid, uuid, uuid)
+  from public, anon, authenticated, company_service;
+grant execute on function public.platform_delete_company_user(uuid, uuid, uuid)
   to service_role;

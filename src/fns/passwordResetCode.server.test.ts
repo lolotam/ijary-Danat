@@ -38,6 +38,8 @@ vi.mock("@/fns/passwordResetDestinations.server", async (importOriginal) => ({
 }));
 vi.mock("@/fns/passwordResetSenders.server", () => ({
   redactResetCode: (message: string, code: string) => message.split(code).join("[code]"),
+  reserveResetWhatsAppQuota: async (db: { rpc: (name: string) => Promise<{ data: unknown }> }) =>
+    (await db.rpc("consume_whatsapp_quota")).data !== false,
   sendResetCodeEmail: mocks.sendResetCodeEmail,
   sendResetCodeWhatsApp: mocks.sendResetCodeWhatsApp,
 }));
@@ -338,7 +340,6 @@ describe("sendResetCode", () => {
       "whatsapp",
     );
     expect(mocks.sendResetCodeWhatsApp).toHaveBeenCalledWith(
-      expect.anything(),
       BOTH_CHANNELS.whatsapp,
       expect.objectContaining({ to: "+96551234567" }),
     );
@@ -513,42 +514,6 @@ describe("confirmResetCode", () => {
     });
 
     expect(result).toEqual({ ok: false, error: "RESET_CODE_INVALID" });
-  });
-
-  it("gives the code back when GoTrue definitively rejects the password", async () => {
-    mocks.updateAuthUserById.mockResolvedValue({ error: { message: "weak", status: 422 } });
-    const { requestId, code } = await issueRealCode();
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId,
-      code,
-      newPassword: "password",
-    });
-
-    expect(result).toEqual({ ok: false, error: "RESET_PASSWORD_REJECTED" });
-    expect(codeState.unconsumed).toEqual([requestId]);
-    expect(codeState.rows[0].consumed_at).toBeNull();
-    expect(codeState.released).toEqual([{ userId: USER_ID, attemptId: expect.any(String) }]);
-    expect(codeState.finalized).toEqual([]);
-  });
-
-  it("keeps the code spent and holds the account on an ambiguous outcome", async () => {
-    mocks.updateAuthUserById.mockResolvedValue({ error: { message: "gateway", status: 504 } });
-    const { requestId, code } = await issueRealCode();
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId,
-      code,
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: false, error: "RESET_FAILED" });
-    expect(codeState.heldUsers.has(USER_ID)).toBe(true);
-    expect(mocks.auditAmbiguousReset).toHaveBeenCalledWith(expect.anything(), USER_ID, "email");
-    expect(codeState.unconsumed).toEqual([]);
-    expect(codeState.released).toEqual([]);
-    expect(codeState.finalized).toEqual([]);
-    expect(mocks.cleanUpAfterReset).not.toHaveBeenCalled();
   });
 
   it("still reports success when cleanup fails, flagging it in the audit", async () => {

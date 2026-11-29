@@ -60,6 +60,8 @@ export const users: Record<string, string> = {
   "users.credentialsSendFailed": "تعذّر إرسال بيانات الدخول. أعِد الإرسال من صفحة المستخدم.",
   "users.tenantPortalEnableFailed":
     "تم حفظ الحساب، لكن تعذّر تفعيل بوابة المستأجر. فعّلها من صفحة المستأجر قبل أن يسجّل الدخول.",
+  "users.passwordCleanupFailed":
+    "تغيّرت كلمة المرور، لكن قد تبقى بعض روابط أو رموز الاستعادة القديمة مفتوحة لبعض الوقت.",
   "users.tenantContactSyncFailed":
     "تم حفظ الحساب، لكن تعذّر تحديث البريد أو الواتساب على سجل المستأجر المرتبط.",
   "users.updated": "تم تحديث المستخدم.",
@@ -391,6 +393,8 @@ export const users: Record<string, string> = {
   "portal.profile.passwordRequirements": "يجب ألا تقل كلمة المرور عن 8 أحرف.",
   "portal.profile.passwordMismatch": "كلمتا المرور غير متطابقتين.",
   "portal.profile.passwordChanged": "تم تغيير كلمة المرور بنجاح.",
+  "portal.profile.passwordChangedCleanupWarning":
+    "تم تغيير كلمة المرور، لكن قد تبقى بعض روابط أو رموز الاستعادة القديمة مفتوحة لبعض الوقت.",
   "properties.occupancy": "الإشغال",
   "properties.occupied": "مؤجّرة",
   "properties.vacant": "شاغرة",

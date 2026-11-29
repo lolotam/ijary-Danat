@@ -197,8 +197,8 @@ describe("link compensation and revoke after a password change (migration 350)",
 
       const reopened = await runAsCompanyService(client, A.id, async () => {
         const { rows } = await client.query<{ reopened: boolean }>(
-          `select public.unconsume_password_reset_token($1) as reopened`,
-          [token],
+          `select public.unconsume_password_reset_token($1, $2) as reopened`,
+          [token, consumed.attempt_id],
         );
         return rows[0].reopened;
       });
@@ -224,8 +224,8 @@ describe("link compensation and revoke after a password change (migration 350)",
           A.users.admin.id,
         ]);
         const { rows } = await client.query<{ reopened: boolean }>(
-          `select public.unconsume_password_reset_code($1) as reopened`,
-          [used],
+          `select public.unconsume_password_reset_code($1, $2) as reopened`,
+          [used, consumed.attempt_id],
         );
         return rows[0].reopened;
       });

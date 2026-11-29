@@ -13,7 +13,7 @@ import {
   type MaskedChannel,
   type ResetChannel,
 } from "@/auth/passwordResetCode.server";
-import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import { PasswordWriteBusyError, writePasswordUnderReservation } from "@/auth/passwordWrite.server";
 import { companyClient } from "@/company/companyClient.server";
 import type { RequestCompany } from "@/company/requestCompany.server";
 import { auditAmbiguousReset, cleanUpAfterReset } from "@/fns/passwordResetAccount.server";
@@ -28,6 +28,7 @@ import {
 } from "@/fns/passwordResetDestinations.server";
 import {
   redactResetCode,
+  reserveResetWhatsAppQuota,
   sendResetCodeEmail,
   sendResetCodeWhatsApp,
 } from "@/fns/passwordResetSenders.server";
@@ -319,8 +320,9 @@ async function deliverRealCode(
  * Only the selected channel is resolved. The claim writes the new hash BEFORE
  * the provider call, so a code that arrives is always verifiable; a failed
  * delivery leaves an unusable hash behind. A skipped send (hidden cap, account
- * or channel no longer eligible) still claims the row (`claimSkippedSend`),
- * keeping a code already delivered.
+ * or channel no longer eligible, WhatsApp quota spent) still claims the row
+ * (`claimSkippedSend`), keeping a code already delivered: the WhatsApp quota
+ * is reserved before the claim for that reason.
  */
 async function deliverIfAllowed(
   db: SupabaseClient<Database>,
@@ -344,6 +346,11 @@ async function deliverIfAllowed(
     return profile ? "CHANNEL_UNAVAILABLE" : "ACCOUNT_UNAVAILABLE";
   }
 
+  if (channel === "whatsapp" && channels.whatsapp && !(await reserveResetWhatsAppQuota(db))) {
+    await claimSkippedSend(db, row, channel);
+    return "WHATSAPP_QUOTA_REACHED";
+  }
+
   const code = generateResetCode();
   if (!(await claimSend(db, row, channel, hashResetCode(row.id, code)))) return "SEND_RACE_LOST";
   try {
@@ -355,7 +362,7 @@ async function deliverIfAllowed(
       });
     } else if (channels.whatsapp) {
       const branding = await readPublicBranding();
-      await sendResetCodeWhatsApp(db, channels.whatsapp, {
+      await sendResetCodeWhatsApp(channels.whatsapp, {
         to: destination.address,
         locale: profile.locale,
         code,
@@ -445,10 +452,18 @@ async function loadRequestState(db: SupabaseClient<Database>, companyId: string,
 }
 
 /**
- * يعيد فتح الطلب بعد رفض قاطع من GoTrue ليحاول الشخص بكلمة مرور أخرى (D7).
+ * يعيد فتح الطلب بعد رفض قاطع من GoTrue ليحاول الشخص بكلمة مرور أخرى (D7)، للمحاولة
+ * التي ما زالت تملك الحجز الحيّ وحدها.
  */
-async function reopenRejectedCode(db: SupabaseClient<Database>, requestId: string): Promise<void> {
-  const restored = await db.rpc("unconsume_password_reset_code", { p_id: requestId });
+async function reopenRejectedCode(
+  db: SupabaseClient<Database>,
+  requestId: string,
+  attemptId: string,
+): Promise<void> {
+  const restored = await db.rpc("unconsume_password_reset_code", {
+    p_id: requestId,
+    p_attempt_id: attemptId,
+  });
   if (restored.error) throw new Error("unconsume_password_reset_code failed");
 }
 
@@ -485,12 +500,24 @@ export async function confirmResetCode(
   }
 
   const userId = result.user_id;
+  const attemptId = result.attempt_id;
   const via = before.channel === "whatsapp" ? "whatsapp" : "email";
-  const written = await writePasswordUnderReservation(
-    companyPasswordWriteStore(db, { userId, attemptId: result.attempt_id }),
-    () => updateAuthUserById(userId, { password: input.newPassword }),
-    { scope: "password-reset", onRejected: () => reopenRejectedCode(db, input.requestId) },
-  );
+  let written;
+  try {
+    written = await writePasswordUnderReservation(
+      companyPasswordWriteStore(db, { userId, attemptId }, { clearMustChange: true }),
+      () => updateAuthUserById(userId, { password: input.newPassword }),
+      {
+        scope: "password-reset",
+        onRejected: () => reopenRejectedCode(db, input.requestId, attemptId),
+      },
+    );
+  } catch (error) {
+    // The reservation expired or was taken over before the permit: nothing
+    // was written.
+    if (error instanceof PasswordWriteBusyError) return { ok: false, error: "RESET_HELD" };
+    throw error;
+  }
   if (written.kind === "rejected") return { ok: false, error: "RESET_PASSWORD_REJECTED" };
   if (written.kind === "ambiguous") {
     await auditAmbiguousReset(db, userId, via);

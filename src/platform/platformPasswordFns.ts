@@ -1,7 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-import { PasswordWriteBusyError, writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import {
+  PasswordWriteBusyError,
+  releaseReservationQuietly,
+  writePasswordUnderReservation,
+} from "@/auth/passwordWrite.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { rateLimitPublicForm } from "@/lib/publicFormGuard";
@@ -38,8 +42,10 @@ export type ChangePlatformPasswordResult =
  * تحت حجز كتابة كلمة المرور (D7)، ثم يُسجّل الحدث في سجل تدقيق المنصة دون أي كلمات
  * مرور ويُنهي جلساته.
  *
- * A recovery or another change of the same admin in flight answers `busy`
- * and writes nothing.
+ * The write is reserved FIRST: a recovery or another change of the same
+ * admin in flight answers `busy` and writes nothing. The current password is
+ * then checked under that reservation, so no recovery can change it between
+ * the check and the write; a wrong password releases the reservation.
  *
  * Note: access tokens already issued stay valid until they expire because
  * `revoke_user_sessions` revokes refresh tokens only.
@@ -55,9 +61,25 @@ export const changePlatformAdminPassword = createServerFn({ method: "POST" })
       return { ok: false, reason: "rate_limited" };
     }
 
-    const email = await readPlatformAdminEmail(userId);
-    const verified = await verifyPlatformAdminPassword(email, data.currentPassword);
+    let attempt;
+    try {
+      attempt = await reservePlatformPasswordWrite(userId);
+    } catch (error) {
+      if (error instanceof PasswordWriteBusyError) return { ok: false, reason: "busy" };
+      throw error;
+    }
+    const store = platformPasswordWriteStore(attempt);
+
+    let verified: boolean;
+    try {
+      const email = await readPlatformAdminEmail(userId);
+      verified = await verifyPlatformAdminPassword(email, data.currentPassword);
+    } catch (error) {
+      await releaseReservationQuietly(store, "platform-password-change");
+      throw error;
+    }
     if (!verified) {
+      await releaseReservationQuietly(store, "platform-password-change");
       await writePlatformAudit({
         action: "platform_admin.password_change_failed",
         entity: "platform_admin",
@@ -68,20 +90,19 @@ export const changePlatformAdminPassword = createServerFn({ method: "POST" })
       return { ok: false, reason: "wrong_password" };
     }
 
-    let attempt;
+    // Finalize (revoke open reset codes, then release this attempt) runs
+    // before anything else, so a failed sign-out can never skip it.
+    let written;
     try {
-      attempt = await reservePlatformPasswordWrite(userId);
+      written = await writePasswordUnderReservation(
+        store,
+        () => updatePlatformAdminPassword(userId, data.newPassword),
+        { scope: "platform-password-change" },
+      );
     } catch (error) {
       if (error instanceof PasswordWriteBusyError) return { ok: false, reason: "busy" };
       throw error;
     }
-    // Finalize (revoke open reset codes, then release this attempt) runs
-    // before anything else, so a failed sign-out can never skip it.
-    const written = await writePasswordUnderReservation(
-      platformPasswordWriteStore(attempt),
-      () => updatePlatformAdminPassword(userId, data.newPassword),
-      { scope: "platform-password-change" },
-    );
     if (written.kind === "ambiguous") {
       throw new Error("password update failed: PASSWORD_UPDATE_AMBIGUOUS");
     }

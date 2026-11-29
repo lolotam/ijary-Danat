@@ -123,7 +123,10 @@ describe("password_reset_codes verify (migration 345)", () => {
       expect(consumed.status).toBe("ok");
       // The rejected attempt also frees its in-flight reservation, as the app does.
       await runAsCompanyService(client, A.id, () =>
-        client.query(`select public.unconsume_password_reset_code($1)`, [id]),
+        client.query(`select public.unconsume_password_reset_code($1, $2)`, [
+          id,
+          consumed.attempt_id,
+        ]),
       );
       await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id);
       expect((await consumeAs(client, A.id, id, "good-hash")).status).toBe("ok");
@@ -211,8 +214,8 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
           consumed.attempt_id,
         ]);
         const { rows } = await client.query<{ reopened: boolean }>(
-          `select public.unconsume_password_reset_code($1) as reopened`,
-          [id],
+          `select public.unconsume_password_reset_code($1, $2) as reopened`,
+          [id, consumed.attempt_id],
         );
         return rows[0].reopened;
       });

@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
@@ -76,16 +77,18 @@ async function throwAuthUpdateError(
  * GoTrue مرة واحدة، ثم يُنهي (إبطال الروابط والرموز المفتوحة وتحرير الحجز).
  *
  * The email, metadata and password stay one GoTrue call, as before. A write
- * already in flight for the account fails the save with `PASSWORD_WRITE_BUSY`
- * before anything changes; an ambiguous outcome holds the account and fails
- * the save with a fixed code.
+ * already in flight for the account (or a reservation lost before the
+ * permit) fails the save with `PASSWORD_WRITE_BUSY` before anything changes;
+ * an ambiguous outcome holds the account and fails the save with a fixed
+ * code. A definitive refusal always fails the save. Returns whether the
+ * finalize failed, so the caller audits `cleanup_failed` and warns.
  */
 async function writeAuthWithPassword(
   db: ReturnType<typeof companyClient>,
   userId: string,
   authUpdates: Parameters<typeof updateAuthUserById>[1],
   realEmail: string | null,
-): Promise<void> {
+): Promise<{ cleanupFailed: boolean }> {
   // A busy reservation throws `PasswordWriteBusyError`, whose message is the
   // fixed `PASSWORD_WRITE_BUSY` code the screens map.
   const attempt = await reserveCompanyPasswordWrite(db, userId);
@@ -100,9 +103,12 @@ async function writeAuthWithPassword(
     { scope: "user-update" },
   );
   if (written.kind === "ambiguous") throw new Error("PASSWORD_UPDATE_AMBIGUOUS");
-  if (written.kind === "rejected" && captured.error) {
-    await throwAuthUpdateError(captured.error, realEmail);
+  if (written.kind === "rejected") {
+    if (captured.error) await throwAuthUpdateError(captured.error, realEmail);
+    throw new Error("Failed to update the auth user");
   }
+  if (written.revokeFailed) console.error(`[user-update] ${RESET_CLEANUP_FAILED}`);
+  return { cleanupFailed: written.revokeFailed };
 }
 
 export const updateAppUser = createServerFn({ method: "POST" })
@@ -188,8 +194,9 @@ export const updateAppUser = createServerFn({ method: "POST" })
         ...(data.displayName ? { display_name: data.displayName } : {}),
       };
     }
+    let cleanupFailed = false;
     if (data.password) {
-      await writeAuthWithPassword(db, data.userId, authUpdates, realEmail);
+      ({ cleanupFailed } = await writeAuthWithPassword(db, data.userId, authUpdates, realEmail));
     } else if (Object.keys(authUpdates).length) {
       const authRes = await updateAuthUserById(data.userId, authUpdates);
       if (authRes.error) await throwAuthUpdateError(authRes.error, realEmail);
@@ -303,6 +310,7 @@ export const updateAppUser = createServerFn({ method: "POST" })
         email: realEmail ?? null,
         phone: phone ?? null,
         password_changed: Boolean(data.password),
+        ...(cleanupFailed ? { cleanup_failed: true } : {}),
         role: data.role ?? null,
         tenant_id: data.tenantId ?? null,
         tenant_ids: data.tenantIds ?? null,
@@ -331,5 +339,10 @@ export const updateAppUser = createServerFn({ method: "POST" })
       }
     }
 
-    return { updated: true as const, userId: data.userId, tenantContactSynced };
+    return {
+      updated: true as const,
+      userId: data.userId,
+      tenantContactSynced,
+      ...(cleanupFailed ? { warning: RESET_CLEANUP_FAILED } : {}),
+    };
   });

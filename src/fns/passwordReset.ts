@@ -14,6 +14,7 @@ import { loadTemplateCopy } from "@/fns/loadTemplateCopy";
 import {
   PASSWORD_WRITE_BUSY,
   PasswordWriteBusyError,
+  releaseReservationQuietly,
   writePasswordUnderReservation,
 } from "@/auth/passwordWrite.server";
 import {
@@ -334,12 +335,20 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
 /**
  * يعيد فتح الرابط بعد رفض قاطع من GoTrue، ليستعمله الشخص بكلمة مرور أخرى.
  *
- * `unconsume_password_reset_token` reopens it by compare-and-set and only when
- * no reset of the user succeeded since; the reservation is released after
- * this by `writePasswordUnderReservation`.
+ * `unconsume_password_reset_token` reopens it by compare-and-set, only for
+ * the attempt that still owns the live reservation and only when no reset of
+ * the user succeeded since; the reservation is released after this by
+ * `writePasswordUnderReservation`.
  */
-async function reopenRejectedLink(db: SupabaseClient<Database>, tokenId: string): Promise<void> {
-  const restored = await db.rpc("unconsume_password_reset_token", { p_token_id: tokenId });
+async function reopenRejectedLink(
+  db: SupabaseClient<Database>,
+  tokenId: string,
+  attemptId: string,
+): Promise<void> {
+  const restored = await db.rpc("unconsume_password_reset_token", {
+    p_token_id: tokenId,
+    p_attempt_id: attemptId,
+  });
   if (restored.error) throw new Error("unconsume_password_reset_token failed");
 }
 
@@ -372,14 +381,28 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
     }
     const userId = row.user_id;
     const tokenId = row.token_id;
+    const attemptId = row.attempt_id;
 
-    const written = await writePasswordUnderReservation(
-      companyPasswordWriteStore(db, { userId, attemptId: row.attempt_id }),
-      () => updateAuthUserById(userId, { password: data.password }),
-      // A definitive refusal (password policy) must not burn the link the
-      // person just used.
-      { scope: "password-reset", onRejected: () => reopenRejectedLink(db, tokenId) },
-    );
+    let written;
+    try {
+      written = await writePasswordUnderReservation(
+        companyPasswordWriteStore(db, { userId, attemptId }, { clearMustChange: true }),
+        () => updateAuthUserById(userId, { password: data.password }),
+        // A definitive refusal (password policy) must not burn the link the
+        // person just used.
+        {
+          scope: "password-reset",
+          onRejected: () => reopenRejectedLink(db, tokenId, attemptId),
+        },
+      );
+    } catch (error) {
+      // The reservation expired or was taken over before the permit: nothing
+      // was written, and the person retries in a few minutes.
+      if (error instanceof PasswordWriteBusyError) {
+        return { ok: false as const, error: "RESET_HELD" };
+      }
+      throw error;
+    }
     if (written.kind === "ambiguous") {
       await auditAmbiguousReset(db, userId, "link");
       throw new Error("password update failed: PASSWORD_UPDATE_AMBIGUOUS");
@@ -414,15 +437,16 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
 /**
  * يغيّر كلمة مرور المستخدم المسجَّل دخوله ويزيل وسم التغيير الإجباري ويلغي كل الجلسات.
  *
- * When `must_change_password` is true (first-sign-in change, FR-032), the
- * caller just signed in with the temporary password and no current password is
- * requested. Otherwise the caller must prove possession of the current
- * password via GoTrue before any write; wrong attempts join the throttled
- * `recordFailedLoginAttempt` ladder. The write is then reserved (D7): a
- * recovery of the same account in flight answers `PASSWORD_WRITE_BUSY` before
- * anything changes, and the finalize closes every open reset link and code
- * before the session sweep. A failed sweep or flag clear no longer fails the
- * change; it is audited as `cleanup_failed`.
+ * The write is reserved FIRST (D7): a recovery or reset of the same account
+ * in flight answers `PASSWORD_WRITE_BUSY` before anything is checked. The
+ * profile, the forced-change flag and the current password are then checked
+ * under that reservation, so no concurrent reset can change the password
+ * between the check and the write; any refusal releases it. When
+ * `must_change_password` is true (first-sign-in change, FR-032), no current
+ * password is requested; otherwise wrong attempts join the throttled
+ * `recordFailedLoginAttempt` ladder. The finalize closes every open reset
+ * link and code and clears the flag before the session sweep; a failed
+ * sweep is audited as `cleanup_failed`, never returned as an error.
  */
 export const changeOwnPassword = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -431,22 +455,6 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
     const company = requireRequestCompany();
     const db = companyClient(company.id);
-
-    const profile = await assertProfileInCompany(db, company.id, context.userId);
-    if (!profile.mustChangePassword) {
-      const claimsEmail = (context as { claims?: { email?: string } }).claims?.email;
-      const valid =
-        Boolean(data.currentPassword) &&
-        (await verifyCurrentPassword(context.userId, profile, data.currentPassword!, claimsEmail));
-      if (!valid) {
-        await recordFailedLoginAttempt({
-          identifier: profile.username ?? profile.email ?? context.userId,
-          accountId: context.userId,
-          errorCode: "INVALID_CREDENTIALS",
-        });
-        return { ok: false as const, error: "INVALID_CREDENTIALS" };
-      }
-    }
 
     let attempt;
     try {
@@ -457,11 +465,48 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
       }
       throw error;
     }
-    const written = await writePasswordUnderReservation(
-      companyPasswordWriteStore(db, attempt),
-      () => updateAuthUserById(context.userId, { password: data.password }),
-      { scope: "password-change" },
-    );
+    const store = companyPasswordWriteStore(db, attempt, { clearMustChange: true });
+
+    let profile: CallerProfile;
+    try {
+      profile = await assertProfileInCompany(db, company.id, context.userId);
+      const claimsEmail = (context as { claims?: { email?: string } }).claims?.email;
+      const valid =
+        profile.mustChangePassword ||
+        (Boolean(data.currentPassword) &&
+          (await verifyCurrentPassword(
+            context.userId,
+            profile,
+            data.currentPassword!,
+            claimsEmail,
+          )));
+      if (!valid) {
+        await releaseReservationQuietly(store, "password-change");
+        await recordFailedLoginAttempt({
+          identifier: profile.username ?? profile.email ?? context.userId,
+          accountId: context.userId,
+          errorCode: "INVALID_CREDENTIALS",
+        });
+        return { ok: false as const, error: "INVALID_CREDENTIALS" };
+      }
+    } catch (error) {
+      await releaseReservationQuietly(store, "password-change");
+      throw error;
+    }
+
+    let written;
+    try {
+      written = await writePasswordUnderReservation(
+        store,
+        () => updateAuthUserById(context.userId, { password: data.password }),
+        { scope: "password-change" },
+      );
+    } catch (error) {
+      if (error instanceof PasswordWriteBusyError) {
+        return { ok: false as const, error: PASSWORD_WRITE_BUSY };
+      }
+      throw error;
+    }
     if (written.kind === "ambiguous") {
       throw new Error("password update failed: PASSWORD_UPDATE_AMBIGUOUS");
     }
@@ -469,8 +514,8 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
       throw new Error(`password update failed: ${written.message}`);
     }
 
-    // Open links and codes are already revoked by the finalize; the session
-    // sign-out and the flag clear follow and are reported, never skipped over.
+    // Open links and codes are already revoked, and the flag cleared, by the
+    // finalize; the session sign-out follows and is reported, never skipped.
     const { cleanupFailed } = await cleanUpAfterReset(db, context.userId);
 
     // A password change, forced or not, is recorded where a company looks for it.

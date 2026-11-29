@@ -95,11 +95,46 @@ describe("changeOwnPassword (T201 F1)", () => {
       ok: true,
     });
     expect(mocks.updateUserById).toHaveBeenCalledWith(USER, { password: "new-password-1" });
-    expect(rpcNames()).toEqual(["reserve_password_write", "finalize_password_reset"]);
+    expect(rpcNames()).toEqual([
+      "reserve_password_write",
+      "issue_password_write_permit",
+      "finalize_password_reset",
+    ]);
     expect(mocks.companyRpc).toHaveBeenCalledWith(COMPANY, "finalize_password_reset", {
       p_user_id: USER,
       p_attempt_id: ATTEMPT,
+      p_clear_must_change: false,
     });
+  });
+
+  it("returns the RESET_CLEANUP_FAILED warning, not plain success, when the finalize fails", async () => {
+    signedInAs({ sub: USER });
+    mocks.companyRpc.mockImplementation(async (_company: string, name: string) => {
+      if (name === "reserve_password_write") return { data: ATTEMPT, error: null };
+      if (name === "finalize_password_reset") return { data: null, error: { message: "down" } };
+      return { data: true, error: null };
+    });
+
+    await expect(changeOwnPassword({ data: { password: "new-password-1" } })).resolves.toEqual({
+      ok: true,
+      warning: "RESET_CLEANUP_FAILED",
+    });
+    expect(mocks.updateUserById).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers PASSWORD_WRITE_BUSY and writes nothing when the permit is refused", async () => {
+    signedInAs({ sub: USER });
+    mocks.companyRpc.mockImplementation(async (_company: string, name: string) => {
+      if (name === "reserve_password_write") return { data: ATTEMPT, error: null };
+      if (name === "issue_password_write_permit") return { data: false, error: null };
+      return { data: true, error: null };
+    });
+
+    await expect(changeOwnPassword({ data: { password: "new-password-1" } })).resolves.toEqual({
+      ok: false,
+      error: "PASSWORD_WRITE_BUSY",
+    });
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
   });
 
   it("refuses a support session and changes nothing", async () => {
@@ -143,6 +178,10 @@ describe("changeOwnPassword (T201 F1)", () => {
     await expect(changeOwnPassword({ data: { password: "new-password-1" } })).rejects.toThrow(
       "weak password",
     );
-    expect(rpcNames()).toEqual(["reserve_password_write", "release_password_reset_inflight"]);
+    expect(rpcNames()).toEqual([
+      "reserve_password_write",
+      "issue_password_write_permit",
+      "release_password_reset_inflight",
+    ]);
   });
 });

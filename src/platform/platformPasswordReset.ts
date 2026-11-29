@@ -9,7 +9,7 @@ import {
   type FloorClock,
   type MaskedChannel,
 } from "@/auth/passwordResetCode.server";
-import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import { PasswordWriteBusyError, writePasswordUnderReservation } from "@/auth/passwordWrite.server";
 import { brandNameFor, PLATFORM_BRANDING } from "@/fns/publicBranding";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Database, Json } from "@/integrations/supabase/database.types";
@@ -357,11 +357,12 @@ async function signOutAfterPlatformReset(userId: string): Promise<boolean> {
 }
 
 /**
- * يعيد فتح طلب المنصة بعد رفض قاطع من GoTrue.
+ * يعيد فتح طلب المنصة بعد رفض قاطع من GoTrue، للمحاولة التي ما زالت تملك الحجز الحيّ وحدها.
  */
-async function reopenRejectedPlatformCode(requestId: string): Promise<void> {
+async function reopenRejectedPlatformCode(requestId: string, attemptId: string): Promise<void> {
   const restored = await supabaseAdmin.rpc("unconsume_platform_password_reset_code", {
     p_id: requestId,
+    p_attempt_id: attemptId,
   });
   if (restored.error) throw new Error("unconsume_platform_password_reset_code failed");
 }
@@ -406,14 +407,22 @@ export async function confirmPlatformResetCode(
   }
 
   const userId = result.user_id;
-  const written = await writePasswordUnderReservation(
-    platformPasswordWriteStore({ userId, attemptId: result.attempt_id }),
-    () => supabaseAdmin.auth.admin.updateUserById(userId, { password: input.newPassword }),
-    {
-      scope: "platform-password-reset",
-      onRejected: () => reopenRejectedPlatformCode(input.requestId),
-    },
-  );
+  const attemptId = result.attempt_id;
+  let written;
+  try {
+    written = await writePasswordUnderReservation(
+      platformPasswordWriteStore({ userId, attemptId }),
+      () => supabaseAdmin.auth.admin.updateUserById(userId, { password: input.newPassword }),
+      {
+        scope: "platform-password-reset",
+        onRejected: () => reopenRejectedPlatformCode(input.requestId, attemptId),
+      },
+    );
+  } catch (error) {
+    // The reservation expired or was taken over before the permit.
+    if (error instanceof PasswordWriteBusyError) return { ok: false, error: "RESET_HELD" };
+    throw error;
+  }
   if (written.kind === "rejected") return { ok: false, error: "RESET_PASSWORD_REJECTED" };
   if (written.kind === "ambiguous") {
     await auditPlatformReset("platform.password_reset.ambiguous", userId, context.clientIp);

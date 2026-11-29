@@ -8,7 +8,10 @@
 --   345 (this file) company tables and the rate-limit reservation (D5);
 --   348 company verify, per-user serialization and the D7 compensation;
 --   349 the same for platform super admins, on their own tables;
---   350 the emailed-link consume coordinated with the code flow (D6/D7).
+--   350 the emailed-link consume coordinated with the code flow (D6/D7) and
+--       the late write permit;
+--   351 the `auth.users` write guard, applied only after the new bundle is
+--       live (see that file's header and `deploy/ijary/README.md`).
 --
 -- Why:
 --   - Only `HMAC-SHA256(key, requestId || code)` is stored (`code_hash`); the
@@ -35,7 +38,7 @@
 --   - Every function is `security invoker`: the caller's role and RLS decide
 --     what it can touch, so no definer allow-list entry is needed.
 --
--- Rollback (after 350, 349 and 348 are rolled back):
+-- Rollback (after 351, 350, 349 and 348 are rolled back):
 --   drop function if exists public.reserve_password_reset_slot(text, text, text);
 --   drop table if exists public.password_reset_inflight;
 --   drop table if exists public.password_reset_events;
@@ -167,8 +170,9 @@ create table if not exists public.password_reset_inflight (
   -- attempt finalizes or releases it, so a slow caller never frees a newer one.
   owner_id       uuid not null,
   reserved_until timestamptz not null,
-  -- The password write permit of this attempt (D7, migration 350): while it
-  -- is live the `auth.users` guard lets exactly one password write of the
+  -- The password write permit of this attempt (D7): null when the attempt
+  -- reserves, issued right before the GoTrue call (350); while it is live
+  -- the `auth.users` guard (351) lets exactly one password write of the
   -- user through and clears it in the same statement. Null once used.
   write_permit_until timestamptz,
   primary key (company_id, user_id),

@@ -11,6 +11,7 @@ import {
   insertToken,
   recordAmbiguousAs,
   releaseAs,
+  reserveAndPermitAs,
   reserveWriteAs,
 } from "@/db/passwordResetSql.testkit";
 import { actAs, actAsSuperuser, captureRaise, closePool, withRollback } from "@/db/testDb";
@@ -91,7 +92,7 @@ async function asServiceRole<T>(client: PoolClient, sql: string, params: unknown
   }
 }
 
-describe("the GoTrue write fence on auth.users (migration 350, D7)", () => {
+describe("the GoTrue write fence on auth.users (migration 351, D7)", () => {
   test("refuses a password change with no permit and keeps the old hash", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
@@ -102,10 +103,19 @@ describe("the GoTrue write fence on auth.users (migration 350, D7)", () => {
     });
   });
 
-  test("lets one write through on a live permit, then refuses the same permit twice", async () => {
+  test("refuses a write on a reservation whose permit was never issued", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       expect(await reserveWriteAs(client, A.id, A.users.admin.id)).not.toBeNull();
+
+      expect(await writePassword(client, A.users.admin.id, "early-hash")).toContain(NOT_PERMITTED);
+    });
+  });
+
+  test("lets one write through on a live permit, then refuses the same permit twice", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await reserveAndPermitAs(client, A.id, A.users.admin.id);
 
       expect(await writePassword(client, A.users.admin.id, "first-hash")).toBeNull();
       expect(await writePassword(client, A.users.admin.id, "second-hash")).toContain(NOT_PERMITTED);
@@ -116,7 +126,7 @@ describe("the GoTrue write fence on auth.users (migration 350, D7)", () => {
   test("refuses a write whose permit expired, though the reservation still runs", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
-      await reserveWriteAs(client, A.id, A.users.admin.id);
+      await reserveAndPermitAs(client, A.id, A.users.admin.id);
       await client.query(
         `update public.password_reset_inflight
             set write_permit_until = now() - interval '1 second'
@@ -132,13 +142,13 @@ describe("the GoTrue write fence on auth.users (migration 350, D7)", () => {
   test("refuses the late write of an attempt that was released or turned ambiguous", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
-      const released = await reserveWriteAs(client, A.id, A.users.admin.id);
+      const released = await reserveAndPermitAs(client, A.id, A.users.admin.id);
       await releaseAs(client, A.id, A.users.admin.id, released);
       expect(await writePassword(client, A.users.admin.id, "after-release")).toContain(
         NOT_PERMITTED,
       );
 
-      const ambiguous = await reserveWriteAs(client, A.id, A.users.accountant.id);
+      const ambiguous = await reserveAndPermitAs(client, A.id, A.users.accountant.id);
       await recordAmbiguousAs(client, A.id, A.users.accountant.id, ambiguous);
       expect(await writePassword(client, A.users.accountant.id, "after-hold")).toContain(
         NOT_PERMITTED,
@@ -178,6 +188,15 @@ describe("the GoTrue write fence on auth.users (migration 350, D7)", () => {
       );
 
       expect(reserved.attempt).not.toBeNull();
+      expect(await writePassword(client, A.users.admin.id, "before-permit")).toContain(
+        NOT_PERMITTED,
+      );
+      const permitted = await asServiceRole<{ ok: boolean }>(
+        client,
+        `select public.issue_platform_password_write_permit($1, $2) as ok`,
+        [A.users.admin.id, reserved.attempt],
+      );
+      expect(permitted.ok).toBe(true);
       expect(await writePassword(client, A.users.admin.id, "platform-hash")).toBeNull();
     });
   });
@@ -258,7 +277,10 @@ describe("every writer reserves, and attempts never cross (migrations 348-350)",
       const code = await insertCode(client, A.id, user);
       const first = await consumeAs(client, A.id, code, "good-hash");
       await runAsCompanyService(client, A.id, () =>
-        client.query(`select public.unconsume_password_reset_code($1)`, [code]),
+        client.query(`select public.unconsume_password_reset_code($1, $2)`, [
+          code,
+          first.attempt_id,
+        ]),
       );
       await expireReservation(client, A.id, user);
       const second = await consumeAs(client, A.id, code, "good-hash");
@@ -303,7 +325,7 @@ describe("consume edge cases (migrations 348-350)", () => {
       // Rolled back with the test: the user lock now deletes the link first,
       // exactly what a concurrent delete between the two reads would do.
       await client.query(`
-        create or replace function public.lock_password_reset_user(p_scope text, p_user_id uuid)
+        create or replace function public.lock_password_reset_user(p_user_id uuid)
         returns void language plpgsql security definer set search_path = public as $$
         begin
           delete from public.password_reset_tokens where user_id = p_user_id;

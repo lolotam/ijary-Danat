@@ -12,7 +12,8 @@
 --     (`consume_password_reset_code`): two concurrent attempts cannot both win,
 --     and the 5th wrong code locks the request (spec B5). The lockout audit
 --     row is written by that same statement, so the public confirm answer
---     costs the same round trips for a real request and for a decoy.
+--     costs the same round trips for a real request and for a decoy; a
+--     failed audit write never rolls the lockout back.
 --   - D7: every password write of a user (a consume of a code or of the emailed
 --     link of migration 350, a signed-in change, a password set by staff or a
 --     super admin) first takes a per-user transaction advisory lock, then a
@@ -20,17 +21,24 @@
 --     the call returns. That lock ends when the RPC commits, before the GoTrue
 --     update runs; the reservation outlives it, so while it is live every
 --     other consume answers 'held' and every other writer is refused.
---   - The reservation also carries the password write permit: the
---     `auth.users` guard of migration 350 lets one password write of the user
---     through only while the permit is live, and clears it in the same
---     statement. A GoTrue write that lands after the permit expired, or after
---     an ambiguous outcome or a release dropped it, is refused by the database.
+--   - One GoTrue user, one reservation: the lock key is the auth user id alone,
+--     and the hold check also asks the platform side
+--     (`platform_password_write_busy`, created by 349 and applied with this
+--     file), so a user who is both a company profile and a super admin never
+--     has a company write and a platform write in flight at once.
+--   - The reservation carries no write permit when it is taken. The permit is
+--     issued later, right before the GoTrue call, by
+--     `issue_password_write_permit` (350), and only to the attempt that still
+--     owns a live reservation; the `auth.users` guard (351) lets one password
+--     write of the user through only while that permit is live, and clears it
+--     in the same statement.
 --   - Release, the ambiguous hold and the finalize of migration 350 all match
 --     the attempt id, never the user id or the credential id alone: a slow
 --     caller can never free or replace a newer attempt's reservation.
 --   - `unconsume_password_reset_code` reopens a request only after a
---     definitive GoTrue refusal, and only when no 'reset' event for that user
---     was logged since the consume. An ambiguous GoTrue outcome (timeout,
+--     definitive GoTrue refusal, only for the attempt that still owns the
+--     live reservation, and only when no 'reset' event for that user was
+--     logged since the consume. An ambiguous GoTrue outcome (timeout,
 --     network, 5xx) logs an 'ambiguous' event; for two minutes every consume of
 --     that user with a valid code or link returns 'held' (a wrong code still
 --     reads 'invalid', so the hold is no oracle).
@@ -39,8 +47,8 @@
 --     target a suspended company); `company_service` always works on its own
 --     context, and any other caller gets no company.
 --
--- Rollback (after 350 and 349 are rolled back):
---   drop function if exists public.unconsume_password_reset_code(uuid);
+-- Rollback (after 351, 350 and 349 are rolled back):
+--   drop function if exists public.unconsume_password_reset_code(uuid, uuid);
 --   drop function if exists public.consume_password_reset_code(uuid, text, text);
 --   drop function if exists public.record_password_reset_ambiguous(uuid, uuid, uuid);
 --   drop function if exists public.release_password_reset_inflight(uuid, uuid, uuid);
@@ -50,27 +58,28 @@
 --   drop function if exists public.password_reset_scope_company(uuid);
 --   drop function if exists public.password_write_permit_ttl();
 --   drop function if exists public.password_reset_inflight_ttl();
---   drop function if exists public.lock_password_reset_user(text, uuid);
+--   drop function if exists public.lock_password_reset_user(uuid);
 
 ------------------------------------------------------------
 -- 1. Per-user serialization, the reservation and the write permit
 ------------------------------------------------------------
 
 /*
- * يقفل كتابات كلمة مرور مستخدم واحد حتى نهاية المعاملة، لتتسلسل كل محاولات
- * الاستهلاك والحجز والتراجع والإنهاء له.
+ * يقفل كتابات كلمة مرور مستخدم واحد في GoTrue حتى نهاية المعاملة، لتتسلسل كل
+ * محاولات الاستهلاك والحجز والتصريح والتراجع والإنهاء له، في الشركة والمنصة معاً.
  *
- * User ids are global uuids, so one key serves the company code flow, the
- * emailed link flow and every other company writer; the platform uses its own scope.
+ * The key is the auth user id alone, with no scope: a company profile and a
+ * platform admin row can belong to the same GoTrue user and share one
+ * password, so the company writers and the platform writers of that user
+ * take the same lock.
  */
-create or replace function public.lock_password_reset_user(p_scope text, p_user_id uuid)
+create or replace function public.lock_password_reset_user(p_user_id uuid)
 returns void
 language sql
 security invoker
 set search_path = public
 as $$
-  select pg_advisory_xact_lock(
-    hashtextextended('pwreset:user:' || p_scope || ':' || p_user_id::text, 0));
+  select pg_advisory_xact_lock(hashtextextended('pwreset:user:' || p_user_id::text, 0));
 $$;
 
 /*
@@ -96,8 +105,9 @@ $$;
  * يعيد مدة صلاحية تصريح كتابة كلمة المرور (30 ثانية)، وهي أقصر من الحجز.
  *
  * The caller stops waiting for GoTrue after 10 s, but GoTrue may still be
- * writing. The permit is the database-side bound: after 30 s no write of
- * this attempt can land, so the reservation (60 s) always ends after the
+ * writing. The permit is the database-side bound: 30 s after it is issued no
+ * write of this attempt can land. Issuing it also pushes the reservation to
+ * at least 60 s from that moment, so the reservation always ends after the
  * last moment its own write could still be accepted. A SQL test orders the
  * three: GoTrue timeout < permit < reservation.
  */
@@ -132,22 +142,27 @@ as $$
 $$;
 
 /*
- * يخبر هل المستخدم ممنوع مؤقتاً من بدء كتابة كلمة مرور داخل الشركة (D7): كتابة
- * أخرى له قيد التنفيذ، أو انتهت محاولة سابقة بنتيجة غامضة من GoTrue قبل أقل من دقيقتين.
+ * يخبر هل المستخدم ممنوع مؤقتاً من بدء كتابة كلمة مرور (D7): كتابة أخرى له قيد
+ * التنفيذ، أو انتهت محاولة سابقة بنتيجة غامضة من GoTrue قبل أقل من دقيقتين، في
+ * الشركة أو على جانب المنصة للمستخدم نفسه.
  *
  * The 2-minute hold is a second line behind the write permit: the permit of
  * an ambiguous attempt is dropped with its reservation, so its late write is
  * refused by the database; the hold only keeps the person from racing a
- * GoTrue call that is still running.
+ * GoTrue call that is still running. The platform half is asked through the
+ * definer `platform_password_write_busy` (349), because `company_service`
+ * cannot read the platform tables. plpgsql rather than sql: that function is
+ * created by the next migration and is resolved only when this one runs.
  */
 create or replace function public.password_reset_held(p_user_id uuid, p_company_id uuid default null)
 returns boolean
-language sql
+language plpgsql
 stable
 security invoker
 set search_path = public
 as $$
-  select exists (
+begin
+  return exists (
     select 1 from public.password_reset_events e
      where e.company_id = public.password_reset_scope_company(p_company_id)
        and e.kind = 'ambiguous'
@@ -157,16 +172,21 @@ as $$
     select 1 from public.password_reset_inflight i
      where i.company_id = public.password_reset_scope_company(p_company_id)
        and i.user_id = p_user_id
-       and i.reserved_until > now());
+       and i.reserved_until > now())
+  or public.platform_password_write_busy(p_user_id);
+end;
 $$;
 
 /*
- * يسجّل حجز «قيد التنفيذ» وتصريح الكتابة للمستخدم باسم محاولة جديدة، ويعيد معرّفها.
+ * يسجّل حجز «قيد التنفيذ» للمستخدم باسم محاولة جديدة، بلا تصريح كتابة، ويعيد معرّفها.
  *
  * Called only under the user lock, after a held check passed, so any row it
  * overwrites has already expired. The attempt id is new on every call: a
  * code or link reopened after a refusal and consumed again gets a different
  * owner, so the first attempt's delayed release cannot touch the second's.
+ * The write permit stays null until `issue_password_write_permit` (350)
+ * issues it right before the GoTrue call, so slow preparation (a session
+ * sweep, a flag write) can no longer spend it.
  */
 create or replace function public.begin_password_reset_inflight(p_company_id uuid, p_user_id uuid)
 returns uuid
@@ -177,12 +197,11 @@ as $$
   insert into public.password_reset_inflight
     (company_id, user_id, owner_id, reserved_until, write_permit_until)
   values (p_company_id, p_user_id, gen_random_uuid(),
-          now() + public.password_reset_inflight_ttl(),
-          now() + public.password_write_permit_ttl())
+          now() + public.password_reset_inflight_ttl(), null)
   on conflict (company_id, user_id) do update
     set owner_id = excluded.owner_id,
         reserved_until = excluded.reserved_until,
-        write_permit_until = excluded.write_permit_until
+        write_permit_until = null
   returning owner_id;
 $$;
 
@@ -191,8 +210,11 @@ $$;
  * وتعيين الموظف أو مشرف المنصة لها)، ويعيد معرّف المحاولة أو null إن كان مشغولاً.
  *
  * Busy means another write of the user is in flight or one ended ambiguously
- * less than two minutes ago; the caller answers `PASSWORD_WRITE_BUSY` and
- * writes nothing. A user without a profile in that company is refused.
+ * less than two minutes ago, in the company or on the platform side; the
+ * caller answers `PASSWORD_WRITE_BUSY` and writes nothing. A user without a
+ * profile in that company is refused. The caller checks the current password
+ * (or the forced-change flag) only after this returns, so the proof is
+ * checked while no other write of the user can start.
  */
 create or replace function public.reserve_password_write(p_user_id uuid, p_company_id uuid default null)
 returns uuid
@@ -206,7 +228,7 @@ begin
   if v_company is null then
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
   end if;
-  perform public.lock_password_reset_user('company', p_user_id);
+  perform public.lock_password_reset_user(p_user_id);
   if not exists (
     select 1 from public.profiles p where p.company_id = v_company and p.id = p_user_id
   ) then
@@ -223,8 +245,8 @@ $$;
  * يحرّر حجز «قيد التنفيذ» بعد نتيجة واضحة لم تغيّر كلمة المرور (رفض قاطع، أو فشل قبل
  * الكتابة)، لصاحب المحاولة وحده. يعيد true إن كان الحجز له.
  *
- * Its write permit goes with it, so a GoTrue write of this attempt can no
- * longer land afterwards.
+ * Its write permit, if one was issued, goes with it, so a GoTrue write of
+ * this attempt can no longer land afterwards.
  */
 create or replace function public.release_password_reset_inflight(
   p_user_id uuid,
@@ -270,7 +292,7 @@ begin
   if v_company is null then
     return false;
   end if;
-  perform public.lock_password_reset_user('company', p_user_id);
+  perform public.lock_password_reset_user(p_user_id);
   delete from public.password_reset_inflight i
    where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id;
   if not found then
@@ -301,7 +323,9 @@ $$;
  * nothing but a request id that a real account sits behind it, while a decoy
  * row can never be held. A matching code of a user no longer active in this
  * company reads 'invalid'. The lockout audit is written here rather than by
- * the caller, so a real request costs no extra round trip over a decoy.
+ * the caller, so a real request costs no extra round trip over a decoy, and
+ * in its own subtransaction, so a failed audit write keeps the lockout
+ * (`write_audit` is granted to `company_service` by migrations 330 and 341).
  */
 create or replace function public.consume_password_reset_code(
   p_id uuid,
@@ -322,7 +346,7 @@ begin
     from public.password_reset_codes c
    where c.id = p_id and c.company_id = v_company;
   if v_user is not null then
-    perform public.lock_password_reset_user('company', v_user);
+    perform public.lock_password_reset_user(v_user);
   end if;
 
   select * into v_row
@@ -356,10 +380,16 @@ begin
            locked_at = case when c.attempts + 1 >= 5 then now() else null end
      where c.id = v_row.id;
     -- The row was not locked above, so this is the one attempt that locks it.
+    -- The audit runs in its own subtransaction: if it raises, only the audit
+    -- row is lost (a fixed warning code), never the lockout above.
     if v_row.attempts + 1 >= 5 and v_row.user_id is not null then
-      perform public.write_audit(
-        'auth.password_reset.lockout', 'user', v_row.user_id, null,
-        jsonb_build_object('client_ip', p_client_ip));
+      begin
+        perform public.write_audit(
+          'auth.password_reset.lockout', 'user', v_row.user_id, null,
+          jsonb_build_object('client_ip', p_client_ip));
+      exception when others then
+        raise warning 'PASSWORD_RESET_LOCKOUT_AUDIT_FAILED';
+      end;
     end if;
     return query select
       (case when v_row.attempts + 1 >= 5 then 'locked' else 'invalid' end)::text,
@@ -396,15 +426,19 @@ $$;
 
 /*
  * يعيد فتح طلب استُهلك للتو حين يرفض GoTrue كلمة المرور الجديدة رفضاً قاطعاً،
- * ليحاول المستخدم ثانية داخل مدة الصلاحية (D7). يعيد true إن أُعيد الفتح.
+ * ليحاول المستخدم ثانية داخل مدة الصلاحية (D7)، للمحاولة التي ما زالت تملك الحجز
+ * الحيّ وحدها. يعيد true إن أُعيد الفتح.
  *
- * Refused when the row is not consumed, is locked, or when any reset of the
- * same user succeeded since this consume: reopening then would hand out a
- * working credential after the password already changed. Only this row
- * reopens; the requests and links its consume invalidated stay closed. The
- * caller releases the in-flight reservation separately, after this returns.
+ * Refused when the row is not consumed, is locked, when the attempt no longer
+ * owns a live reservation of the user, or when any reset of the same user
+ * succeeded since this consume. The ownership check stops a delayed
+ * callback: once its reservation expired and a newer attempt took over
+ * (whose write may already have committed while its answer was lost),
+ * reopening would hand out a working credential for a password that may have
+ * changed. Only this row reopens; the requests and links its consume
+ * invalidated stay closed. The caller releases the reservation afterwards.
  */
-create or replace function public.unconsume_password_reset_code(p_id uuid)
+create or replace function public.unconsume_password_reset_code(p_id uuid, p_attempt_id uuid)
 returns boolean
 language plpgsql
 security invoker
@@ -421,13 +455,20 @@ begin
   if v_user is null then
     return false;
   end if;
-  perform public.lock_password_reset_user('company', v_user);
+  perform public.lock_password_reset_user(v_user);
 
   select * into v_row
     from public.password_reset_codes c
    where c.id = p_id and c.company_id = v_company
    for update;
   if v_row.consumed_at is null or v_row.locked_at is not null then
+    return false;
+  end if;
+  if not exists (
+    select 1 from public.password_reset_inflight i
+     where i.company_id = v_company and i.user_id = v_user
+       and i.owner_id = p_attempt_id and i.reserved_until > now()
+  ) then
     return false;
   end if;
   if exists (
@@ -443,8 +484,8 @@ begin
 end;
 $$;
 
-revoke execute on function public.lock_password_reset_user(text, uuid) from public, anon, authenticated;
-grant execute on function public.lock_password_reset_user(text, uuid) to company_service, service_role;
+revoke execute on function public.lock_password_reset_user(uuid) from public, anon, authenticated;
+grant execute on function public.lock_password_reset_user(uuid) to company_service, service_role;
 revoke execute on function public.password_reset_inflight_ttl() from public, anon, authenticated;
 grant execute on function public.password_reset_inflight_ttl() to company_service, service_role;
 revoke execute on function public.password_write_permit_ttl() from public, anon, authenticated;
@@ -458,11 +499,11 @@ revoke execute on function public.release_password_reset_inflight(uuid, uuid, uu
 revoke execute on function public.password_reset_held(uuid, uuid) from public, anon, authenticated;
 revoke execute on function public.record_password_reset_ambiguous(uuid, uuid, uuid) from public, anon, authenticated;
 revoke execute on function public.consume_password_reset_code(uuid, text, text) from public, anon, authenticated;
-revoke execute on function public.unconsume_password_reset_code(uuid) from public, anon, authenticated;
+revoke execute on function public.unconsume_password_reset_code(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.begin_password_reset_inflight(uuid, uuid) to company_service, service_role;
 grant execute on function public.reserve_password_write(uuid, uuid) to company_service, service_role;
 grant execute on function public.release_password_reset_inflight(uuid, uuid, uuid) to company_service, service_role;
 grant execute on function public.password_reset_held(uuid, uuid) to company_service, service_role;
 grant execute on function public.record_password_reset_ambiguous(uuid, uuid, uuid) to company_service, service_role;
 grant execute on function public.consume_password_reset_code(uuid, text, text) to company_service;
-grant execute on function public.unconsume_password_reset_code(uuid) to company_service;
+grant execute on function public.unconsume_password_reset_code(uuid, uuid) to company_service;

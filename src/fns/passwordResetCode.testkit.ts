@@ -9,8 +9,8 @@ import { randomUUID } from "node:crypto";
  * the client was opened for, standing in for RLS, so a request id minted on
  * one company's host is invisible on another's. The RPCs mirror migrations
  * 345 and 348: rate-limit slots, the atomic consume with its 5-attempt lock
- * and lockout audit, the per-attempt reservation (finalize, release, hold) and
- * unconsume bookkeeping.
+ * and lockout audit, the per-attempt reservation (late permit, finalize,
+ * release, hold), the attempt-bound unconsume and the WhatsApp quota.
  *
  * The `.testkit.ts` suffix keeps this out of the vitest include glob.
  */
@@ -107,6 +107,14 @@ export const codeState = {
   openedFor: [] as string[],
   /** حين يكون true يفشل كل تحديث للجدول، لاختبار مسارات الفشل المخفية. */
   failUpdates: false,
+  /** كل تصريح كتابة صدر، بالمستخدم والمحاولة. */
+  permits: [] as { userId: string; attemptId: string }[],
+  /** حين يكون false تكون حصة واتساب الشهرية منتهية. */
+  whatsappQuota: true,
+  /** يُستدعى قبل إصدار التصريح، ليحاكي الاختبار انتهاء الحجز أو الاستيلاء عليه. */
+  beforePermit: null as (() => void) | null,
+  /** قيمة `p_clear_must_change` في كل إنهاء. */
+  clearFlags: [] as boolean[],
 };
 
 /**
@@ -124,6 +132,10 @@ export function resetCodeState(): void {
   codeState.released = [];
   codeState.openedFor = [];
   codeState.failUpdates = false;
+  codeState.permits = [];
+  codeState.whatsappQuota = true;
+  codeState.beforePermit = null;
+  codeState.clearFlags = [];
 }
 
 /**
@@ -314,11 +326,22 @@ function rpc(companyId: string, name: string, args: Record<string, unknown>) {
       };
     case "unconsume_password_reset_code": {
       const row = matching(companyId, { id: args.p_id })[0];
-      if (row) row.consumed_at = null;
+      const owner = row?.user_id ? codeState.inflight.get(row.user_id) : undefined;
+      if (!row || owner !== attemptId) return { data: false, error: null };
+      row.consumed_at = null;
       codeState.unconsumed.push(args.p_id as string);
-      return { data: null, error: null };
+      return { data: true, error: null };
     }
+    case "issue_password_write_permit": {
+      codeState.beforePermit?.();
+      const owned = codeState.inflight.get(userId) === attemptId;
+      if (owned) codeState.permits.push({ userId, attemptId });
+      return { data: owned, error: null };
+    }
+    case "consume_whatsapp_quota":
+      return { data: codeState.whatsappQuota, error: null };
     case "finalize_password_reset": {
+      codeState.clearFlags.push(args.p_clear_must_change === true);
       const owned = dropOwn(userId, attemptId);
       if (owned) codeState.finalized.push({ userId, attemptId });
       return { data: owned, error: null };
@@ -348,6 +371,6 @@ export function fakeCompanyClient(companyId: string) {
       if (table !== "password_reset_codes") throw new Error(`unexpected table ${table}`);
       return codesTable(companyId);
     },
-    rpc: async (name: string, args: Record<string, unknown>) => rpc(companyId, name, args),
+    rpc: async (name: string, args: Record<string, unknown> = {}) => rpc(companyId, name, args),
   };
 }

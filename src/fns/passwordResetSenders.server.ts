@@ -95,22 +95,31 @@ export async function sendResetCodeEmail(
 }
 
 /**
- * يرسل رمز الاستعادة على واتساب عبر مزوّد الشركة المفعّل بعد حجز حصة الشهر.
+ * يحجز رسالة واتساب واحدة من حصة الشركة الشهرية قبل استبدال رمز الطلب؛ false إن نفدت.
  *
- * The quota is reserved right before the provider call, like every other
- * WhatsApp send: a send that fails after the reservation stays counted
- * because the provider may have delivered it.
+ * Reserved BEFORE the new code's hash replaces the old one: a refused quota
+ * then takes the skipped-send path and the code already delivered keeps
+ * working. A send that fails after the reservation stays counted because the
+ * provider may have delivered it. A database error throws a fixed code,
+ * never the DB text.
+ */
+export async function reserveResetWhatsAppQuota(db: SupabaseClient<Database>): Promise<boolean> {
+  const quota = await db.rpc("consume_whatsapp_quota");
+  if (quota.error) throw new Error("consume_whatsapp_quota failed: WHATSAPP_QUOTA_CHECK_FAILED");
+  return quota.data !== false;
+}
+
+/**
+ * يرسل رمز الاستعادة على واتساب عبر مزوّد الشركة المفعّل.
+ *
+ * The month's quota is reserved by the caller first
+ * (`reserveResetWhatsAppQuota`), before the claim writes the new hash.
  */
 export async function sendResetCodeWhatsApp(
-  db: SupabaseClient<Database>,
   route: WhatsAppResetRoute,
   delivery: ResetCodeDelivery & { senderName: string },
 ): Promise<void> {
   const locale = delivery.locale === "en" ? "en" : "ar";
-  const quota = await db.rpc("consume_whatsapp_quota");
-  if (quota.error) throw new Error(`consume_whatsapp_quota: ${quota.error.message}`);
-  if (quota.data === false) throw new Error("WhatsApp monthly quota reached.");
-
   try {
     if (route.provider === "evolution_api") {
       const body = passwordResetCodeWhatsApp({

@@ -3,7 +3,7 @@
 -- يضيف استعادة كلمة مرور مشرف المنصة برمز من 6 أرقام على جداول المنصة وحدها:
 -- طلبات الرموز، وسجل الأحداث لحدود المعدل، وحجز «قيد التنفيذ» مع تصريح الكتابة،
 -- ودوال الحجز والتحقق الذرّي وفترة الانتظار والتراجع والإنهاء، بنفس قواعد الشركة
--- (345، 348، 350).
+-- (345، 348، 350، 351).
 --
 -- Depends on 348 (`lock_password_reset_user`, `password_reset_inflight_ttl`,
 -- `password_write_permit_ttl`) and 317 (`platform_admins`, `platform_audit_log`).
@@ -17,20 +17,28 @@
 --     audit row is written by the same statement (spec B5).
 --   - D7 exactly as the company flow (348): every password write of a super
 --     admin (code consume or the signed-in change) takes a reservation owned
---     by a fresh attempt id and carrying the write permit that the
---     `auth.users` guard of migration 350 consumes. Release, the ambiguous
---     hold and the finalize match that attempt id.
+--     by a fresh attempt id; the write permit that the `auth.users` guard
+--     (351) consumes is issued later, right before the GoTrue call
+--     (`issue_platform_password_write_permit`, 350). Release, the ambiguous
+--     hold, the reopen and the finalize match that attempt id.
+--   - One GoTrue user, one reservation across both scopes: the platform
+--     functions take the same per-user lock as the company ones, the platform
+--     hold check also reads the company reservations and holds of the user,
+--     and the definer `platform_password_write_busy` gives the company side
+--     the reverse answer without opening the platform tables to it.
 --
--- Rollback (before 348):
+-- Rollback (after 351 and 350, before 348):
 --   drop function if exists public.finalize_platform_password_reset(uuid, uuid);
 --   drop function if exists public.revoke_platform_password_reset_codes(uuid);
---   drop function if exists public.unconsume_platform_password_reset_code(uuid);
+--   drop function if exists public.close_open_platform_password_reset_codes(uuid);
+--   drop function if exists public.unconsume_platform_password_reset_code(uuid, uuid);
 --   drop function if exists public.consume_platform_password_reset_code(uuid, text, text);
 --   drop function if exists public.release_platform_password_reset_inflight(uuid, uuid);
 --   drop function if exists public.record_platform_password_reset_ambiguous(uuid, uuid);
 --   drop function if exists public.reserve_platform_password_write(uuid);
 --   drop function if exists public.begin_platform_password_reset_inflight(uuid);
 --   drop function if exists public.platform_password_reset_held(uuid);
+--   drop function if exists public.platform_password_write_busy(uuid);
 --   drop function if exists public.reserve_platform_password_reset_slot(text, text, text);
 --   drop table if exists public.platform_password_reset_inflight;
 --   drop table if exists public.platform_password_reset_events;
@@ -104,8 +112,9 @@ create table if not exists public.platform_password_reset_inflight (
   -- releases, holds or finalizes the reservation.
   owner_id       uuid not null,
   reserved_until timestamptz not null,
-  -- The password write permit of this attempt (migration 350 guard): one
-  -- password write of the user may land while it is live. Null once used.
+  -- The password write permit of this attempt: null when the attempt
+  -- reserves, issued right before the GoTrue call (350); one password write
+  -- of the user may land while it is live (351 guard). Null once used.
   write_permit_until timestamptz
 );
 
@@ -179,15 +188,21 @@ $$;
 ------------------------------------------------------------
 
 /*
- * يخبر هل مشرف المنصة ممنوع مؤقتاً من بدء كتابة كلمة مرور (D7): كتابة أخرى له قيد
- * التنفيذ، أو نتيجة غامضة من GoTrue قبل أقل من دقيقتين.
+ * يخبر جانبَ الشركة هل لمستخدم GoTrue كتابة كلمة مرور قيد التنفيذ أو فترة انتظار
+ * على جانب المنصة، دون أن يفتح له جداول المنصة.
+ *
+ * Security definer because `company_service` has no rights on the platform
+ * tables; the owner bypasses their forced RLS. It returns one boolean for
+ * one user id and reads no other column, so it reveals nothing beyond what
+ * the company hold check needs. Executable by `company_service` and
+ * `service_role` only.
  */
-create or replace function public.platform_password_reset_held(p_user_id uuid)
+create or replace function public.platform_password_write_busy(p_user_id uuid)
 returns boolean
 language sql
 stable
-security invoker
-set search_path = public
+security definer
+set search_path = public, pg_temp
 as $$
   select exists (
     select 1 from public.platform_password_reset_events e
@@ -200,10 +215,37 @@ as $$
 $$;
 
 /*
- * يسجّل حجز «قيد التنفيذ» وتصريح الكتابة لمشرف المنصة باسم محاولة جديدة، ويعيد معرّفها.
+ * يخبر هل مشرف المنصة ممنوع مؤقتاً من بدء كتابة كلمة مرور (D7): كتابة أخرى له قيد
+ * التنفيذ، أو نتيجة غامضة من GoTrue قبل أقل من دقيقتين، على جانب المنصة أو في
+ * الشركة التي قد يكون المستخدم نفسه عضواً فيها.
+ *
+ * Runs as `service_role`, which reads the company tables directly; a user id
+ * belongs to at most one company, so no company filter is needed.
+ */
+create or replace function public.platform_password_reset_held(p_user_id uuid)
+returns boolean
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select public.platform_password_write_busy(p_user_id)
+  or exists (
+    select 1 from public.password_reset_events e
+     where e.kind = 'ambiguous'
+       and e.account_key = p_user_id::text
+       and e.created_at > now() - interval '2 minutes')
+  or exists (
+    select 1 from public.password_reset_inflight i
+     where i.user_id = p_user_id and i.reserved_until > now());
+$$;
+
+/*
+ * يسجّل حجز «قيد التنفيذ» لمشرف المنصة باسم محاولة جديدة، بلا تصريح كتابة، ويعيد معرّفها.
  *
  * Called only under the user lock after a held check passed, so any row it
- * overwrites has already expired.
+ * overwrites has already expired. The permit is issued later, right before
+ * the GoTrue call (`issue_platform_password_write_permit`, 350).
  */
 create or replace function public.begin_platform_password_reset_inflight(p_user_id uuid)
 returns uuid
@@ -213,19 +255,21 @@ set search_path = public
 as $$
   insert into public.platform_password_reset_inflight
     (user_id, owner_id, reserved_until, write_permit_until)
-  values (p_user_id, gen_random_uuid(),
-          now() + public.password_reset_inflight_ttl(),
-          now() + public.password_write_permit_ttl())
+  values (p_user_id, gen_random_uuid(), now() + public.password_reset_inflight_ttl(), null)
   on conflict on constraint platform_password_reset_inflight_pkey do update
     set owner_id = excluded.owner_id,
         reserved_until = excluded.reserved_until,
-        write_permit_until = excluded.write_permit_until
+        write_permit_until = null
   returning owner_id;
 $$;
 
 /*
  * يحجز كتابة كلمة مرور مشرف المنصة بعد الدخول (تغييرها من صفحة الحساب)، ويعيد معرّف
- * المحاولة أو null إن كانت كتابة أخرى له قيد التنفيذ أو في فترة الانتظار.
+ * المحاولة أو null إن كانت كتابة أخرى له قيد التنفيذ أو في فترة الانتظار، هنا أو في
+ * الشركة.
+ *
+ * The caller verifies the current password only after this returns, and
+ * releases the reservation when the proof fails.
  */
 create or replace function public.reserve_platform_password_write(p_user_id uuid)
 returns uuid
@@ -234,7 +278,7 @@ security invoker
 set search_path = public
 as $$
 begin
-  perform public.lock_password_reset_user('platform', p_user_id);
+  perform public.lock_password_reset_user(p_user_id);
   if not exists (select 1 from public.platform_admins a where a.user_id = p_user_id) then
     raise exception 'PASSWORD_WRITE_USER_UNKNOWN' using errcode = '22023';
   end if;
@@ -261,7 +305,7 @@ security invoker
 set search_path = public
 as $$
 begin
-  perform public.lock_password_reset_user('platform', p_user_id);
+  perform public.lock_password_reset_user(p_user_id);
   delete from public.platform_password_reset_inflight i
    where i.user_id = p_user_id and i.owner_id = p_attempt_id;
   if not found then
@@ -303,7 +347,8 @@ $$;
  * باسم محاولة جديدة عند النجاح.
  *
  * A matching code of a user no longer on the active platform roster reads
- * 'invalid', without counting an attempt.
+ * 'invalid', without counting an attempt. The lockout audit is written in
+ * its own subtransaction, so a failed audit insert keeps the lockout.
  */
 create or replace function public.consume_platform_password_reset_code(
   p_id uuid,
@@ -321,7 +366,7 @@ declare
 begin
   select c.user_id into v_user from public.platform_password_reset_codes c where c.id = p_id;
   if v_user is not null then
-    perform public.lock_password_reset_user('platform', v_user);
+    perform public.lock_password_reset_user(v_user);
   end if;
 
   select * into v_row from public.platform_password_reset_codes c where c.id = p_id for update;
@@ -350,10 +395,15 @@ begin
            locked_at = case when c.attempts + 1 >= 5 then now() else null end
      where c.id = v_row.id;
     -- The row was not locked above, so this is the one attempt that locks it.
+    -- Its own subtransaction: a failed audit insert never undoes the lockout.
     if v_row.attempts + 1 >= 5 and v_row.user_id is not null then
-      insert into public.platform_audit_log (actor_id, action, entity, entity_id, after, ip)
-      values (v_row.user_id, 'platform.password_reset.lockout', 'platform_admin',
-              v_row.user_id::text, '{}'::jsonb, p_client_ip);
+      begin
+        insert into public.platform_audit_log (actor_id, action, entity, entity_id, after, ip)
+        values (v_row.user_id, 'platform.password_reset.lockout', 'platform_admin',
+                v_row.user_id::text, '{}'::jsonb, p_client_ip);
+      exception when others then
+        raise warning 'PASSWORD_RESET_LOCKOUT_AUDIT_FAILED';
+      end;
     end if;
     return query select
       (case when v_row.attempts + 1 >= 5 then 'locked' else 'invalid' end)::text,
@@ -381,9 +431,13 @@ end;
 $$;
 
 /*
- * يعيد فتح طلب استعادة مشرف المنصة بعد رفض قاطع من GoTrue، بنفس شروط الشركة.
+ * يعيد فتح طلب استعادة مشرف المنصة بعد رفض قاطع من GoTrue، بنفس شروط الشركة: للمحاولة
+ * التي ما زالت تملك الحجز الحيّ وحدها.
  */
-create or replace function public.unconsume_platform_password_reset_code(p_id uuid)
+create or replace function public.unconsume_platform_password_reset_code(
+  p_id uuid,
+  p_attempt_id uuid
+)
 returns boolean
 language plpgsql
 security invoker
@@ -397,10 +451,16 @@ begin
   if v_user is null then
     return false;
   end if;
-  perform public.lock_password_reset_user('platform', v_user);
+  perform public.lock_password_reset_user(v_user);
 
   select * into v_row from public.platform_password_reset_codes c where c.id = p_id for update;
   if v_row.consumed_at is null or v_row.locked_at is not null then
+    return false;
+  end if;
+  if not exists (
+    select 1 from public.platform_password_reset_inflight i
+     where i.user_id = v_user and i.owner_id = p_attempt_id and i.reserved_until > now()
+  ) then
     return false;
   end if;
   if exists (
@@ -417,6 +477,28 @@ end;
 $$;
 
 /*
+ * يُغلق طلبات استعادة كلمة مرور مستخدم GoTrue المفتوحة على جانب المنصة، دون حدث.
+ *
+ * Called right before a password write of the user, from either scope (the
+ * permit functions of 350), so a recovery code issued before the change dies
+ * even if the write's answer is lost or its finalize never runs. Security
+ * definer because a company writer of a user who is also a super admin runs
+ * as `company_service`, which has no rights on the platform tables; it only
+ * closes that one user's open codes. Executable by `company_service` and
+ * `service_role` only.
+ */
+create or replace function public.close_open_platform_password_reset_codes(p_user_id uuid)
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  update public.platform_password_reset_codes c
+     set consumed_at = now()
+   where c.user_id = p_user_id and c.consumed_at is null;
+$$;
+
+/*
  * يُبطل كل طلبات استعادة كلمة مرور مشرف المنصة المفتوحة بعد أي تغيير لكلمة مروره،
  * ويسجّل حدث 'reset' كي لا يُعاد فتح استهلاك أقدم.
  */
@@ -430,12 +512,10 @@ begin
   if p_user_id is null then
     return;
   end if;
-  perform public.lock_password_reset_user('platform', p_user_id);
+  perform public.lock_password_reset_user(p_user_id);
   insert into public.platform_password_reset_events (kind, account_key)
   values ('reset', p_user_id::text);
-  update public.platform_password_reset_codes c
-     set consumed_at = now()
-   where c.user_id = p_user_id and c.consumed_at is null;
+  perform public.close_open_platform_password_reset_codes(p_user_id);
 end;
 $$;
 
@@ -479,7 +559,7 @@ revoke execute on function public.release_platform_password_reset_inflight(uuid,
   from public, anon, authenticated, company_service;
 revoke execute on function public.consume_platform_password_reset_code(uuid, text, text)
   from public, anon, authenticated, company_service;
-revoke execute on function public.unconsume_platform_password_reset_code(uuid)
+revoke execute on function public.unconsume_platform_password_reset_code(uuid, uuid)
   from public, anon, authenticated, company_service;
 revoke execute on function public.finalize_platform_password_reset(uuid, uuid)
   from public, anon, authenticated, company_service;
@@ -490,7 +570,13 @@ grant execute on function public.reserve_platform_password_write(uuid) to servic
 grant execute on function public.record_platform_password_reset_ambiguous(uuid, uuid) to service_role;
 grant execute on function public.release_platform_password_reset_inflight(uuid, uuid) to service_role;
 grant execute on function public.consume_platform_password_reset_code(uuid, text, text) to service_role;
-grant execute on function public.unconsume_platform_password_reset_code(uuid) to service_role;
+grant execute on function public.unconsume_platform_password_reset_code(uuid, uuid) to service_role;
 grant execute on function public.finalize_platform_password_reset(uuid, uuid) to service_role;
 revoke execute on function public.revoke_platform_password_reset_codes(uuid) from public, anon, authenticated;
 grant execute on function public.revoke_platform_password_reset_codes(uuid) to service_role;
+revoke execute on function public.platform_password_write_busy(uuid) from public, anon, authenticated;
+grant execute on function public.platform_password_write_busy(uuid) to company_service, service_role;
+revoke execute on function public.close_open_platform_password_reset_codes(uuid)
+  from public, anon, authenticated;
+grant execute on function public.close_open_platform_password_reset_codes(uuid)
+  to company_service, service_role;

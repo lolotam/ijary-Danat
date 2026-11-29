@@ -260,12 +260,13 @@ describe("confirming a password reset", () => {
     expect(resetState.revokedFor).toEqual([RESET_USER.id]);
   });
 
-  it("finalizes (revokes, then releases) before the session sweep", async () => {
+  it("issues the permit right before GoTrue and finalizes before the session sweep", async () => {
     stageToken();
 
     await confirmReset({ token: RAW_TOKEN, password: NEW_PASSWORD });
 
     expect(resetState.calls).toEqual([
+      "issue_password_write_permit",
       "updateAuthUserById",
       "finalize_password_reset",
       "signOutAuthUser",
@@ -374,7 +375,8 @@ describe("confirming a password reset", () => {
     expect(resetState.finalized).toEqual([]);
     expect(resetState.released).toEqual([]);
     expect(resetState.inflight.size).toBe(0);
-    expect(resetState.calls.indexOf("record_password_reset_ambiguous")).toBe(1);
+    // permit, GoTrue, then the hold: before any audit I/O.
+    expect(resetState.calls.indexOf("record_password_reset_ambiguous")).toBe(2);
     expect(resetBoundary.signOutAuthUser).not.toHaveBeenCalled();
   });
 

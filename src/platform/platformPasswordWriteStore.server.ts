@@ -31,27 +31,32 @@ export async function reservePlatformPasswordWrite(
 }
 
 /**
- * يبني مخزن خطوات ما بعد GoTrue لمحاولة كتابة واحدة لمشرف المنصة.
+ * يبني مخزن خطوات كتابة واحدة لمشرف المنصة: التصريح قبل GoTrue وما بعده.
  */
 export function platformPasswordWriteStore(
   attempt: PlatformPasswordWriteAttempt,
 ): PasswordWriteStore {
   const args = { p_user_id: attempt.userId, p_attempt_id: attempt.attemptId };
   /**
-   * ينفّذ دالة الحجز المسمّاة ويرمي برمز ثابت عند الفشل.
+   * ينفّذ دالة الحجز المسمّاة ويعيد قيمتها المنطقية، ويرمي برمز ثابت عند الفشل.
    */
   const call = async (
     fn:
+      | "issue_platform_password_write_permit"
       | "finalize_platform_password_reset"
       | "release_platform_password_reset_inflight"
       | "record_platform_password_reset_ambiguous",
-  ) => {
-    const { error } = await supabaseAdmin.rpc(fn, args);
+  ): Promise<boolean> => {
+    const { data, error } = await supabaseAdmin.rpc(fn, args);
     if (error) throw new Error(`${fn} failed`);
+    return data === true;
   };
   return {
+    permit: () => call("issue_platform_password_write_permit"),
     finalize: () => call("finalize_platform_password_reset"),
-    release: () => call("release_platform_password_reset_inflight"),
+    release: async () => {
+      await call("release_platform_password_reset_inflight");
+    },
     hold: () => call("record_platform_password_reset_ambiguous"),
   };
 }

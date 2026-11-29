@@ -1,10 +1,12 @@
 import { z } from "zod";
 
-import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import {
+  releaseReservationQuietly,
+  writePasswordUnderReservation,
+} from "@/auth/passwordWrite.server";
 import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import {
   companyPasswordWriteStore,
-  type PasswordWriteAttempt,
   reserveCompanyPasswordWrite,
 } from "@/fns/passwordWriteStore.server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
@@ -351,24 +353,6 @@ const resetPasswordSchema = z.object({
 });
 
 /**
- * يحرّر حجز كتابة كلمة المرور بعد فشل يسبق استدعاء GoTrue؛ يُسجَّل الفشل برمز ثابت فقط.
- *
- * The reservation would expire on its own; releasing it lets the operator
- * retry at once.
- */
-async function releaseQuietly(
-  db: typeof supabaseAdmin,
-  attempt: PasswordWriteAttempt,
-  companyId: string,
-): Promise<void> {
-  try {
-    await companyPasswordWriteStore(db, attempt, companyId).release();
-  } catch {
-    console.error("[platform-user-reset] RESERVATION_RELEASE_FAILED");
-  }
-}
-
-/**
  * يغيّر كلمة مرور حساب داخل شركة إلى كلمة مؤقتة ويجبره على تغييرها.
  *
  * The write is reserved first (D7, runs as `service_role` and names the
@@ -376,7 +360,9 @@ async function releaseQuietly(
  * change does not invalidate the tokens GoTrue has already handed out. The
  * forced-change flag is written before the password, so a failed password
  * change leaves an account that still signs in with its old password and is
- * asked to change it, never an account whose password nobody knows. Once
+ * asked to change it, never an account whose password nobody knows. Anything
+ * that fails or throws between the reservation and the write releases the
+ * reservation first; the write permit is issued only after all of it. Once
  * GoTrue accepts the temporary password, a failed cleanup step returns it
  * with the fixed `RESET_CLEANUP_FAILED` warning rather than an error.
  */
@@ -406,29 +392,29 @@ export async function platformResetPassword(input: {
   // A busy reservation throws `PasswordWriteBusyError`, whose message is the
   // fixed `PASSWORD_WRITE_BUSY` code the screens map.
   const attempt = await reserveCompanyPasswordWrite(supabaseAdmin, reset.userId, reset.companyId);
+  const store = companyPasswordWriteStore(supabaseAdmin, attempt, { companyId: reset.companyId });
 
-  const revoked = await signOutAuthUser(reset.userId);
-  if (revoked.error) {
-    await releaseQuietly(supabaseAdmin, attempt, reset.companyId);
-    throw new Error("session revoke failed: SESSION_REVOKE_FAILED");
+  let tempPassword: string;
+  try {
+    const revoked = await signOutAuthUser(reset.userId);
+    if (revoked.error) throw new Error("session revoke failed: SESSION_REVOKE_FAILED");
+
+    const flagged = await supabaseAdmin
+      .from("profiles")
+      .update({ must_change_password: true })
+      .eq("id", reset.userId)
+      .eq("company_id", reset.companyId);
+    if (flagged.error) throw new Error("must_change_password write failed: FLAG_WRITE_FAILED");
+
+    tempPassword = generateTemporaryPassword();
+  } catch (error) {
+    await releaseReservationQuietly(store, "platform-user-reset");
+    throw error;
   }
-
-  const flagged = await supabaseAdmin
-    .from("profiles")
-    .update({ must_change_password: true })
-    .eq("id", reset.userId)
-    .eq("company_id", reset.companyId);
-
-  if (flagged.error) {
-    await releaseQuietly(supabaseAdmin, attempt, reset.companyId);
-    throw new Error("must_change_password write failed: FLAG_WRITE_FAILED");
-  }
-
-  const tempPassword = generateTemporaryPassword();
   // Finalize (revoke every open reset link and code, then release this
   // attempt) runs inside the write, before the second sweep below.
   const written = await writePasswordUnderReservation(
-    companyPasswordWriteStore(supabaseAdmin, attempt, reset.companyId),
+    store,
     () => updateAuthUserById(reset.userId, { password: tempPassword }),
     { scope: "platform-user-reset" },
   );

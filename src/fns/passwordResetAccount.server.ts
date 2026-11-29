@@ -84,24 +84,19 @@ export async function assertProfileInCompany(
 }
 
 /**
- * يزيل وسم «يجب تغيير كلمة المرور» عن ملف المستخدم.
+ * يقرأ رابط المستأجر في ملف المستخدم ليوجَّه الشخص إلى صفحة الدخول المناسبة.
  *
- * Runs as `company_service`, where `auth.uid()` is null — the only path
- * migration 316's self-update guard leaves open, so a signed-in user can never
- * clear the flag themselves. Returns the renter link so callers can route the
- * person to the right sign-in page afterwards.
+ * The forced-change flag is no longer cleared here: `finalize_password_reset`
+ * clears it in the same transaction that releases the attempt's own
+ * reservation, so an older recovery can never clear a flag a newer super
+ * admin reset just set.
  */
-export async function clearMustChangePassword(
+async function readRenterLink(
   db: SupabaseClient<Database>,
   userId: string,
 ): Promise<{ tenantId: string | null }> {
-  const { data, error } = await db
-    .from("profiles")
-    .update({ must_change_password: false })
-    .eq("id", userId)
-    .select("tenant_id")
-    .single();
-  if (error) throw new Error(`profiles flag clear failed: ${error.message}`);
+  const { data, error } = await db.from("profiles").select("tenant_id").eq("id", userId).single();
+  if (error) throw new Error("profiles read failed");
   return { tenantId: data.tenant_id };
 }
 
@@ -136,40 +131,30 @@ export interface ResetCleanup {
 }
 
 /**
- * ينهي الحساب بعد أن قبل GoTrue كلمة المرور وبعد إنهاء الحجز: الجلسات ووسم التغيير
- * الإجباري. لا يرمي أبداً.
+ * ينهي الحساب بعد أن قبل GoTrue كلمة المرور وبعد إنهاء الحجز: يلغي الجلسات ويقرأ رابط
+ * المستأجر. لا يرمي أبداً.
  *
- * Open links and codes are already revoked by the finalize RPC, which runs
- * first; these two steps can no longer skip it. Each is tried, a failure is
- * logged with a fixed code, and the caller audits with `cleanup_failed`.
+ * Open links and codes are already revoked, and the forced-change flag
+ * already cleared, by the finalize RPC, which runs first. A failed sign-out
+ * is logged with a fixed code and the caller audits with `cleanup_failed`;
+ * a failed renter-link read only loses the portal redirect hint.
  */
 export async function cleanUpAfterReset(
   db: SupabaseClient<Database>,
   userId: string,
 ): Promise<ResetCleanup> {
   const result: ResetCleanup = { cleanupFailed: false, tenantId: null };
-  const steps: Array<[string, () => Promise<void>]> = [
-    [
-      "SESSION_REVOKE_FAILED",
-      async () => {
-        const signedOut = await signOutAuthUser(userId);
-        if (signedOut.error) throw new Error("sign-out failed");
-      },
-    ],
-    [
-      "FLAG_CLEAR_FAILED",
-      async () => {
-        result.tenantId = (await clearMustChangePassword(db, userId)).tenantId;
-      },
-    ],
-  ];
-  for (const [code, step] of steps) {
-    try {
-      await step();
-    } catch {
-      result.cleanupFailed = true;
-      console.error(`[password-reset] ${code}`);
-    }
+  try {
+    const signedOut = await signOutAuthUser(userId);
+    if (signedOut.error) throw new Error("sign-out failed");
+  } catch {
+    result.cleanupFailed = true;
+    console.error("[password-reset] SESSION_REVOKE_FAILED");
+  }
+  try {
+    result.tenantId = (await readRenterLink(db, userId)).tenantId;
+  } catch {
+    console.error("[password-reset] PROFILE_READ_FAILED");
   }
   return result;
 }

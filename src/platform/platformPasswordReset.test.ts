@@ -169,9 +169,16 @@ vi.mock("@/integrations/supabase/client.server", () => ({
         if (owned) mocks.state.held.add(args.p_user_id as string);
         return { data: owned, error: null };
       }
+      if (name === "issue_platform_password_write_permit") {
+        const owner = mocks.state.inflight.get(args.p_user_id as string);
+        return { data: owner === args.p_attempt_id, error: null };
+      }
       if (name === "unconsume_platform_password_reset_code") {
         const row = mocks.state.rows.find((r) => r.id === args.p_id);
-        if (row) row.consumed_at = null;
+        // Reopened only for the attempt that still owns a live reservation.
+        const owned = row?.user_id && mocks.state.inflight.get(row.user_id) === args.p_attempt_id;
+        if (row && owned) row.consumed_at = null;
+        return { data: Boolean(owned), error: null };
       }
       return { data: null, error: null };
     },

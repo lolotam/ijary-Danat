@@ -1,5 +1,7 @@
 import { vi } from "vitest";
 
+import { reservationRpc } from "@/fns/passwordResetReservation.testkit";
+
 /**
  * عدّة اختبار إعادة تعيين كلمة المرور: حدود Supabase وGoTrue الوهمية، وحالة
  * الحسابات والرموز.
@@ -8,8 +10,8 @@ import { vi } from "vitest";
  * `password_reset_tokens`, `notifications` and `notification_templates` reads
  * stand for what RLS lets one company's client see), the GoTrue admin call
  * that sets the password, and the audit writer that carries the sign-in
- * throttle. The token minting, the digest, the expiry rules and the flag
- * clearing are the real code.
+ * throttle. The token minting, the digest and the expiry rules are the real
+ * code; the reservation RPCs are faked in `passwordResetReservation.testkit.ts`.
  *
  * The `.testkit.ts` suffix keeps this out of the vitest include glob.
  */
@@ -109,6 +111,8 @@ export const resetState = {
   calls: [] as string[],
   /** مستخدمون أُبطلت روابطهم ورموزهم المفتوحة بعد تغيير كلمة المرور. */
   revokedFor: [] as string[],
+  /** يُستدعى قبل إصدار التصريح، ليحاكي الاختبار انتهاء الحجز أو الاستيلاء عليه. */
+  beforePermit: null as (() => void) | null,
 };
 
 /** الوظائف الوهمية عند الحدود. */
@@ -296,75 +300,6 @@ function fakeTable(table: string, companyId: string) {
 }
 
 /**
- * يحاكي `consume_password_reset_token` (migration 345): حالة واحدة، وإبطال كل روابط المستخدم.
- */
-function consumeToken(
-  companyId: string,
-  tokenHash: string,
-): Array<{
-  status: string;
-  user_id: string | null;
-  token_id: string | null;
-  attempt_id: string | null;
-}> {
-  const none = { user_id: null, token_id: null, attempt_id: null };
-  const token = resetState.tokens.find(
-    (row) => row.company_id === companyId && row.token_hash === tokenHash,
-  );
-  if (!token) return [{ status: "invalid", ...none }];
-  if (isHeld(token.user_id)) return [{ status: "held", ...none }];
-  if (token.used_at) return [{ status: "consumed", ...none }];
-  if (token.expires_at <= new Date().toISOString()) return [{ status: "expired", ...none }];
-  const now = new Date().toISOString();
-  for (const row of resetState.tokens) {
-    if (row.company_id === companyId && row.user_id === token.user_id && !row.used_at) {
-      row.used_at = now;
-    }
-  }
-  return [
-    { status: "ok", user_id: token.user_id, token_id: token.id, attempt_id: begin(token.user_id) },
-  ];
-}
-
-/**
- * يخبر هل للمستخدم حجز قائم أو فترة انتظار، كما يفعل `password_reset_held`.
- */
-function isHeld(userId: string): boolean {
-  return resetState.heldUsers.has(userId) || resetState.inflight.has(userId);
-}
-
-/**
- * يبدأ محاولة جديدة بمعرّف جديد ويحجز بها المستخدم، كما يفعل `begin_password_reset_inflight`.
- */
-function begin(userId: string): string {
-  const attemptId = crypto.randomUUID();
-  resetState.inflight.set(userId, attemptId);
-  return attemptId;
-}
-
-/**
- * يحذف حجز المستخدم إن كان لهذه المحاولة وحدها؛ true إن حُذف.
- */
-function dropOwn(userId: string, attemptId: string): boolean {
-  if (resetState.inflight.get(userId) !== attemptId) return false;
-  resetState.inflight.delete(userId);
-  return true;
-}
-
-/**
- * يُبطل روابط المستخدم المفتوحة في الشركة، كما يفعل `revoke_password_reset_credentials`.
- */
-function revokeOpen(companyId: string, userId: string): void {
-  const now = new Date().toISOString();
-  for (const row of resetState.tokens) {
-    if (row.company_id === companyId && row.user_id === userId && !row.used_at) {
-      row.expires_at = now;
-    }
-  }
-  resetState.revokedFor.push(userId);
-}
-
-/**
  * عميل Supabase وهمي مقيّد بشركة واحدة.
  */
 function fakeClient(companyId: string) {
@@ -374,30 +309,8 @@ function fakeClient(companyId: string) {
       if (resetState.failingRpcs.has(name)) {
         return { data: null, error: { message: `${name} failed` } };
       }
-      const userId = String(args.p_user_id);
-      const attemptId = String(args.p_attempt_id);
-      if (name === "reserve_password_write") {
-        resetState.calls.push(name);
-        return { data: isHeld(userId) ? null : begin(userId), error: null };
-      }
-      if (name === "finalize_password_reset") {
-        resetState.calls.push(name);
-        revokeOpen(companyId, userId);
-        if (dropOwn(userId, attemptId)) resetState.finalized.push({ userId, attemptId });
-        return { data: true, error: null };
-      }
-      if (name === "release_password_reset_inflight") {
-        resetState.calls.push(name);
-        const freed = dropOwn(userId, attemptId);
-        if (freed) resetState.released.push({ userId, attemptId });
-        return { data: freed, error: null };
-      }
-      if (name === "record_password_reset_ambiguous") {
-        resetState.calls.push(name);
-        const held = dropOwn(userId, attemptId);
-        if (held) resetState.heldUsers.add(userId);
-        return { data: held, error: null };
-      }
+      const reserved = reservationRpc(resetState, companyId, name, args);
+      if (reserved) return reserved;
       if (name === "find_profiles_by_phone_digits") {
         const digits = String(args._digits ?? "");
         const rows = resetState.profiles
@@ -416,16 +329,6 @@ function fakeClient(companyId: string) {
           dedupe_key: (args._dedupe_key as string | null) ?? null,
         });
         return { data: crypto.randomUUID(), error: null };
-      }
-      if (name === "consume_password_reset_token") {
-        return { data: consumeToken(companyId, String(args.p_token_hash)), error: null };
-      }
-      if (name === "unconsume_password_reset_token") {
-        const token = resetState.tokens.find(
-          (row) => row.company_id === companyId && row.id === args.p_token_id && row.used_at,
-        );
-        if (token) token.used_at = null;
-        return { data: Boolean(token), error: null };
       }
       if (name === "write_audit") {
         resetState.audits.push({
@@ -557,6 +460,7 @@ export function resetFixtures() {
   resetState.failingRpcs = new Set();
   resetState.calls = [];
   resetState.revokedFor = [];
+  resetState.beforePermit = null;
   process.env.SUPABASE_URL = "http://localhost:54321";
   process.env.SUPABASE_ANON_KEY = "anon-test-key";
   resetBoundary.updateAuthUserById.mockReset().mockResolvedValue({

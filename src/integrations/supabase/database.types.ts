@@ -3607,13 +3607,13 @@ export interface Database {
         Args: { p_user_id: string };
         Returns: boolean;
       };
-      /** Migration 345 — يعيد فتح الطلب بعد رفض قاطع فقط؛ true إن أُعيد. */
+      /** Migration 348 — يعيد فتح الطلب بعد رفض قاطع للمحاولة صاحبة الحجز الحيّ فقط؛ true إن أُعيد. */
       unconsume_password_reset_code: {
-        Args: { p_id: string };
+        Args: { p_id: string; p_attempt_id: string };
         Returns: boolean;
       };
       unconsume_platform_password_reset_code: {
-        Args: { p_id: string };
+        Args: { p_id: string; p_attempt_id: string };
         Returns: boolean;
       };
       /** Migration 348 — مدة حجز «قيد التنفيذ» (RESET_INFLIGHT_TTL). */
@@ -3638,7 +3638,17 @@ export interface Database {
       };
       /** Migration 350 — يعيد فتح رابط البريد بعد رفض قاطع؛ true إن أُعيد. */
       unconsume_password_reset_token: {
-        Args: { p_token_id: string };
+        Args: { p_token_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      /** Migration 350 — يصدر تصريح الكتابة قبيل GoTrue لمحاولة تملك الحجز الحيّ؛ true إن صدر. */
+      issue_password_write_permit: {
+        Args: { p_user_id: string; p_attempt_id: string; p_company_id?: string | null };
+        Returns: boolean;
+      };
+      /** Migration 350 — نظير المنصة لإصدار التصريح. */
+      issue_platform_password_write_permit: {
+        Args: { p_user_id: string; p_attempt_id: string };
         Returns: boolean;
       };
       /** Migration 350 — يُبطل روابط المستخدم ورموزه المفتوحة بعد تغيير كلمة المرور. */
@@ -3646,9 +3656,14 @@ export interface Database {
         Args: { p_user_id: string; p_company_id?: string | null };
         Returns: undefined;
       };
-      /** Migration 350 — يُبطل بيانات الاستعادة المفتوحة ثم يحرّر حجز هذه المحاولة؛ true إن حُرّر. */
+      /** Migration 350 — يُبطل بيانات الاستعادة المفتوحة ثم يحرّر حجز هذه المحاولة ويزيل الوسم عند الطلب؛ true إن حُرّر. */
       finalize_password_reset: {
-        Args: { p_user_id: string; p_attempt_id: string; p_company_id?: string | null };
+        Args: {
+          p_user_id: string;
+          p_attempt_id: string;
+          p_company_id?: string | null;
+          p_clear_must_change?: boolean;
+        };
         Returns: boolean;
       };
       /** Migration 349 — يُبطل طلبات المشرف المفتوحة بعد تغيير كلمة المرور. */

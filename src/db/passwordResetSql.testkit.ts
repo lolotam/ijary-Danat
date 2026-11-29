@@ -118,6 +118,39 @@ export async function reserveWriteAs(
 }
 
 /**
+ * يصدر تصريح كتابة كلمة المرور لمحاولة بدور `company_service`، ويعيد هل صدر.
+ */
+export async function permitAs(
+  client: PoolClient,
+  companyId: string,
+  userId: string,
+  attemptId: string | null,
+): Promise<boolean> {
+  return runAsCompanyService(client, companyId, async () => {
+    const { rows } = await client.query<{ permitted: boolean }>(
+      `select public.issue_password_write_permit($1, $2) as permitted`,
+      [userId, attemptId],
+    );
+    return rows[0].permitted;
+  });
+}
+
+/**
+ * يحجز كتابة لمستخدم الشركة ثم يصدر تصريحها، كما يفعل الخادم قبيل GoTrue، ويعيد المحاولة.
+ */
+export async function reserveAndPermitAs(
+  client: PoolClient,
+  companyId: string,
+  userId: string,
+): Promise<string> {
+  const attempt = await reserveWriteAs(client, companyId, userId);
+  if (!attempt || !(await permitAs(client, companyId, userId, attempt))) {
+    throw new Error("reserve or permit refused");
+  }
+  return attempt;
+}
+
+/**
  * يسجّل نتيجة غامضة لمحاولة بدور `company_service`، ويعيد هل سُجّل الانتظار.
  */
 export async function recordAmbiguousAs(

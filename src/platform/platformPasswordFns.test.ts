@@ -171,7 +171,11 @@ describe("changePlatformAdminPassword", () => {
 
     expect(result).toEqual({ ok: false, reason: "wrong_password" });
     expect(mocks.updateUserById).not.toHaveBeenCalled();
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    // The check runs under the reservation, which a refusal gives back.
+    expect(rpcNames()).toEqual([
+      "reserve_platform_password_write",
+      "release_platform_password_reset_inflight",
+    ]);
     expect(mocks.auditInsert).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "platform_admin.password_change_failed",
@@ -233,6 +237,7 @@ describe("changePlatformAdminPassword", () => {
 
     expect(rpcNames()).toEqual([
       "reserve_platform_password_write",
+      "issue_platform_password_write_permit",
       "finalize_platform_password_reset",
       "revoke_user_sessions",
     ]);
@@ -306,8 +311,28 @@ describe("changePlatformAdminPassword", () => {
     });
 
     expect(result).toEqual({ ok: false, reason: "busy" });
+    // Reserved before the current password is checked: no sign-in either.
+    expect(mocks.signInWithPassword).not.toHaveBeenCalled();
     expect(mocks.updateUserById).not.toHaveBeenCalled();
     expect(mocks.auditInsert).not.toHaveBeenCalled();
+  });
+
+  it("answers busy and writes nothing when the permit is refused after the check", async () => {
+    const adminId = "88888888-8888-4888-8888-888888888888";
+    mocks.requirePlatformAdmin.mockResolvedValue({ userId: adminId });
+    stubBearerRequest(makeJwt({ sub: adminId, aal: "aal2" }));
+    mocks.rpc.mockImplementation(async (name: string) => {
+      if (name === "reserve_platform_password_write") return { data: ATTEMPT_ID, error: null };
+      if (name === "issue_platform_password_write_permit") return { data: false, error: null };
+      return { data: true, error: null };
+    });
+
+    const result = await changePlatformAdminPassword({
+      data: { currentPassword: "old-password-1", newPassword: "new-password-2" },
+    });
+
+    expect(result).toEqual({ ok: false, reason: "busy" });
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
   });
 
   it("throws on non-credential GoTrue errors without writing password_change_failed", async () => {
@@ -327,6 +352,10 @@ describe("changePlatformAdminPassword", () => {
 
     expect(mocks.auditInsert).not.toHaveBeenCalled();
     expect(mocks.updateUserById).not.toHaveBeenCalled();
+    expect(rpcNames()).toEqual([
+      "reserve_platform_password_write",
+      "release_platform_password_reset_inflight",
+    ]);
   });
 
   it("rejects when newPassword equals currentPassword", async () => {

@@ -17,7 +17,7 @@ vi.mock("@/lib/providers/smtp", () => ({ sendWithSmtp: mocks.sendWithSmtp }));
 vi.mock("@/lib/providers/evolution", () => ({ sendWithEvolution: mocks.sendWithEvolution }));
 vi.mock("@/lib/providers/whatsapp", () => ({ sendWithWhatsApp: mocks.sendWithWhatsApp }));
 
-const { redactResetCode, sendResetCodeEmail, sendResetCodeWhatsApp } =
+const { redactResetCode, reserveResetWhatsAppQuota, sendResetCodeEmail, sendResetCodeWhatsApp } =
   await import("@/fns/passwordResetSenders.server");
 const { buildIngestRow } = await import("@/fns/evolutionIngestRow");
 const { RESET_CODE_REDACTED_BODY } = await import("@/lib/passwordResetCodeTemplates");
@@ -30,8 +30,8 @@ const SMTP = { provider: "smtp", config: { k: 2 }, from: "mail@danat.com" };
 /**
  * يبني عميل قاعدة وهمياً يجيب على حجز حصة واتساب بالقيمة المعطاة.
  */
-function quotaDb(allowed: boolean) {
-  return { rpc: vi.fn(async () => ({ data: allowed, error: null })) } as never;
+function quotaDb(result: { data: boolean | null; error: { message: string } | null }) {
+  return { rpc: vi.fn(async () => result) } as never;
 }
 
 beforeEach(() => {
@@ -95,7 +95,7 @@ describe("sendResetCodeWhatsApp", () => {
   const whatsapp = { ...DELIVERY, to: "51234567", senderName: "دانات" };
 
   it("sends the spec text through the connected Evolution session", async () => {
-    await sendResetCodeWhatsApp(quotaDb(true), evolution, whatsapp);
+    await sendResetCodeWhatsApp(evolution, whatsapp);
 
     expect(mocks.sendWithEvolution).toHaveBeenCalledWith(
       {
@@ -119,24 +119,37 @@ describe("sendResetCodeWhatsApp", () => {
       });
     });
 
-    await sendResetCodeWhatsApp(quotaDb(true), evolution, whatsapp);
+    await sendResetCodeWhatsApp(evolution, whatsapp);
 
     expect(echoRow).toMatchObject({ body: RESET_CODE_REDACTED_BODY, from_me: true });
     expect(JSON.stringify(echoRow)).not.toContain(DELIVERY.code);
   });
 
-  it("refuses before the provider call once the monthly quota is spent", async () => {
-    await expect(sendResetCodeWhatsApp(quotaDb(false), evolution, whatsapp)).rejects.toThrow(
-      /quota/,
-    );
-    expect(mocks.sendWithEvolution).not.toHaveBeenCalled();
-  });
-
   it("scrubs the code from a provider error", async () => {
     mocks.sendWithEvolution.mockRejectedValue(new Error("bad body 042913"));
 
-    await expect(sendResetCodeWhatsApp(quotaDb(true), evolution, whatsapp)).rejects.toThrow(
-      "bad body [code]",
+    await expect(sendResetCodeWhatsApp(evolution, whatsapp)).rejects.toThrow("bad body [code]");
+  });
+});
+
+describe("reserveResetWhatsAppQuota", () => {
+  it("answers false once the monthly quota is spent", async () => {
+    await expect(reserveResetWhatsAppQuota(quotaDb({ data: false, error: null }))).resolves.toBe(
+      false,
+    );
+  });
+
+  it("answers true while the quota has room", async () => {
+    await expect(reserveResetWhatsAppQuota(quotaDb({ data: true, error: null }))).resolves.toBe(
+      true,
+    );
+  });
+
+  it("throws a fixed code, never the database text, when the check fails", async () => {
+    const failing = quotaDb({ data: null, error: { message: "relation secret_table" } });
+
+    await expect(reserveResetWhatsAppQuota(failing)).rejects.toThrow(
+      "consume_whatsapp_quota failed: WHATSAPP_QUOTA_CHECK_FAILED",
     );
   });
 });

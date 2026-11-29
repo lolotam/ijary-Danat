@@ -95,6 +95,18 @@ Dokploy deploys code, never schema. Nothing applies `db/migrations/` for you, an
 4. Run `notify pgrst, 'reload schema';`. Without it, new RPCs answer 404 from PostgREST's stale schema cache.
 5. After a schema change, run `bun run gen:types` and hand-copy the new table, column or RPC entry into `src/integrations/supabase/database.types.ts`. The generated file is a reference only.
 
+### Password write guard cutover (migrations 345-351)
+
+Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, so the order is fixed:
+
+1. Apply 345-350 and run `notify pgrst, 'reload schema';`.
+2. Deploy the new web bundle and the new worker bundle.
+3. Wait until every instance of the previous release has stopped (no old web or worker container left in Dokploy). An old instance changes passwords without a permit; once 351 is in place, those changes fail inside GoTrue.
+4. Apply 351.
+5. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
+
+Rollback: drop the trigger first (`drop trigger if exists guard_password_write on auth.users;`), then roll back the app if needed. Rolling back the app while the trigger is in place blocks every password change.
+
 ## Backups
 
 - Dump the database with `pg_dump` before schema changes and on the owner's backup schedule.

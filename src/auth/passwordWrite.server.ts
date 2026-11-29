@@ -7,14 +7,17 @@ export { PASSWORD_WRITE_BUSY };
  * كتابة كلمة مرور واحدة تحت حجز «قيد التنفيذ» وتصريح الكتابة (D7): الترتيب نفسه لكل
  * كاتب، استعادةً كانت أو تغييراً بعد الدخول أو تعييناً من الموظف أو مشرف المنصة.
  *
- * The reservation (and its write permit, which the `auth.users` guard of
- * migration 350 consumes) is taken before this runs: by a consume RPC or by
+ * The reservation is taken before this runs: by a consume RPC or by
  * `reserve_password_write` / `reserve_platform_password_write`. What follows
- * the GoTrue call is fixed here so no caller can reorder it:
- *   - accepted: finalize FIRST (revoke every open reset credential, log the
- *     'reset' event, release only this attempt's reservation, one RPC); the
- *     caller's session sign-out and flag clear come after and can no longer
- *     skip revocation;
+ * is fixed here so no caller can reorder it:
+ *   - permit: issued last, right before the GoTrue call, and only while this
+ *     attempt still owns a live reservation (migration 350); issuing it also
+ *     closes the user's open reset links and codes. The `auth.users` guard of
+ *     migration 351 consumes it. A refused permit writes nothing;
+ *   - accepted: finalize FIRST (revoke, log the 'reset' event, release only
+ *     this attempt's reservation and, for a recovery, clear the forced-change
+ *     flag while the reservation is still its own, one RPC); the caller's
+ *     session sign-out comes after and can no longer skip revocation;
  *   - definitively refused: the caller's compensation (reopen the code or
  *     link), then release;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
@@ -24,6 +27,9 @@ export { PASSWORD_WRITE_BUSY };
 /** رمز السجل حين يفشل الإنهاء بعد قبول كلمة المرور (إبطال الروابط والرموز المفتوحة). */
 export const CREDENTIAL_REVOKE_FAILED = "CREDENTIAL_REVOKE_FAILED";
 
+/** رمز الخطأ الثابت حين يتعذّر إصدار تصريح الكتابة لخطأ في قاعدة البيانات. */
+export const PASSWORD_PERMIT_FAILED = "PASSWORD_PERMIT_FAILED";
+
 /** خطأ يُرمى حين يرفض الحجز كتابةً لأن كتابة أخرى للمستخدم ما زالت قائمة. */
 export class PasswordWriteBusyError extends Error {
   constructor() {
@@ -32,14 +38,16 @@ export class PasswordWriteBusyError extends Error {
   }
 }
 
-/** عمليات الحجز الثلاث بعد استدعاء GoTrue، مربوطة بمستخدم ومحاولة واحدة. */
+/** عمليات الحجز حول استدعاء GoTrue، مربوطة بمستخدم ومحاولة واحدة. */
 export interface PasswordWriteStore {
-  /** يُبطل بيانات الاستعادة المفتوحة ثم يحرّر حجز هذه المحاولة؛ يرمي عند الفشل. */
-  finalize: () => Promise<void>;
+  /** يصدر تصريح الكتابة إن كان الحجز ما زال لهذه المحاولة؛ false إن لم يعد لها. */
+  permit: () => Promise<boolean>;
+  /** يُبطل بيانات الاستعادة المفتوحة ثم يحرّر حجز هذه المحاولة؛ false إن لم يعد لها. */
+  finalize: () => Promise<boolean>;
   /** يحرّر حجز هذه المحاولة وحدها؛ يرمي عند الفشل. */
   release: () => Promise<void>;
-  /** يحوّل حجز هذه المحاولة إلى فترة الانتظار إن كان ما زال لها؛ يرمي عند الفشل. */
-  hold: () => Promise<void>;
+  /** يحوّل حجز هذه المحاولة إلى فترة الانتظار؛ false إن لم يعد لها. */
+  hold: () => Promise<boolean>;
 }
 
 /** نتيجة الكتابة بعد تنفيذ الخطوات اللاحقة. */
@@ -61,31 +69,86 @@ function logStepFailure(scope: string, code: string): void {
 }
 
 /**
- * يشغّل خطوة لاحقة ويسجّل فشلها برمز ثابت بدل رميه.
+ * يشغّل خطوة لاحقة ويعيد نتيجتها، ويسجّل فشلها برمز ثابت بدل رميه (فيعيد null).
  *
  * Steps after the GoTrue call must never undo the answer the person gets,
  * so a failure is reported, not thrown; the caller learns of it from the
- * returned flag.
+ * returned value.
  */
-async function runStep(scope: string, failureCode: string, step: () => Promise<void>) {
+async function runStep<T>(
+  scope: string,
+  failureCode: string,
+  step: () => Promise<T>,
+): Promise<T | null> {
   try {
-    await step();
-    return true;
+    return await step();
   } catch {
     logStepFailure(scope, failureCode);
-    return false;
+    return null;
   }
 }
 
 /**
- * يستدعي GoTrue لكتابة كلمة المرور ثم ينفّذ الخطوات اللاحقة بترتيب D7 حسب النتيجة.
+ * يعيد فتح بيانات الاستعادة ويحرّر الحجز حين لا تُكتب كلمة المرور.
+ */
+async function compensate(
+  store: PasswordWriteStore,
+  scope: string,
+  onRejected?: () => Promise<void>,
+): Promise<void> {
+  if (onRejected) await runStep(scope, "CREDENTIAL_RESTORE_FAILED", onRejected);
+  await runStep(scope, "RESERVATION_RELEASE_FAILED", store.release);
+}
+
+/**
+ * يحرّر حجز الكتابة بعد رفضٍ أو فشلٍ قبل GoTrue، ويسجّل فشله برمز ثابت بدل رميه.
  *
- * Never throws for a step after the GoTrue call: each failure is logged with
- * a fixed code. A definitive refusal keeps GoTrue's message (password policy
- * text the signed-in screens already show); nothing else is passed on. A
- * failed finalize is reported as `revokeFailed`, so the caller audits the
- * change with `cleanup_failed`; the reservation then expires on its own and
- * the permit is already used.
+ * The refusal is what the caller answers with; a failed release only leaves
+ * the reservation to expire on its own (60 s).
+ */
+export async function releaseReservationQuietly(
+  store: Pick<PasswordWriteStore, "release">,
+  scope: string,
+): Promise<void> {
+  await runStep(scope, "RESERVATION_RELEASE_FAILED", store.release);
+}
+
+/**
+ * يصدر تصريح الكتابة قبل GoTrue مباشرة، ويعوّض ثم يرمي إن رُفض أو فشل.
+ *
+ * A refusal means the reservation expired or a newer attempt took it over
+ * while this caller was preparing: nothing may be written, and the caller
+ * answers busy. A database error throws a fixed code, never the DB text.
+ */
+async function issuePermit(
+  store: PasswordWriteStore,
+  scope: string,
+  onRejected?: () => Promise<void>,
+): Promise<void> {
+  let permitted: boolean;
+  try {
+    permitted = await store.permit();
+  } catch (error) {
+    logStepFailure(scope, PASSWORD_PERMIT_FAILED);
+    await compensate(store, scope, onRejected);
+    throw new Error(PASSWORD_PERMIT_FAILED, { cause: error });
+  }
+  if (!permitted) {
+    logStepFailure(scope, "PASSWORD_PERMIT_REFUSED");
+    await compensate(store, scope, onRejected);
+    throw new PasswordWriteBusyError();
+  }
+}
+
+/**
+ * يصدر التصريح ثم يستدعي GoTrue لكتابة كلمة المرور وينفّذ الخطوات اللاحقة بترتيب D7.
+ *
+ * Throws only before the GoTrue call (permit refused or failed); never for a
+ * step after it: each failure is logged with a fixed code. A definitive
+ * refusal keeps GoTrue's message (password policy text the signed-in screens
+ * already show); nothing else is passed on. A failed finalize is reported as
+ * `revokeFailed`, so the caller audits and answers with a fixed cleanup
+ * code; open credentials were already closed when the permit was issued.
  */
 export async function writePasswordUnderReservation(
   store: PasswordWriteStore,
@@ -93,17 +156,19 @@ export async function writePasswordUnderReservation(
   options: { scope: string; onRejected?: () => Promise<void> },
 ): Promise<PasswordWriteResult> {
   const { scope, onRejected } = options;
+  await issuePermit(store, scope, onRejected);
   const outcome = await updatePasswordWithOutcome(run);
   if (outcome.kind === "ambiguous") {
-    await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
+    const held = await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
+    if (held === false) logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
     logStepFailure(scope, "PASSWORD_UPDATE_AMBIGUOUS");
     return { kind: "ambiguous" };
   }
   if (outcome.kind === "rejected") {
-    if (onRejected) await runStep(scope, "CREDENTIAL_RESTORE_FAILED", onRejected);
-    await runStep(scope, "RESERVATION_RELEASE_FAILED", store.release);
+    await compensate(store, scope, onRejected);
     return { kind: "rejected", message: outcome.message };
   }
   const finalized = await runStep(scope, CREDENTIAL_REVOKE_FAILED, store.finalize);
-  return { kind: "ok", revokeFailed: !finalized };
+  if (finalized === false) logStepFailure(scope, "RESERVATION_NOT_OWNED");
+  return { kind: "ok", revokeFailed: finalized === null };
 }

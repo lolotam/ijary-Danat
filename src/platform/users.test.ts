@@ -54,6 +54,7 @@ const ATTEMPT_ID = "44444444-4444-4444-8444-444444444444";
 const RESET_READY: Record<string, QueryOutcome> = {
   "profiles:select": { data: { id: USER_ID } },
   reserve_password_write: { data: ATTEMPT_ID },
+  issue_password_write_permit: { data: true },
   finalize_password_reset: { data: true },
 };
 
@@ -437,6 +438,7 @@ describe("the platform account operations", () => {
       expect(rpcNames()).toEqual([
         "reserve_password_write",
         "revoke_user_sessions",
+        "issue_password_write_permit",
         "finalize_password_reset",
         "revoke_user_sessions",
       ]);
@@ -448,6 +450,7 @@ describe("the platform account operations", () => {
         p_user_id: USER_ID,
         p_attempt_id: ATTEMPT_ID,
         p_company_id: COMPANY_ID,
+        p_clear_must_change: false,
       });
       const passwordOrder = mocks.updateUserById.mock.invocationCallOrder.at(-1) ?? 0;
       const lastRevokeOrder = mocks.rpc.mock.invocationCallOrder.at(-1) ?? 0;
@@ -465,6 +468,26 @@ describe("the platform account operations", () => {
       ).rejects.toThrow(PASSWORD_WRITE_BUSY);
       expect(mocks.updateUserById).not.toHaveBeenCalled();
       expect(rpcNames()).toEqual(["reserve_password_write"]);
+      expect(writeTo(writes, "profiles", "update")).toBeUndefined();
+    });
+
+    it("releases its reservation when a step before the write throws", async () => {
+      const { writes } = installFakeDatabase(RESET_READY);
+      const base = mocks.rpc.getMockImplementation();
+      mocks.rpc.mockImplementation(async (fn: string, args: unknown) => {
+        if (fn === "revoke_user_sessions") throw new Error("socket hang up");
+        return base?.(fn, args);
+      });
+
+      await expect(
+        platformResetPassword({ companyId: COMPANY_ID, userId: USER_ID }),
+      ).rejects.toThrow("socket hang up");
+      expect(rpcNames()).toEqual([
+        "reserve_password_write",
+        "revoke_user_sessions",
+        "release_password_reset_inflight",
+      ]);
+      expect(mocks.updateUserById).not.toHaveBeenCalled();
       expect(writeTo(writes, "profiles", "update")).toBeUndefined();
     });
 

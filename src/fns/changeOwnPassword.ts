@@ -6,6 +6,7 @@ import {
   PasswordWriteBusyError,
   writePasswordUnderReservation,
 } from "@/auth/passwordWrite.server";
+import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
@@ -36,6 +37,8 @@ const changeOwnPasswordSchema = z.object({
  * mismatch reads as not signed in). The write is reserved first, so it never
  * races a recovery of the same account (`PASSWORD_WRITE_BUSY`), and the
  * finalize closes every open reset link and code before the reservation ends.
+ * A failed finalize never reads as plain success: the change stands, and the
+ * answer carries the fixed `RESET_CLEANUP_FAILED` warning.
  */
 export const changeOwnPassword = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -56,12 +59,24 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
       }
       throw error;
     }
-    const written = await writePasswordUnderReservation(
-      companyPasswordWriteStore(db, attempt),
-      () => updateAuthUserById(userId, { password: data.password }),
-      { scope: "renter-password-change" },
-    );
+    let written;
+    try {
+      written = await writePasswordUnderReservation(
+        companyPasswordWriteStore(db, attempt),
+        () => updateAuthUserById(userId, { password: data.password }),
+        { scope: "renter-password-change" },
+      );
+    } catch (error) {
+      if (error instanceof PasswordWriteBusyError) {
+        return { ok: false as const, error: PASSWORD_WRITE_BUSY };
+      }
+      throw error;
+    }
     if (written.kind === "ambiguous") throw new Error("PASSWORD_UPDATE_AMBIGUOUS");
     if (written.kind === "rejected") throw new Error(written.message);
+    if (written.revokeFailed) {
+      console.error(`[renter-password-change] ${RESET_CLEANUP_FAILED}`);
+      return { ok: true as const, warning: RESET_CLEANUP_FAILED };
+    }
     return { ok: true as const };
   });

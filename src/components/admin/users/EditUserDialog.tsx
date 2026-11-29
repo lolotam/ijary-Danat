@@ -28,6 +28,7 @@ import { useUserTenants } from "@/hooks/useUserTenants";
 import { useI18n } from "@/i18n/provider";
 import type { AppRole } from "@/integrations/supabase/database.types";
 import { PASSWORD_WRITE_BUSY } from "@/auth/passwordWriteCodes";
+import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import { updateAppUser } from "@/fns/updateAppUser";
 import { extractErrorMessage } from "@/lib/extractErrorMessage";
 import { describeUserError } from "@/lib/userConflicts";
@@ -200,6 +201,9 @@ export function EditUserDialog({
       // a warning beside the success, not a replacement for it (D10).
       if (result.tenantContactSynced === false) {
         toast.warning(t("users.tenantContactSyncFailed"));
+      }
+      if (result.warning === RESET_CLEANUP_FAILED) {
+        toast.warning(t("users.passwordCleanupFailed"));
       }
       refresh();
       close();

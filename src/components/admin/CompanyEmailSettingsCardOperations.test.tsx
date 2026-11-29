@@ -331,7 +331,9 @@ describe("CompanyEmailSettingsCard operations", () => {
         testForm().requestSubmit();
       });
       // Another admin's save lands; the server sent with that newer sender.
-      render({ status: NEWER_RESEND_STATUS });
+      render({
+        status: { ...NEWER_RESEND_STATUS, from: "newer@company.kw", replyTo: "office@company.kw" },
+      });
       await settle();
       await act(async () =>
         send.resolve({

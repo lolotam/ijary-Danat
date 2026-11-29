@@ -7,7 +7,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { sendCompanyTestEmail } from "@/fns/companyEmailSettings";
 import { useI18n } from "@/i18n/provider";
-import { emailRevisionKey, emailTestErrorKey } from "@/lib/emailTestErrors";
+import {
+  emailRevisionKey,
+  emailTestErrorKey,
+  sentWithOtherSettings,
+  type EmailTestSender,
+} from "@/lib/emailTestErrors";
 
 const testRecipientSchema = z.string().trim().email();
 
@@ -15,7 +20,7 @@ const testRecipientSchema = z.string().trim().email();
 type TestOutcome = {
   ok: boolean;
   message: string;
-  sender?: { from: string; replyTo: string | null; revisionKey: string };
+  sender?: EmailTestSender;
   key?: string;
 };
 
@@ -28,9 +33,10 @@ type TestOutcome = {
  * A success names the From and Reply-To the server actually used, since the
  * card's preview can be stale (another admin's save, a changed company
  * email); a refetch therefore leaves it in place. It also carries the settings
- * revision it was sent with, and says so whenever that differs from the
- * revision shown (a rotated credential or switched provider keeps the same
- * addresses), rather than passing as a test of the displayed settings. `resultKey` changes when
+ * revision it was sent with, and says so whenever that or its addresses
+ * differ from what is shown (a rotated credential or switched provider keeps
+ * the same addresses; a new company email changes Reply-To alone), or when the
+ * revision is unknown, rather than passing as a test of the displayed settings. `resultKey` changes when
  * this card saves or reloads settings, and that clears the result: it would
  * otherwise sit under the newly saved values it never tested. A send
  * remembers the generation it started in and its response is dropped once the
@@ -42,15 +48,15 @@ export function CompanyEmailTestForm({
   disabled,
   onSendStart,
   resultKey,
-  shownRevisionKey,
+  shownSender,
 }: {
   disabled?: boolean;
   /** يأخذ قفل البطاقة ويعيد دالة تحريره، أو null إن كانت عملية أخرى جارية. */
   onSendStart?: () => (() => void) | null;
   /** يتغيّر عند كل حفظ أو إعادة تحميل من البطاقة؛ تغيّره يمسح الناتج. */
   resultKey?: string;
-  /** مفتاح مراجعة الإعدادات المعروضة الآن، لتنبيه النتيجة إن أُرسلت بغيرها. */
-  shownRevisionKey?: string;
+  /** المُرسِل المعروض الآن، لتنبيه النتيجة إن أُرسلت بغيره. */
+  shownSender?: EmailTestSender;
 }) {
   const { t } = useI18n();
   const [recipient, setRecipient] = useState("");
@@ -98,7 +104,8 @@ export function CompanyEmailTestForm({
               sender: {
                 from: response.from,
                 replyTo: response.replyTo,
-                revisionKey: emailRevisionKey(response.revision),
+                // An older server sends no revision: unknown, never a match.
+                revisionKey: response.revision ? emailRevisionKey(response.revision) : null,
               },
             }
           : { ok: false, message: t(emailTestErrorKey(response.error)) },
@@ -150,7 +157,8 @@ export function CompanyEmailTestForm({
               {t("emailSender.replyTo")}: <span dir="ltr">{shownResult.sender.replyTo ?? "—"}</span>
             </span>
           ) : null}
-          {shownResult.sender && shownResult.sender.revisionKey !== shownRevisionKey ? (
+          {shownResult.sender &&
+          (!shownSender || sentWithOtherSettings(shownResult.sender, shownSender)) ? (
             <span className="mt-0.5 block text-amber-700">
               {t("emailSender.test.otherSettings")}
             </span>

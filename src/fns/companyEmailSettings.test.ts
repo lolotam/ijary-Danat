@@ -167,6 +167,7 @@ vi.mock("@/company/companyClient.server", () => {
 });
 
 const { ResendRequestError } = await import("@/lib/providers/resend");
+const { resolveEmailSender } = await import("@/fns/emailSender.server");
 const { EmailSenderNotConfiguredError } = await import("@/lib/providers/types");
 const {
   saveCompanyEmailSettings,
@@ -446,6 +447,22 @@ describe("companyEmailSettings", () => {
     ]);
     expect(state.rpcCalls[1].args).toMatchObject({ p_error_code: code });
     expect(sendWithResendMock).not.toHaveBeenCalled();
+  });
+
+  it("reports the revision as unknown when a save lands while the sender is read", async () => {
+    state.providerConfigs = [
+      { id: "pc-1", company_id: COMPANY_ID, provider: "resend", secrets_version: 1 },
+    ];
+    vi.mocked(resolveEmailSender).mockImplementationOnce(async () => {
+      state.providerConfigs = [
+        { id: "pc-1", company_id: COMPANY_ID, provider: "resend", secrets_version: 2 },
+      ];
+      return state.resolvedSender as unknown as Awaited<ReturnType<typeof resolveEmailSender>>;
+    });
+
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toMatchObject({ ok: true, revision: null });
   });
 
   it("keeps a delivered test successful when the outcome audit fails to write", async () => {

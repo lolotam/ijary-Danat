@@ -507,7 +507,11 @@ export function CompanyEmailSettingsCard({
                 disabled={busy}
                 onSendStart={startTest}
                 resultKey={String(settingsEpoch)}
-                shownRevisionKey={emailRevisionKey(status?.revision ?? NO_REVISION)}
+                shownSender={{
+                  revisionKey: emailRevisionKey(status?.revision ?? NO_REVISION),
+                  from: status?.from ?? null,
+                  replyTo: status?.replyTo ?? null,
+                }}
               />
             ) : null}
 

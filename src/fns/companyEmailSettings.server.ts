@@ -16,7 +16,12 @@ import {
 import { RESEND_WEBHOOK_SECRET_NAME } from "@/fns/emailSenderStatus";
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Json } from "@/integrations/supabase/database.types";
-import type { CompanyEmailTestResult, EmailTestErrorCode } from "@/lib/emailTestErrors";
+import {
+  emailRevisionKey,
+  type CompanyEmailTestResult,
+  type EmailTestErrorCode,
+  type EmailTestRevision,
+} from "@/lib/emailTestErrors";
 import { emailTestFailureCode } from "@/lib/providers/emailTestFailure.server";
 import { sendWithResend } from "@/lib/providers/resend";
 import { EMAIL_SENDER_NOT_CONFIGURED } from "@/lib/providers/types";
@@ -406,13 +411,15 @@ async function deliverTestEmail(
   to: string,
 ): Promise<{ option?: "platform" | "resend" | "smtp"; result: CompanyEmailTestResult }> {
   let sender: Awaited<ReturnType<typeof resolveEmailSender>>;
-  let revision: Awaited<ReturnType<typeof readEmailSettingsRevision>>;
+  let revision: EmailTestRevision | null;
   try {
-    // Read just before resolving: a save landing in between labels the result
-    // with the older revision, so the card says it differs rather than
-    // presenting it as a test of the newer settings.
-    revision = await readEmailSettingsRevision(db, companyId);
+    // Read on both sides of resolving the sender: when they agree no save
+    // landed in between, so the revision is the one the sender was read at.
+    // When they differ the revision is unknown and the card says so.
+    const before = await readEmailSettingsRevision(db, companyId);
     sender = await resolveEmailSender({ companyId, locale: "ar" });
+    const after = await readEmailSettingsRevision(db, companyId);
+    revision = emailRevisionKey(before) === emailRevisionKey(after) ? before : null;
   } catch (error) {
     return { result: { ok: false, error: resolveFailureCode(error) } };
   }

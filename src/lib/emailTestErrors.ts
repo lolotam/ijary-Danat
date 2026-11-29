@@ -39,10 +39,11 @@ export interface EmailTestRevision {
  * the preview the card shows (another admin's save, a rotated credential, a
  * switched provider), so the result names the sender and the settings
  * revision it actually used, and the card can say when that is not what it
- * shows.
+ * shows. `revision` is null when a save landed while the sender was being
+ * read, so the revision it used is not known.
  */
 export type CompanyEmailTestResult =
-  | { ok: true; from: string; replyTo: string | null; revision: EmailTestRevision }
+  | { ok: true; from: string; replyTo: string | null; revision: EmailTestRevision | null }
   | { ok: false; error: EmailTestErrorCode };
 
 /**
@@ -50,6 +51,37 @@ export type CompanyEmailTestResult =
  */
 export function emailRevisionKey(revision: EmailTestRevision): string {
   return `${revision.option}:${revision.resend ?? ""}:${revision.smtp ?? ""}`;
+}
+
+/** المُرسِل كما تعرضه البطاقة أو كما استعمله الاختبار: مراجعة الإعدادات والعنوانان. */
+export interface EmailTestSender {
+  /** null إن لم تُعرف المراجعة التي استُعملت. */
+  revisionKey: string | null;
+  from: string | null;
+  replyTo: string | null;
+}
+
+/** يستخرج العنوان من "الاسم <عنوان>" بحروف صغيرة؛ الاسم المعروض يتبع لغة الواجهة فلا يُقارن. */
+function addressOf(value: string | null): string {
+  const trimmed = (value ?? "").trim();
+  return (/<([^>]+)>/.exec(trimmed)?.[1] ?? trimmed).toLowerCase();
+}
+
+/**
+ * هل أُرسل الاختبار بإعدادات غير المعروضة الآن، أو بإعدادات لا تُعرف؟
+ *
+ * The revision covers the option and both credentials; the From and Reply-To
+ * addresses are compared as well, since Reply-To is the company email and
+ * changes without a new revision. An unknown revision (an older server, or a
+ * save that landed during the send) is never presented as a match.
+ */
+export function sentWithOtherSettings(sent: EmailTestSender, shown: EmailTestSender): boolean {
+  return (
+    sent.revisionKey === null ||
+    sent.revisionKey !== shown.revisionKey ||
+    addressOf(sent.from) !== addressOf(shown.from) ||
+    addressOf(sent.replyTo) !== addressOf(shown.replyTo)
+  );
 }
 
 /**

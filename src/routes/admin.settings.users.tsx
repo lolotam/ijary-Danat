@@ -365,6 +365,7 @@ function UsersPage() {
             showTenantColumn={false}
             tenantNames={tenantNames}
             canAssignTenants={canAssignTenants}
+            signedInUserId={signedInUser?.id ?? null}
             assignedTenants={userTenantsQuery.data}
             requestAssignTenants={setAssignTarget}
           />
@@ -404,6 +405,7 @@ function UsersPage() {
             showTenantColumn={true}
             tenantNames={tenantNames}
             canAssignTenants={false}
+            signedInUserId={signedInUser?.id ?? null}
             assignedTenants={userTenantsQuery.data}
             requestAssignTenants={setAssignTarget}
           />

@@ -38,6 +38,7 @@ export function UsersTable({
   showTenantColumn,
   tenantNames,
   canAssignTenants,
+  signedInUserId,
   assignedTenants,
   requestAssignTenants,
 }: {
@@ -63,6 +64,8 @@ export function UsersTable({
    */
   tenantNames: Map<string, { name: string; nameEn: string | null; code: string | null }>;
   canAssignTenants: boolean;
+  /** معرّف المستخدم المسجّل دخوله حاليًا، لإخفاء إسناد المستأجرين لمالك الشركة عن غيره. */
+  signedInUserId: string | null;
   /** user id → linked tenant ids; undefined while the query is still loading. */
   assignedTenants: Map<string, string[]> | undefined;
   requestAssignTenants: (target: AssignTenantsTarget) => void;
@@ -198,30 +201,31 @@ export function UsersTable({
                   >
                     {t("users.grantRole")}
                   </Button>
-                  {canAssignTenants && (
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label={t("users.assignTenants")}
-                      title={t("users.assignTenants")}
-                      onClick={() =>
-                        requestAssignTenants({
-                          id: profile.id,
-                          label: profile.display_name ?? profile.username ?? profile.id,
-                          // `undefined` (not `[]`) when the Map itself hasn't
-                          // resolved yet — see the dedicated comment on
-                          // EditUserDialog's assignedTenantIds prop below for
-                          // why the line is drawn at the Map, not at `.get(id)`.
-                          tenantIds: assignedTenants
-                            ? (assignedTenants.get(profile.id) ?? [])
-                            : undefined,
-                        })
-                      }
-                    >
-                      <Users className="size-4" />
-                    </Button>
-                  )}
+                  {canAssignTenants &&
+                    !(profile.is_company_owner && signedInUserId !== profile.id) && (
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t("users.assignTenants")}
+                        title={t("users.assignTenants")}
+                        onClick={() =>
+                          requestAssignTenants({
+                            id: profile.id,
+                            label: profile.display_name ?? profile.username ?? profile.id,
+                            // `undefined` (not `[]`) when the Map itself hasn't
+                            // resolved yet — see the dedicated comment on
+                            // EditUserDialog's assignedTenantIds prop below for
+                            // why the line is drawn at the Map, not at `.get(id)`.
+                            tenantIds: assignedTenants
+                              ? (assignedTenants.get(profile.id) ?? [])
+                              : undefined,
+                          })
+                        }
+                      >
+                        <Users className="size-4" />
+                      </Button>
+                    )}
                   <Button
                     type="button"
                     size="icon"

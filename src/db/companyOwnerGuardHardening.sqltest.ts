@@ -113,13 +113,11 @@ describe("358_company_owner_guard_hardening: owner protection hardening", () => 
         );
 
         // Moving a non-owner's link to another non-owner succeeds.
-        const nonOwnerErr = await captureRaise(client, () =>
-          client.query(
-            `update public.user_tenants set user_id = $1 where user_id = $2 and tenant_id = $3`,
-            [A.users.collector.id, A.users.accountant.id, tenantId],
-          ),
+        const nonOwnerResult = await client.query(
+          `update public.user_tenants set user_id = $1 where user_id = $2 and tenant_id = $3`,
+          [A.users.collector.id, A.users.accountant.id, tenantId],
         );
-        expect(nonOwnerErr).toBeNull();
+        expect(nonOwnerResult.rowCount).toBe(1);
       });
 
       await actAsSuperuser(client);
@@ -206,21 +204,17 @@ describe("358_company_owner_guard_hardening: owner protection hardening", () => 
           ]),
         );
 
-        const nonOwnerInsertErr = await captureRaise(client, () =>
-          client.query(`insert into public.user_tenants (user_id, tenant_id) values ($1, $2)`, [
-            A.users.accountant.id,
-            tenantId,
-          ]),
+        const nonOwnerInsertResult = await client.query(
+          `insert into public.user_tenants (user_id, tenant_id) values ($1, $2)`,
+          [A.users.accountant.id, tenantId],
         );
-        expect(nonOwnerInsertErr).toBeNull();
+        expect(nonOwnerInsertResult.rowCount).toBe(1);
 
-        const nonOwnerDeleteErr = await captureRaise(client, () =>
-          client.query(`delete from public.user_tenants where user_id = $1 and tenant_id = $2`, [
-            A.users.accountant.id,
-            tenantId,
-          ]),
+        const nonOwnerDeleteResult = await client.query(
+          `delete from public.user_tenants where user_id = $1 and tenant_id = $2`,
+          [A.users.accountant.id, tenantId],
         );
-        expect(nonOwnerDeleteErr).toBeNull();
+        expect(nonOwnerDeleteResult.rowCount).toBe(1);
       });
 
       await actAsSuperuser(client);
@@ -229,6 +223,12 @@ describe("358_company_owner_guard_hardening: owner protection hardening", () => 
         [A.users.admin.id, tenantId],
       );
       expect(ownerLinks).toHaveLength(1);
+
+      const { rows: accountantLinks } = await client.query(
+        `select 1 from public.user_tenants where user_id = $1 and tenant_id = $2`,
+        [A.users.accountant.id, tenantId],
+      );
+      expect(accountantLinks).toHaveLength(0);
     });
   });
 
@@ -247,14 +247,12 @@ describe("358_company_owner_guard_hardening: owner protection hardening", () => 
           ),
         );
 
-        const nonOwnerErr = await captureRaise(client, () =>
-          client.query(
-            `insert into public.user_roles (company_id, user_id, role)
-             values ($1, $2, 'tenant'::public.app_role)`,
-            [A.id, A.users.accountant.id],
-          ),
+        const nonOwnerResult = await client.query(
+          `insert into public.user_roles (company_id, user_id, role)
+           values ($1, $2, 'tenant'::public.app_role)`,
+          [A.id, A.users.accountant.id],
         );
-        expect(nonOwnerErr).toBeNull();
+        expect(nonOwnerResult.rowCount).toBe(1);
       });
 
       await runAsUser(client, A.users.admin, async () => {
@@ -280,6 +278,59 @@ describe("358_company_owner_guard_hardening: owner protection hardening", () => 
     });
   });
 
+  test("user_roles delete of tenant for owner is refused for another admin, while non-owner and owner self-delete succeed", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+      const secondAdminId = await insertStaffUser(client, A.id, "admin");
+
+      await actAsSuperuser(client);
+      await client.query(
+        `insert into public.user_roles (company_id, user_id, role)
+         values ($1, $2, 'tenant'::public.app_role),
+                ($1, $3, 'tenant'::public.app_role)`,
+        [A.id, A.users.admin.id, A.users.accountant.id],
+      );
+
+      await runAsUser(client, { id: secondAdminId }, async () => {
+        await expectOwnerProtected(client, () =>
+          client.query(
+            `delete from public.user_roles
+              where company_id = $1 and user_id = $2 and role = 'tenant'::public.app_role`,
+            [A.id, A.users.admin.id],
+          ),
+        );
+
+        const nonOwnerResult = await client.query(
+          `delete from public.user_roles
+            where company_id = $1 and user_id = $2 and role = 'tenant'::public.app_role`,
+          [A.id, A.users.accountant.id],
+        );
+        expect(nonOwnerResult.rowCount).toBe(1);
+      });
+
+      await runAsUser(client, A.users.admin, async () => {
+        const selfDeleteErr = await captureRaise(client, () =>
+          client.query(
+            `delete from public.user_roles
+              where company_id = $1 and user_id = $2 and role = 'tenant'::public.app_role`,
+            [A.id, A.users.admin.id],
+          ),
+        );
+        expect(selfDeleteErr).toBeNull();
+      });
+
+      await actAsSuperuser(client);
+      const { rows } = await client.query<{ user_id: string }>(
+        `select user_id from public.user_roles
+          where company_id = $1 and role = 'tenant'::public.app_role
+            and user_id in ($2, $3)`,
+        [A.id, A.users.admin.id, A.users.accountant.id],
+      );
+      expect(rows).toHaveLength(0);
+    });
+  });
+
   test("authenticated admin cannot update owner profiles.tenant_id to an unlinked renter, while non-owner update works", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
@@ -295,13 +346,11 @@ describe("358_company_owner_guard_hardening: owner protection hardening", () => 
           ]),
         );
 
-        const nonOwnerErr = await captureRaise(client, () =>
-          client.query(`update public.profiles set tenant_id = $1 where id = $2`, [
-            unlinkedTenantId,
-            A.users.accountant.id,
-          ]),
+        const nonOwnerResult = await client.query(
+          `update public.profiles set tenant_id = $1 where id = $2`,
+          [unlinkedTenantId, A.users.accountant.id],
         );
-        expect(nonOwnerErr).toBeNull();
+        expect(nonOwnerResult.rowCount).toBe(1);
       });
 
       await actAsSuperuser(client);

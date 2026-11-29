@@ -9,9 +9,10 @@
 --    to call `public.is_company_owner_in_current_company(...)` instead of
 --    querying `public.profiles` directly under caller RLS.
 -- 3. Adds `public.tg_user_roles_protect_owner_tenant_role()` (`security invoker`)
---    and the BEFORE INSERT OR UPDATE trigger `user_roles_protect_owner_tenant_role`
---    on `public.user_roles` to block another `authenticated` user from granting
---    the `tenant` role to the primary owner.
+--    and the BEFORE INSERT OR UPDATE OR DELETE trigger
+--    `user_roles_protect_owner_tenant_role` on `public.user_roles` to block
+--    another `authenticated` user from granting or revoking the `tenant` role
+--    for the primary owner.
 --
 -- Why:
 -- Migration 357 is already applied in production. Its trigger
@@ -91,7 +92,7 @@ begin
 end;
 $$;
 
--- يمنع منح دور المستأجر للمالك الأساسي للشركة عبر العميل من أي مستخدم غير المالك نفسه.
+-- يمنع منح دور المستأجر للمالك الأساسي للشركة أو تعديله أو سحبه عبر العميل من أي مستخدم غير المالك نفسه.
 create or replace function public.tg_user_roles_protect_owner_tenant_role()
 returns trigger
 language plpgsql
@@ -103,20 +104,28 @@ begin
   -- (`company_service` has no access to schema `auth`, and server functions
   -- enforce their own guards).
   if current_user = 'authenticated' then
-    if new.role = 'tenant'
+    if tg_op in ('INSERT', 'UPDATE')
+       and new.role = 'tenant'
        and (select auth.uid()) is distinct from new.user_id
        and public.is_company_owner_in_current_company(new.user_id) then
       raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
     end if;
+
+    if tg_op in ('DELETE', 'UPDATE')
+       and old.role = 'tenant'
+       and (select auth.uid()) is distinct from old.user_id
+       and public.is_company_owner_in_current_company(old.user_id) then
+      raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
+    end if;
   end if;
 
-  return new;
+  return case when tg_op = 'DELETE' then old else new end;
 end;
 $$;
 
 drop trigger if exists user_roles_protect_owner_tenant_role on public.user_roles;
 create trigger user_roles_protect_owner_tenant_role
-  before insert or update on public.user_roles
+  before insert or update or delete on public.user_roles
   for each row
   execute function public.tg_user_roles_protect_owner_tenant_role();
 

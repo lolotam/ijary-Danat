@@ -403,6 +403,36 @@ describe("users settings screen", () => {
     expect(ownerOptions).toContain(en["roles.tenant"]);
   });
 
+  it("hides the tenant role revoke button for the primary owner when viewed by another admin, while keeping it for the owner", async () => {
+    mocks.user = {
+      id: "owner-1",
+      username: "owner",
+      display_name: "Company Owner",
+      email: "owner@example.com",
+      phone: "",
+      is_active: true,
+      tenant_id: null,
+      roles: ["admin", "tenant"],
+      is_company_owner: true,
+    };
+
+    mount();
+    await settle();
+
+    const revokeTenantLabel = `${en["users.revoke"]} ${en["roles.tenant"]}`;
+    expect(document.querySelector(`[aria-label="${revokeTenantLabel}"]`)).toBeNull();
+
+    act(() => root.unmount());
+    container.remove();
+    document.body.replaceChildren();
+
+    mocks.user = { ...mocks.user, id: "admin-1" };
+    mount();
+    await settle();
+
+    expect(document.querySelector(`[aria-label="${revokeTenantLabel}"]`)).not.toBeNull();
+  });
+
   it("opens the create form for the managerial tab", async () => {
     mount();
     await settle();

@@ -138,6 +138,7 @@ vi.mock("@/company/companyClient.server", () => {
           name_en: "Danat",
           email: null,
           email_sending_option: "resend",
+          provider_configs: resolveList("provider_configs").data,
         },
         error: null,
       };

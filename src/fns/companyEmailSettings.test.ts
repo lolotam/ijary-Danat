@@ -21,6 +21,8 @@ const { state, COMPANY_ID, USER_ID, sendWithResendMock, sendWithSmtpMock, dnsLoo
       secrets: [] as Record<string, unknown>[],
       auditLogsCount: 0,
       rpcErrors: {} as Record<string, string>,
+      /** جدول تفشل قراءته، لمحاكاة فشل قراءة بعينها. */
+      failingTable: null as string | null,
       resolveError: null as Error | null,
       rpcCalls: [] as Array<{ fn: string; args: Record<string, unknown> }>,
       resolvedSender: {
@@ -141,6 +143,9 @@ vi.mock("@/company/companyClient.server", () => {
         if (isCountQuery && table === "audit_logs") {
           return Promise.resolve({ count: state.auditLogsCount, error: null }).then(onFulfilled);
         }
+        if (state.failingTable === table) {
+          return Promise.resolve({ data: null, error: { code: "57014" } }).then(onFulfilled);
+        }
         return Promise.resolve({ data: resultFor(table, filters), error: null }).then(onFulfilled);
       },
     };
@@ -167,6 +172,7 @@ vi.mock("@/company/companyClient.server", () => {
 });
 
 const { ResendRequestError } = await import("@/lib/providers/resend");
+const { resolveEmailSender } = await import("@/fns/emailSender.server");
 const { EmailSenderNotConfiguredError } = await import("@/lib/providers/types");
 const {
   saveCompanyEmailSettings,
@@ -188,6 +194,7 @@ describe("companyEmailSettings", () => {
     state.secrets = [];
     state.auditLogsCount = 0;
     state.rpcErrors = {};
+    state.failingTable = null;
     state.resolveError = null;
     state.rpcCalls = [];
     state.resolvedSender = {
@@ -366,7 +373,13 @@ describe("companyEmailSettings", () => {
   it("reserves in the admin's name, sends, and audits who started the test", async () => {
     const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
 
-    expect(result).toEqual({ ok: true });
+    // The result names the sender and the settings revision the send used.
+    expect(result).toMatchObject({
+      ok: true,
+      from: "billing@bayt.test",
+      replyTo: "hello@bayt.test",
+      revision: { option: "resend" },
+    });
     expect(sendWithResendMock).toHaveBeenCalledTimes(1);
     expect(state.rpcCalls.map((call) => call.fn)).toEqual([
       "reserve_company_email_test",
@@ -442,13 +455,42 @@ describe("companyEmailSettings", () => {
     expect(sendWithResendMock).not.toHaveBeenCalled();
   });
 
+  it("reports the revision as unknown when a save lands while the sender is read", async () => {
+    state.providerConfigs = [
+      { id: "pc-1", company_id: COMPANY_ID, provider: "resend", secrets_version: 1 },
+    ];
+    vi.mocked(resolveEmailSender).mockImplementationOnce(async () => {
+      state.providerConfigs = [
+        { id: "pc-1", company_id: COMPANY_ID, provider: "resend", secrets_version: 2 },
+      ];
+      return state.resolvedSender as unknown as Awaited<ReturnType<typeof resolveEmailSender>>;
+    });
+
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toMatchObject({ ok: true, revision: null });
+  });
+
+  it("still sends the test when the revision cannot be read after the sender is resolved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(resolveEmailSender).mockImplementationOnce(async () => {
+      state.failingTable = "provider_configs";
+      return state.resolvedSender as unknown as Awaited<ReturnType<typeof resolveEmailSender>>;
+    });
+
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toMatchObject({ ok: true, revision: null });
+    expect(sendWithResendMock).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a delivered test successful when the outcome audit fails to write", async () => {
     state.rpcErrors.write_audit = "audit insert failed";
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toMatchObject({ ok: true });
     expect(errorLog).toHaveBeenCalledWith("EMAIL_TEST_AUDIT_FAILED", { companyId: COMPANY_ID });
   });
 

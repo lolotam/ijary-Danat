@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { NotificationProvider, Tables } from "@/integrations/supabase/database.types";
+import type { Tables } from "@/integrations/supabase/database.types";
 import { DELIVERY_INDETERMINATE } from "@/lib/providers/types";
 
 import { sendEmailChannel } from "./dispatchEmailChannel";
@@ -55,11 +55,12 @@ vi.mock("nodemailer", () => ({
   },
 }));
 
-vi.mock("@/company/companyClient.server", () => {
-  function resultFor(table: string, filters: Array<[string, unknown]>) {
+vi.mock("@/company/companyClient.server", async () => {
+  const { withEmbeddedProviders } = await import("./emailSenderEmbed.testkit");
+  function resultFor(table: string, filters: Array<[string, unknown]>, columns?: string) {
     const rows =
       table === "companies"
-        ? [db.company]
+        ? [withEmbeddedProviders(db.company, columns, db.providerConfigs)]
         : table === "provider_configs"
           ? db.providerConfigs
           : table === "company_secrets"
@@ -72,8 +73,12 @@ vi.mock("@/company/companyClient.server", () => {
 
   function builder(table: string) {
     const filters: Array<[string, unknown]> = [];
+    let columns: string | undefined;
     const chain: Record<string, unknown> = {
-      select: () => chain,
+      select: (requested?: string) => {
+        columns = requested;
+        return chain;
+      },
       upsert: (row: Record<string, unknown>) => {
         db.gmailMessages.push(row);
         return chain;
@@ -84,10 +89,13 @@ vi.mock("@/company/companyClient.server", () => {
       },
       in: () => chain,
       maybeSingle: () =>
-        Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
-      single: () => Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
+        Promise.resolve({ data: resultFor(table, filters, columns)[0] ?? null, error: null }),
+      single: () =>
+        Promise.resolve({ data: resultFor(table, filters, columns)[0] ?? null, error: null }),
       then: (onFulfilled: (value: unknown) => unknown) =>
-        Promise.resolve({ data: resultFor(table, filters), error: null }).then(onFulfilled),
+        Promise.resolve({ data: resultFor(table, filters, columns), error: null }).then(
+          onFulfilled,
+        ),
     };
     return chain;
   }
@@ -237,14 +245,9 @@ describe("email sender per company (US10)", () => {
     vi.stubEnv("RESEND_API_KEY", "re_platform_key");
     db.company.email_sending_option = "resend";
     db.secrets = [secretRow("pc-1", "api_key", "re_company_key")];
+    db.providerConfigs = [providerRow({ secrets_version: 1 })];
 
-    const outcome = await sendEmailChannel(
-      channelInput({
-        configs: new Map<NotificationProvider, Tables<"provider_configs">>([
-          ["resend", providerRow({ secrets_version: 1 })],
-        ]),
-      }),
-    );
+    const outcome = await sendEmailChannel(channelInput());
 
     const request = resendRequest();
     expect(request.body.from).toBe("billing@bayt.test");
@@ -296,14 +299,9 @@ describe("email sender per company (US10)", () => {
       config: { secret_env: "RESEND_API_KEY" },
     });
 
-    const failure = await sendEmailChannel(
-      channelInput({
-        configs: new Map<NotificationProvider, Tables<"provider_configs">>([
-          ["smtp", smtp],
-          ["resend", resend],
-        ]),
-      }),
-    ).catch((error: unknown) => error);
+    db.providerConfigs = [smtp, resend];
+
+    const failure = await sendEmailChannel(channelInput()).catch((error: unknown) => error);
 
     // The code the drain job reads to park the row for a human instead of
     // sending it again.
@@ -325,13 +323,8 @@ describe("email sender per company (US10)", () => {
     // Nothing can authenticate the request, and no retry gives the row a key:
     // the company has to store one, or go back to the platform's sender.
     db.company.email_sending_option = "resend";
-    const failure = await sendEmailChannel(
-      channelInput({
-        configs: new Map<NotificationProvider, Tables<"provider_configs">>([
-          ["resend", providerRow({ config: {}, secrets_version: 1 })],
-        ]),
-      }),
-    ).catch((error: unknown) => error);
+    db.providerConfigs = [providerRow({ config: {}, secrets_version: 1 })];
+    const failure = await sendEmailChannel(channelInput()).catch((error: unknown) => error);
 
     expect(failure).toMatchObject({ name: "EmailSenderNotConfiguredError" });
     expect((failure as Error).message).toMatch(/no encrypted credential/i);

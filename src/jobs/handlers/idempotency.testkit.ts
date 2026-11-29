@@ -1,5 +1,6 @@
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import { encryptSecret } from "@/lib/secrets.server";
+import { PROVIDER_CONFIGS_EMBED } from "@/fns/emailSenderEmbed.testkit";
 
 /**
  * عدّة اختبار مشتركة لاختبارات تكرار تنفيذ معالجات المهام: جداول وهمية تحفظ
@@ -158,6 +159,14 @@ function updateRows(rows: FakeRow[], values: FakeRow): FakeRow[] {
   return rows;
 }
 
+/** يضمّ إلى صف الشركة صفوف مزوّديها، كما يفعل التضمين في PostgREST. */
+function withProviderConfigs(company: FakeRow): FakeRow {
+  const providers = (database.tables.get("provider_configs") ?? []).filter(
+    (row) => row.company_id === company.id,
+  );
+  return { ...company, provider_configs: providers };
+}
+
 /**
  * يبني سلسلة استعلام PostgREST مصغّرة: ترشّح صفوف جدول أو تضيف إليها أو تعدّلها.
  *
@@ -172,6 +181,7 @@ function createQuery(table: string): any {
   let sorted: { column: string; ascending: boolean } | null = null;
   let rowLimit: number | null = null;
   let affected: FakeRow[] | null = null;
+  let embedsProviders = false;
 
   const matched = (): FakeRow[] =>
     (database.tables.get(table) ?? []).filter((row) => predicates.every((test) => test(row)));
@@ -181,7 +191,7 @@ function createQuery(table: string): any {
     if (affected) return affected;
     if (inserted) affected = [insertRow(table, inserted)];
     else if (updated) affected = updateRows(matched(), updated);
-    else affected = matched();
+    else affected = embedsProviders ? matched().map(withProviderConfigs) : matched();
     return affected;
   };
 
@@ -203,7 +213,10 @@ function createQuery(table: string): any {
   };
 
   const chain: any = {
-    select: () => chain,
+    select: (columns?: string) => {
+      embedsProviders = table === "companies" && Boolean(columns?.includes(PROVIDER_CONFIGS_EMBED));
+      return chain;
+    },
     insert: (values: FakeRow) => {
       inserted = values;
       return chain;

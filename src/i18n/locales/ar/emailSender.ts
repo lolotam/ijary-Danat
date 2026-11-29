@@ -61,6 +61,7 @@ export const emailSender: Record<string, string> = {
   "emailSender.test.send": "إرسال اختبار",
   "emailSender.test.sending": "جارٍ الإرسال...",
   "emailSender.test.success": "تم إرسال رسالة الاختبار بنجاح.",
+  "emailSender.test.otherSettings": "أُرسلت هذه الرسالة بإعدادات تختلف عن المعروضة الآن.",
   "emailSender.test.failed": "تعذّر إرسال رسالة الاختبار.",
   "emailSender.testError.EMAIL_TEST_AUTH_FAILED":
     "رفض المزوّد بيانات الدخول. راجع مفتاح API أو اسم مستخدم وكلمة مرور SMTP.",

@@ -2171,7 +2171,7 @@ export interface Database {
       /** Migration 344 — حجوزات بريد الاختبار للشركة؛ عدّاد الحد الساعي، يكتبها الخادم وحده. */
       email_test_reservations: {
         Row: {
-          actor_id: string;
+          actor_id: string | null;
           company_id: string;
           created_at: string;
           id: string;
@@ -2179,7 +2179,7 @@ export interface Database {
           recipient: string;
         };
         Insert: {
-          actor_id: string;
+          actor_id?: string | null;
           company_id: string;
           created_at?: string;
           id?: string;
@@ -2187,7 +2187,7 @@ export interface Database {
           recipient: string;
         };
         Update: {
-          actor_id?: string;
+          actor_id?: string | null;
           company_id?: string;
           created_at?: string;
           id?: string;
@@ -2696,7 +2696,19 @@ export interface Database {
         | "kind"
       >;
       notification_templates: TableDefinition<NotificationTemplateRow, "code" | "type" | "channel">;
-      provider_configs: TableDefinition<ProviderConfigRow, "provider">;
+      provider_configs: Omit<TableDefinition<ProviderConfigRow, "provider">, "Relationships"> & {
+        // Declared so the email sender can read a company's option and its
+        // provider rows in one embedded select (one snapshot).
+        Relationships: [
+          {
+            foreignKeyName: "provider_configs_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       notifications: TableDefinition<NotificationRow, "type" | "channel">;
       expense_categories: TableDefinition<ExpenseCategoryRow, "code" | "name_ar">;
       expenses: TableDefinition<ExpenseRow, "amount" | "expense_date">;

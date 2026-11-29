@@ -99,7 +99,7 @@ export interface EmailSenderStatus {
   savedFrom: { resend?: string; smtp?: string };
   /** مراجعة إعدادات البريد التي بُني منها النموذج؛ تُعاد مع كل حفظ. */
   revision: EmailSettingsRevision;
-  /** إعدادات خادم SMTP غير السرية إن وُجدت؛ المنفذ null إن كُتب بصيغة لا تُقرأ. */
+  /** إعدادات خادم SMTP غير السرية لكل صف SMTP موجود؛ المضيف فارغ إن لم يُكتب، والمنفذ null إن لم يُقرأ. */
   smtp?: {
     host: string;
     port: number | null;
@@ -133,7 +133,7 @@ export interface ResolvedEmailSender {
 export type EmailProviderRow = Tables<"provider_configs">;
 
 /** هوية الشركة التي يحتاجها المُرسِل: الاسم، والعنوان، وخيار الإرسال. */
-interface CompanyIdentity {
+export interface CompanyIdentity {
   displayName: string;
   email: string | null;
   option: EmailSendingOption;
@@ -237,28 +237,6 @@ function normalizeOption(value: unknown): EmailSendingOption {
 }
 
 /**
- * يقرأ اسم الشركة وعنوانها وخيار الإرسال المحفوظ لها.
- */
-async function readCompanyIdentity(
-  db: SupabaseClient<Database>,
-  companyId: string,
-  locale: LocaleCode,
-): Promise<CompanyIdentity> {
-  const { data, error } = await db
-    .from("companies")
-    .select("name_ar, name_en, email, email_sending_option")
-    .eq("id", companyId)
-    .maybeSingle();
-  if (error) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_READ_FAILED", companyId, error);
-  if (!data) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_MISSING", companyId, null);
-  return {
-    displayName: (locale === "en" ? data.name_en : data.name_ar) || data.name_ar,
-    email: data.email?.trim() || null,
-    option: normalizeOption(data.email_sending_option),
-  };
-}
-
-/**
  * يبني عنوان المُرسِل بصيغة «الاسم <العنوان>»، مع تهريب علامات الاقتباس.
  *
  * The display name is the company's own, so a renter sees who wrote to them.
@@ -314,16 +292,51 @@ export function ownRowUsable(row: EmailProviderRow): boolean {
 }
 
 /**
- * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
+ * يقرأ هوية الشركة وكل صفوف مُرسِل بريدها، مفعّلة أو لا، في طلب واحد.
+ *
+ * `save_company_email_settings` changes the option and the provider rows in
+ * one transaction. Read in separate requests, they can straddle saves (even
+ * two, Resend to SMTP and back) and pair one state's option with another
+ * state's enabled row, reporting `own_not_configured` for a configured
+ * sender. One embedded select is one SQL statement, so PostgREST reads both
+ * from one snapshot. The FK hint keeps the embed unambiguous should another
+ * table ever link the two.
  */
-export async function planSender(
+export async function readSenderSettings(
   db: SupabaseClient<Database>,
   companyId: string,
   locale: LocaleCode,
-  ownProviders: EmailProviderRow[],
-): Promise<SenderPlan> {
-  const identity = await readCompanyIdentity(db, companyId, locale);
+): Promise<{ identity: CompanyIdentity; rows: EmailProviderRow[] }> {
+  const { data, error } = await db
+    .from("companies")
+    .select(
+      "name_ar, name_en, email, email_sending_option, provider_configs!provider_configs_company_id_fkey(*)",
+    )
+    .eq("id", companyId)
+    .maybeSingle();
+  if (error) throw emailSettingsReadFailed("EMAIL_SENDER_SETTINGS_READ_FAILED", companyId, error);
+  if (!data) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_MISSING", companyId, null);
+  return {
+    identity: {
+      displayName: (locale === "en" ? data.name_en : data.name_ar) || data.name_ar,
+      email: data.email?.trim() || null,
+      option: normalizeOption(data.email_sending_option),
+    },
+    rows: (data.provider_configs ?? []).filter((row) =>
+      (EMAIL_PROVIDERS as readonly string[]).includes(row.provider),
+    ),
+  };
+}
 
+/**
+ * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
+ *
+ * `identity` and `ownProviders` must come from one `readSenderSettings` read.
+ */
+export function planSender(
+  identity: CompanyIdentity,
+  ownProviders: EmailProviderRow[],
+): SenderPlan {
   if (identity.option === "platform") {
     const platform = platformResendSender();
     if (!platform) {
@@ -455,24 +468,14 @@ async function ownProvider(
 export async function resolveEmailSender(input: {
   companyId: string;
   locale: LocaleCode;
-  ownProviders?: EmailProviderRow[];
   requiredOption?: EmailSendingOption;
 }): Promise<ResolvedEmailSender> {
   const db = companyClient(input.companyId);
-  let ownProviders = input.ownProviders;
-  if (!ownProviders) {
-    const { data, error } = await db
-      .from("provider_configs")
-      .select("*")
-      .eq("is_enabled", true)
-      .in("provider", [...EMAIL_PROVIDERS]);
-    if (error) {
-      throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", input.companyId, error);
-    }
-    ownProviders = (data ?? []) as EmailProviderRow[];
-  }
+  const settings = await readSenderSettings(db, input.companyId, input.locale);
+  const rows = settings.rows.filter((row) => row.is_enabled);
+  const { identity } = settings;
 
-  const plan = await planSender(db, input.companyId, input.locale, ownProviders);
+  const plan = planSender(identity, rows);
 
   if (input.requiredOption && plan.option !== input.requiredOption) {
     return {

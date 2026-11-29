@@ -128,6 +128,7 @@ export function companyClientModule() {
               name_en: "Danat",
               email: "company@danat-future.com",
               email_sending_option: db.companyEmailOption,
+              provider_configs: db.providers,
               brand_primary: null,
               brand_accent: null,
               logo_url: null,

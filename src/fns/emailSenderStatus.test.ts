@@ -48,68 +48,9 @@ vi.mock("@tanstack/react-start", () => ({
 }));
 vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: vi.fn() }));
 
-vi.mock("@/company/companyClient.server", () => {
-  function resultFor(
-    table: string,
-    filters: Array<
-      | { kind: "eq"; column: string; value: unknown }
-      | { kind: "in"; column: string; values: unknown[] }
-    >,
-  ) {
-    const rows =
-      table === "companies"
-        ? [db.company]
-        : table === "provider_configs"
-          ? db.providerConfigs
-          : table === "company_secrets"
-            ? db.secrets
-            : [];
-    return rows.filter((row) =>
-      filters.every((filter) =>
-        filter.kind === "eq"
-          ? row[filter.column] === filter.value
-          : filter.values.includes(row[filter.column]),
-      ),
-    );
-  }
-
-  function builder(table: string) {
-    const filters: Array<
-      | { kind: "eq"; column: string; value: unknown }
-      | { kind: "in"; column: string; values: unknown[] }
-    > = [];
-    const chain: Record<string, unknown> = {
-      select: () => chain,
-      eq: (column: string, value: unknown) => {
-        filters.push({ kind: "eq", column, value });
-        return chain;
-      },
-      in: (column: string, values: unknown[]) => {
-        filters.push({ kind: "in", column, values });
-        return chain;
-      },
-      maybeSingle: () =>
-        Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
-      single: () => Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
-      then: (onFulfilled: (value: unknown) => unknown) =>
-        Promise.resolve(
-          db.failingTable === table
-            ? { data: null, error: { code: "57014", message: "canceling statement: raw detail" } }
-            : { data: resultFor(table, filters), error: null },
-        ).then(onFulfilled),
-    };
-    return chain;
-  }
-
-  const client = { from: (table: string) => builder(table) };
-  return {
-    companyClient: () => client,
-    serverCompanyClient: (companyId?: string) => ({
-      companyId: companyId ?? COMPANY_ID,
-      client,
-    }),
-  };
-});
+vi.mock("@/company/companyClient.server", async () =>
+  (await import("./emailSenderFakeDb.testkit")).fakeCompanyClientModule(db, COMPANY_ID),
+);
 
 const { resolveEmailSender } = await import("./emailSender.server");
 const { getEmailSenderStatus } = await import("./emailSenderStatus.server");
@@ -502,7 +443,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
   });
 
   /** يخزّن صف SMTP مفعّلاً بالمضيف والمنفذ المعطيين (وأي إعداد إضافي) ومعه كلمة مرور مشفّرة. */
-  function seedOwnSmtp(host: string, port: unknown, extra: Record<string, unknown> = {}): void {
+  function seedOwnSmtp(host: string | undefined, port: unknown, extra: object = {}): void {
     db.company.email_sending_option = "smtp";
     db.providerConfigs = [
       {
@@ -559,6 +500,14 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     expect(status.smtp?.port).toBeNull();
   });
 
+  it("previews a legacy host_env and port_env row with a blank host and port, not 587", async () => {
+    seedOwnSmtp(undefined, undefined, { host_env: "SMTP_HOST", port_env: "SMTP_PORT" });
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+
+    expect(status.smtp).toEqual({ host: "", port: null, user: "mailer@bayt.test" });
+  });
+
   it("rejects a stored port that overflowed JSON instead of defaulting it to 587", async () => {
     // PostgREST hands jsonb back as JSON text; a 400-digit number parses to Infinity.
     const { port } = JSON.parse(`{"port": ${"9".repeat(400)}}`) as { port: number };
@@ -575,13 +524,13 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
 
   it("reports a failed settings read with the fixed code and logs only the company and code", async () => {
     seedOwnSmtp("smtp.bayt.test", 587);
-    db.failingTable = "provider_configs";
+    db.failingTable = "companies";
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const failure = await getEmailSenderStatus(COMPANY_ID, "en").catch((error: unknown) => error);
 
     expect((failure as Error).message).toBe("EMAIL_SETTINGS_READ_FAILED");
-    expect(log).toHaveBeenCalledWith("EMAIL_PROVIDER_CONFIGS_READ_FAILED", {
+    expect(log).toHaveBeenCalledWith("EMAIL_SENDER_SETTINGS_READ_FAILED", {
       companyId: COMPANY_ID,
       code: "57014",
     });

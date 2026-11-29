@@ -260,7 +260,10 @@ function resolveQuery(table: string, state: ChainState) {
     return { data: credentialBoundary.cronJob, error: null };
   }
   if (table === "companies") {
-    return { data: credentialBoundary.company, error: null };
+    return {
+      data: { ...credentialBoundary.company, provider_configs: credentialBoundary.providers },
+      error: null,
+    };
   }
   if (table === "tenants") {
     return { data: credentialBoundary.tenant, error: null };

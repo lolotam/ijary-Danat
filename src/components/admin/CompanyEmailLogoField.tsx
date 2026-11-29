@@ -53,8 +53,9 @@ export function CompanyEmailLogoField({
 
   return (
     <div className="space-y-2 border-t pt-4">
-      <Label>{t("providerField.emailLogo")}</Label>
+      <Label htmlFor="company-email-logo-url">{t("providerField.emailLogo")}</Label>
       <ImageSourceInput
+        inputId="company-email-logo-url"
         value={current}
         onChange={setDraft}
         bucket="branding"

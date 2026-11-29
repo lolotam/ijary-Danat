@@ -504,8 +504,10 @@ tests assert that this function is the only `public` function that deletes from
   double: `587.00000000000001` is 587, `587.5` is invalid; the backfill bounds
   it as numeric before any float8 cast, so a 400-digit port is skipped without
   an error. Everything else stays `platform`. The status preview and the
-  settings form use the same rule: an SMTP row whose port exists only as a
-  `port_env` previews a blank port, and the form refuses a blank or
+  settings form use the same rule: every existing SMTP row has a preview (a
+  blank host when none is typed), a row whose port exists only as a
+  `port_env` previews a blank port (a legacy `host_env`/`port_env` row too,
+  never the form's new-server 587), and the form refuses a blank or
   non-decimal port (never submitting 0 or NaN).
 - **D12 (A3).** Saving is atomic: the server encrypts in the app, then one SQL
   function (`save_company_email_settings`, security invoker, runs as
@@ -524,10 +526,11 @@ tests assert that this function is the only `public` function that deletes from
   lock and never overlap. Save takes it at the submit event, before
   validation, binds the revision captured then to the payload, and releases
   it however the submission ends (invalid, saved, or dropped by a reset
-  during validation). While a save or reload runs, the fields, Save, Test and
-  Reload are locked; while a test sends, Save and Reload are locked and the
-  fields stay editable. A test result is cleared when the saved revision
-  changes. A failed reload keeps the form and the Reload action with an
+  during validation). While a save (from the submit event, validation
+  included) or a reload runs, the fields, Save, Test and Reload are locked;
+  while a test sends, Save and Reload are locked and the fields stay
+  editable. A test result is cleared when the saved revision changes, and a
+  test response that arrives after the revision changed is dropped. A failed reload keeps the form and the Reload action with an
   inline error; the full-card load error shows only when no status was ever
   loaded, and a failed refetch with a cached status shows a non-blocking
   refresh warning above the form unless a more specific inline error is

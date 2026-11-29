@@ -75,6 +75,20 @@ const NEWER_RESEND_STATUS: EmailSenderStatus = {
   revision: { option: "resend", resend: 4, smtp: null },
 };
 
+type SentResult = {
+  ok: true;
+  from: string;
+  replyTo: string | null;
+  revision: EmailSenderStatus["revision"];
+};
+
+const SENT: SentResult = {
+  ok: true,
+  from: "billing@company.kw",
+  replyTo: null,
+  revision: RESEND_STATUS.revision,
+};
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -163,7 +177,7 @@ describe("CompanyEmailSettingsCard operations", () => {
     vi.clearAllMocks();
     mocks.validationGate.mockImplementation(async () => undefined);
     mocks.saveCompanyEmailSettings.mockResolvedValue({ option: "resend", secretsVersion: 4 });
-    mocks.sendCompanyTestEmail.mockResolvedValue({ ok: true });
+    mocks.sendCompanyTestEmail.mockResolvedValue(SENT);
   });
 
   afterEach(() => {
@@ -192,6 +206,25 @@ describe("CompanyEmailSettingsCard operations", () => {
         fromEmail: "newer@company.kw",
         expectedRevision: { option: "resend", resend: 4, smtp: null },
       });
+    });
+
+    it("locks the fields, Save, Test and Reload from the submit event, before validation ends", async () => {
+      await mountAfterConflict(vi.fn().mockResolvedValue(RESEND_STATUS));
+      const gate = deferred<undefined>();
+      mocks.validationGate.mockImplementationOnce(() => gate.promise);
+      const save = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+
+      await act(async () => {
+        container.querySelector("form")?.requestSubmit();
+      });
+
+      expect(inputById("email-resend-from").disabled).toBe(true);
+      expect(inputById("company-email-test-to").disabled).toBe(true);
+      expect(save.disabled).toBe(true);
+      expect(buttonByText("emailSender.reloadSettings").disabled).toBe(true);
+      await act(async () => gate.resolve(undefined));
+      await settle();
+      expect(inputById("email-resend-from").disabled).toBe(false);
     });
 
     it("refuses a reload clicked while the save is still validating", async () => {
@@ -234,6 +267,17 @@ describe("CompanyEmailSettingsCard operations", () => {
     });
   });
 
+  it("shows a blank port, not 587, for a legacy row whose host and port are env references", async () => {
+    await mount({
+      ...RESEND_STATUS,
+      option: "smtp",
+      smtp: { host: "", port: null, user: "" },
+      revision: { option: "smtp", resend: null, smtp: 1 },
+    });
+
+    expect(inputById("email-smtp-port").value).toBe("");
+  });
+
   describe("test email and the operation lock", () => {
     it("makes no server call when the test form is submitted during a reload", async () => {
       const reload = deferred<EmailSenderStatus | undefined>();
@@ -252,7 +296,7 @@ describe("CompanyEmailSettingsCard operations", () => {
     });
 
     it("disables Save and Reload while a test sends, and leaves the fields editable", async () => {
-      const send = deferred<{ ok: true }>();
+      const send = deferred<SentResult>();
       await mountAfterConflict(vi.fn().mockResolvedValue(RESEND_STATUS));
       mocks.saveCompanyEmailSettings.mockClear();
       mocks.sendCompanyTestEmail.mockReturnValueOnce(send.promise);
@@ -272,12 +316,60 @@ describe("CompanyEmailSettingsCard operations", () => {
       await settle();
       expect(mocks.saveCompanyEmailSettings).not.toHaveBeenCalled();
 
-      await act(async () => send.resolve({ ok: true }));
+      await act(async () => send.resolve(SENT));
       await settle();
       expect(buttonByText("emailSender.saveButton").disabled).toBe(false);
     });
 
-    it("clears a test result when the saved revision changes, and only then", async () => {
+    it("names the sender a test used and keeps that result across a refetch", async () => {
+      const send = deferred<SentResult>();
+      mocks.sendCompanyTestEmail.mockReturnValueOnce(send.promise);
+      await mount(RESEND_STATUS);
+      await type(inputById("company-email-test-to"), "owner@company.kw");
+
+      await act(async () => {
+        testForm().requestSubmit();
+      });
+      // Another admin's save lands; the server sent with that newer sender.
+      render({
+        status: { ...NEWER_RESEND_STATUS, from: "newer@company.kw", replyTo: "office@company.kw" },
+      });
+      await settle();
+      await act(async () =>
+        send.resolve({
+          ok: true,
+          from: "newer@company.kw",
+          replyTo: "office@company.kw",
+          revision: NEWER_RESEND_STATUS.revision,
+        }),
+      );
+      await settle();
+
+      const result = container.querySelector('[role="status"]');
+      expect(result?.textContent).toContain(dictionaries.ar["emailSender.test.success"]);
+      expect(result?.textContent).toContain("newer@company.kw");
+      expect(result?.textContent).toContain("office@company.kw");
+      expect(result?.textContent).not.toContain(dictionaries.ar["emailSender.test.otherSettings"]);
+    });
+
+    it("flags a test result once the shown settings move to another revision", async () => {
+      await mount(RESEND_STATUS);
+      await type(inputById("company-email-test-to"), "owner@company.kw");
+      await act(async () => {
+        testForm().requestSubmit();
+      });
+      await settle();
+      const otherSettings = dictionaries.ar["emailSender.test.otherSettings"];
+      expect(container.textContent).not.toContain(otherSettings);
+
+      // Another admin rotates the credential; the addresses stay the same.
+      render({ status: { ...RESEND_STATUS, revision: { ...RESEND_STATUS.revision, resend: 4 } } });
+      await settle();
+      expect(container.textContent).toContain(dictionaries.ar["emailSender.test.success"]);
+      expect(container.textContent).toContain(otherSettings);
+    });
+
+    it("clears a test result when this card saves new settings", async () => {
       await mount(RESEND_STATUS);
       await type(inputById("company-email-test-to"), "owner@company.kw");
       await act(async () => {
@@ -287,12 +379,7 @@ describe("CompanyEmailSettingsCard operations", () => {
       const success = dictionaries.ar["emailSender.test.success"];
       expect(container.textContent).toContain(success);
 
-      render({ status: { ...RESEND_STATUS } });
-      await settle();
-      expect(container.textContent).toContain(success);
-
-      render({ status: NEWER_RESEND_STATUS });
-      await settle();
+      await click(buttonByText("emailSender.saveButton"));
       expect(container.textContent).not.toContain(success);
     });
   });

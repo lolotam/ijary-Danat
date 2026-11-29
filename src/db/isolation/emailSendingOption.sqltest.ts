@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 
 import { runAsCompanyService, runAsUser, seedTwoCompanies } from "@/db/isolation/twoCompanies";
 import { captureRaise, closePool, withRollback } from "@/db/testDb";
+import { PROVIDER_CONFIGS_COMPANY_FK } from "@/fns/emailSenderEmbed.testkit";
 
 afterAll(closePool);
 
@@ -122,6 +123,27 @@ describe("provider_configs email rows are server-only (migration 344, D1)", () =
         client.query(`update public.provider_configs set is_enabled = true where id = $1`, [id]),
       );
       expect(result.rowCount).toBe(1);
+    });
+  });
+});
+
+describe("the email sender's one-snapshot read (PR #6)", () => {
+  test("the foreign key the embed names links provider_configs.company_id to companies.id", async () => {
+    // readSenderSettings embeds provider_configs through this key by name; a
+    // rename would break that read in production only. Other keys may exist:
+    // the hint picks this one.
+    await withRollback(async (client) => {
+      const { rows } = await client.query<{ child: string; parent: string; cols: string[] }>(
+        `select conrelid::regclass::text as child, confrelid::regclass::text as parent,
+                array(select attname::text from pg_attribute
+                       where attrelid = conrelid and attnum = any(conkey)) as cols
+           from pg_constraint
+          where contype = 'f' and conname = $1`,
+        [PROVIDER_CONFIGS_COMPANY_FK],
+      );
+      expect(rows).toEqual([
+        { child: "provider_configs", parent: "companies", cols: ["company_id"] },
+      ]);
     });
   });
 });

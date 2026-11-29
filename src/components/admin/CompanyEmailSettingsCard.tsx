@@ -23,6 +23,7 @@ import {
 } from "@/fns/companyEmailSettings";
 import type { EmailSenderStatus } from "@/fns/emailSenderStatus";
 import { useI18n } from "@/i18n/provider";
+import { emailRevisionKey } from "@/lib/emailTestErrors";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 import { parseSmtpPort } from "@/lib/providers/types";
 
@@ -86,11 +87,6 @@ type SettingsRevision = EmailSenderStatus["revision"];
 
 /** قبل وصول الحالة: خيار المنصة ولا صف معروف لأي مزوّد. */
 const NO_REVISION: SettingsRevision = { option: "platform", resend: null, smtp: null };
-
-/** مفتاح نصّي لمراجعة الإعدادات، يتغيّر كلما تغيّرت الإعدادات المحفوظة. */
-function revisionKey(revision: SettingsRevision): string {
-  return `${revision.option}:${revision.resend ?? ""}:${revision.smtp ?? ""}`;
-}
 
 /**
  * يبني حمولة الحفظ لخادم إعدادات البريد، مع إسقاط الأسرار الفارغة للإبقاء على المحفوظ منها،
@@ -211,10 +207,9 @@ export function CompanyEmailSettingsCard({
   // another admin's save is refused (`EMAIL_SETTINGS_CONFLICT`) instead of
   // mixing them with the newer stored settings.
   const revisionRef = useRef<SettingsRevision>(status?.revision ?? NO_REVISION);
-  // The stored settings a test result describes; a new value clears that result.
-  const [savedRevision, setSavedRevision] = useState(() =>
-    revisionKey(status?.revision ?? NO_REVISION),
-  );
+  // Advances on every save or reload this card makes: a test result from
+  // before it describes settings the admin has just replaced.
+  const [settingsEpoch, setSettingsEpoch] = useState(0);
 
   // `keepDirtyValues`: a refetch (after a save, or a window refocus) fills only
   // the fields the admin has not touched, so an edit made after a save is not
@@ -223,7 +218,6 @@ export function CompanyEmailSettingsCard({
   useEffect(() => {
     if (!status) return;
     if (!editedRef.current) revisionRef.current = status.revision;
-    setSavedRevision(revisionKey(status.revision));
     form.reset(formValuesFromStatus(status), { keepDirtyValues: true });
   }, [form, status]);
 
@@ -256,10 +250,17 @@ export function CompanyEmailSettingsCard({
     event.preventDefault();
     const operation = lock.begin();
     if (operation === null) return;
+    // Busy from this moment, not after validation: the fields lock while the
+    // values are validated, so no edit can be typed after they were read and
+    // then lost to the post-save reset.
+    setSaving(true);
     const revision = revisionRef.current;
     void form
       .handleSubmit((values) => handleSave(values, revision))(event)
-      .finally(() => lock.end(operation));
+      .finally(() => {
+        lock.end(operation);
+        setSaving(false);
+      });
   }
 
   /** يحفظ الخيار وبيانات الاعتماد عبر دالة الخادم ويعيد تصفير حقول الأسرار. */
@@ -269,7 +270,6 @@ export function CompanyEmailSettingsCard({
       return;
     }
     setSaveError(null);
-    setSaving(true);
     try {
       const saved = await saveCompanyEmailSettings({ data: buildSavePayload(values, revision) });
       // The settings are now at the option this save chose and, for an own
@@ -280,7 +280,7 @@ export function CompanyEmailSettingsCard({
         option: saved.option,
         ...(saved.option !== "platform" ? { [saved.option]: saved.secretsVersion } : {}),
       };
-      setSavedRevision(revisionKey(revisionRef.current));
+      setSettingsEpoch((epoch) => epoch + 1);
       // The saved values become the clean baseline; anything typed from here on
       // is dirty and survives the refetch that `onSaved` triggers.
       form.reset({ ...values, apiKey: "", webhookSecret: "", password: "" });
@@ -289,8 +289,6 @@ export function CompanyEmailSettingsCard({
     } catch (error) {
       setSaveError(mapSaveError(error, t));
       setConflict(error instanceof Error && error.message.includes("EMAIL_SETTINGS_CONFLICT"));
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -315,7 +313,7 @@ export function CompanyEmailSettingsCard({
         return;
       }
       revisionRef.current = fresh.revision;
-      setSavedRevision(revisionKey(fresh.revision));
+      setSettingsEpoch((epoch) => epoch + 1);
       form.reset(formValuesFromStatus(fresh));
       setConflict(false);
       setSaveError(null);
@@ -508,7 +506,12 @@ export function CompanyEmailSettingsCard({
               <CompanyEmailTestForm
                 disabled={busy}
                 onSendStart={startTest}
-                resultKey={savedRevision}
+                resultKey={String(settingsEpoch)}
+                shownSender={{
+                  revisionKey: emailRevisionKey(status?.revision ?? NO_REVISION),
+                  from: status?.from ?? null,
+                  replyTo: status?.replyTo ?? null,
+                }}
               />
             ) : null}
 

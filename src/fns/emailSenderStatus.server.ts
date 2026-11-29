@@ -8,6 +8,7 @@ import {
   emailSettingsRevision,
   isPlatformEmailAvailable,
   planSender,
+  readSenderSettings,
   RESEND_WEBHOOK_SECRET_NAME,
   type EmailProviderKind,
   type EmailProviderRow,
@@ -94,15 +95,19 @@ function savedFromOf(rows: EmailProviderRow[]): EmailSenderStatus["savedFrom"] {
  *
  * The port is the one a send would use (`effectiveSmtpPort`): a written port
  * that does not parse, or a port held only as a `port_env` reference that
- * company sends ignore, is shown as missing, never as 587.
+ * company sends ignore, is shown as missing, never as 587. Every existing row
+ * gets a preview, with a blank host when none is typed: without one the form
+ * would fall back to its new-server default of 587, hiding that a legacy
+ * `host_env`/`port_env` row has no port a company send can use.
  */
 function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | undefined {
   const smtpRow = rows.find((row) => row.provider === "smtp");
   if (!smtpRow) return undefined;
-  const host = configValue(smtpRow.config, "host");
-  if (!host) return undefined;
-  const user = configValue(smtpRow.config, "user") ?? "";
-  return { host, port: effectiveSmtpPort(smtpRow.config), user };
+  return {
+    host: configValue(smtpRow.config, "host") ?? "",
+    port: effectiveSmtpPort(smtpRow.config),
+    user: configValue(smtpRow.config, "user") ?? "",
+  };
 }
 
 /**
@@ -118,14 +123,8 @@ export async function getEmailSenderStatus(
   locale: LocaleCode,
 ): Promise<EmailSenderStatus> {
   const db = companyClient(companyId);
-  const { data, error } = await db
-    .from("provider_configs")
-    .select("*")
-    .in("provider", [...EMAIL_PROVIDERS]);
-  if (error) throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", companyId, error);
-
-  const rows = (data ?? []) as EmailProviderRow[];
-  const plan = await planSender(db, companyId, locale, rows);
+  const { identity, rows } = await readSenderSettings(db, companyId, locale);
+  const plan = planSender(identity, rows);
   const secrets = await readCurrentSecrets(db, companyId, rows);
   const smtp = readSmtpPreview(rows);
   const ownUnusable =

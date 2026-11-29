@@ -28,7 +28,7 @@ async function storedOption(client: PoolClient, companyId: string): Promise<stri
  * الإعدادات القديمة قبل الترحيل.
  *
  * A string is stored as raw JSON text, for numbers JavaScript cannot write
- * exactly (`587.0`, a 400-digit port).
+ * exactly (`587.0`, `587.00000000000001`, a 400-digit port).
  */
 async function seedLegacySmtp(client: PoolClient, companyId: string, config: object | string) {
   const { rows } = await client.query<{ id: string }>(
@@ -87,7 +87,19 @@ describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () 
     ["a port with a zero fraction", { host: "smtp.bayt.test", port: "587.0" }, "smtp"],
     ["a JSON number port with a zero fraction", '{"host":"smtp.bayt.test","port":587.0}', "smtp"],
     ["a port with a nonzero fraction", { host: "smtp.bayt.test", port: "587.5" }, "platform"],
-    // Never cast: an oversized port must not abort the migration.
+    // A JSON number is read as `JSON.parse` reads it at runtime: as a double.
+    [
+      "a JSON number port that rounds to 587 as a double",
+      '{"host":"smtp.bayt.test","port":587.00000000000001}',
+      "smtp",
+    ],
+    [
+      "a JSON number port with a nonzero fraction",
+      '{"host":"smtp.bayt.test","port":587.5}',
+      "platform",
+    ],
+    // Never cast unbounded: an oversized or underflowing port must not abort the migration.
+    ["an underflowing JSON number port", '{"host":"smtp.bayt.test","port":1e-400}', "platform"],
     ["an oversized string port", { host: "smtp.bayt.test", port: "9".repeat(400) }, "platform"],
     [
       "an oversized JSON number port",

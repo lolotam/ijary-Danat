@@ -501,8 +501,8 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     expect(status.reason).toBe("own_not_configured");
   });
 
-  /** يخزّن صف SMTP مفعّلاً بالمضيف والمنفذ المعطيين ومعه كلمة مرور مشفّرة. */
-  function seedOwnSmtp(host: string, port: unknown): void {
+  /** يخزّن صف SMTP مفعّلاً بالمضيف والمنفذ المعطيين (وأي إعداد إضافي) ومعه كلمة مرور مشفّرة. */
+  function seedOwnSmtp(host: string, port: unknown, extra: Record<string, unknown> = {}): void {
     db.company.email_sending_option = "smtp";
     db.providerConfigs = [
       {
@@ -512,7 +512,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
         is_enabled: true,
         is_primary: true,
         from_email: "mail@bayt.test",
-        config: { host, port, user: "mailer@bayt.test" },
+        config: { host, port, user: "mailer@bayt.test", ...extra },
         secrets_version: 1,
       },
     ];
@@ -544,12 +544,14 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     expect(resolved.mode).toBe(usable ? "own" : "none");
   });
 
-  it.each([
+  it.each<[string, unknown, Record<string, unknown>?]>([
     ["a boolean", true],
     ["an object", {}],
     ["an array", []],
-  ])("previews a stored %s port as missing, not 587", async (_label, port) => {
-    seedOwnSmtp("smtp.bayt.test", port);
+    // Company sends drop `port_env`, so the env port is never the one used.
+    ["blank with only a port_env", " ", { port_env: "SMTP_PORT" }],
+  ])("previews a stored %s port as missing, not 587", async (_label, port, extra) => {
+    seedOwnSmtp("smtp.bayt.test", port, extra);
 
     const status = await getEmailSenderStatus(COMPANY_ID, "en");
 

@@ -227,7 +227,8 @@ export function configPortValue(config: Json): string | null {
  *
  * The one port rule of the resolver (`effectiveSmtpPort`), the transport
  * (`sendWithSmtp`) and migration 344's backfill, which repeats the same
- * regular expression: once trimmed, digits with an optional `.0…` fraction,
+ * regular expression for a string port and reads a JSON number as the double
+ * `JSON.parse` yields: once trimmed, digits with an optional `.0…` fraction,
  * so a legacy "587.0" that the transport's old `Number()` accepted still
  * sends. Leading zeros are dropped and more than five digits is refused before
  * any conversion, so an oversized legacy value is skipped, never parsed.

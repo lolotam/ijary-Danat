@@ -45,6 +45,8 @@ export const emailSender: Record<string, string> = {
     "The email settings changed since this page was opened (perhaps another admin saved them). Reload the settings, then make your changes again.",
   "emailSender.reloadSettings": "Reload settings",
   "emailSender.reloadError": "Could not reload the email settings. Try again.",
+  "emailSender.refreshWarning":
+    "Could not refresh the email settings; this is the last loaded copy and may be out of date.",
   "emailSender.error.rateLimited":
     "Test email rate limit exceeded (5 per hour). Please try again later.",
   "emailSender.error.invalidEmail": "Please enter a valid email address.",

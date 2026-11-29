@@ -60,6 +60,18 @@ describe("effectiveSmtpPort (shared rule with migration 344's backfill)", () => 
   ])("reads %j as %s", (config, expected) => {
     expect(effectiveSmtpPort(config)).toBe(expected);
   });
+
+  // The stored jsonb reaches the runtime as JSON text; the backfill test feeds
+  // the same texts to migration 344, so both must reach the same port.
+  it.each([
+    ['{"port":587.00000000000001}', 587],
+    ['{"port":587.5}', null],
+    // Underflows to port 0, which the allowlist refuses, as the backfill does.
+    ['{"port":1e-400}', 0],
+    [`{"port":${"9".repeat(400)}}`, null],
+  ])("reads the stored JSON text %s as %s", (text, expected) => {
+    expect(effectiveSmtpPort(JSON.parse(text))).toBe(expected);
+  });
 });
 
 describe("parseSmtpPort (one rule for the resolver, the transport and the backfill)", () => {

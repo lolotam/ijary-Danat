@@ -14,7 +14,7 @@ import {
   type EmailSenderStatus,
 } from "@/fns/emailSender.server";
 import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
-import { configPortValue, configValue, parseSmtpPort } from "@/lib/providers/types";
+import { configValue, effectiveSmtpPort } from "@/lib/providers/types";
 
 /*
  * حالة مُرسِل البريد للشركة كما تعرضها شاشة الإعدادات: بلا أي سرّ.
@@ -91,20 +91,18 @@ function savedFromOf(rows: EmailProviderRow[]): EmailSenderStatus["savedFrom"] {
 
 /**
  * يستخرج إعدادات SMTP غير السرية للعرض في واجهة الإعدادات.
+ *
+ * The port is the one a send would use (`effectiveSmtpPort`): a written port
+ * that does not parse, or a port held only as a `port_env` reference that
+ * company sends ignore, is shown as missing, never as 587.
  */
 function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | undefined {
   const smtpRow = rows.find((row) => row.provider === "smtp");
   if (!smtpRow) return undefined;
   const host = configValue(smtpRow.config, "host");
   if (!host) return undefined;
-  const portRaw = configPortValue(smtpRow.config);
   const user = configValue(smtpRow.config, "user") ?? "";
-  return {
-    host,
-    // A written port that does not parse is shown as missing, never as 587.
-    port: portRaw ? parseSmtpPort(portRaw) : 587,
-    user,
-  };
+  return { host, port: effectiveSmtpPort(smtpRow.config), user };
 }
 
 /**

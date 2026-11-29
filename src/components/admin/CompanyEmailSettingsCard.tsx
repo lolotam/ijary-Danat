@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { RefreshCw, Save } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
@@ -11,6 +11,7 @@ import {
 } from "@/components/admin/CompanyEmailOptionFields";
 import { CompanyEmailLogoField } from "@/components/admin/CompanyEmailLogoField";
 import { CompanyEmailTestForm } from "@/components/admin/CompanyEmailTestForm";
+import { useOperationLock } from "@/components/admin/useOperationLock";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,6 +24,7 @@ import {
 import type { EmailSenderStatus } from "@/fns/emailSenderStatus";
 import { useI18n } from "@/i18n/provider";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
+import { parseSmtpPort } from "@/lib/providers/types";
 
 /**
  * مخطّط التحقق لنموذج إعدادات البريد في المتصفح: يتحقق من حقول الخيار المختار فقط.
@@ -59,8 +61,10 @@ const emailSettingsFormSchema = z
           message: "emailSender.error.requiredField",
         });
       }
-      const port = Number(values.port);
-      if (!(ALLOWED_SMTP_PORTS as readonly number[]).includes(port)) {
+      // The stored-port rule, not `Number()`: a blank field must not pass as 0
+      // and "0x24B" must not pass as 587.
+      const port = parseSmtpPort(values.port);
+      if (port === null || !(ALLOWED_SMTP_PORTS as readonly number[]).includes(port)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["port"],
@@ -83,9 +87,16 @@ type SettingsRevision = EmailSenderStatus["revision"];
 /** قبل وصول الحالة: خيار المنصة ولا صف معروف لأي مزوّد. */
 const NO_REVISION: SettingsRevision = { option: "platform", resend: null, smtp: null };
 
+/** مفتاح نصّي لمراجعة الإعدادات، يتغيّر كلما تغيّرت الإعدادات المحفوظة. */
+function revisionKey(revision: SettingsRevision): string {
+  return `${revision.option}:${revision.resend ?? ""}:${revision.smtp ?? ""}`;
+}
+
 /**
  * يبني حمولة الحفظ لخادم إعدادات البريد، مع إسقاط الأسرار الفارغة للإبقاء على المحفوظ منها،
  * ومعها مراجعة الإعدادات التي بُني منها النموذج ليرفض الخادم نموذجاً قديماً.
+ *
+ * Only called after the form schema accepted the values, so the port parses.
  */
 function buildSavePayload(
   values: EmailSettingsFormValues,
@@ -107,7 +118,7 @@ function buildSavePayload(
     option: "smtp",
     fromEmail: values.smtpFromEmail.trim(),
     host: values.host.trim(),
-    port: Number(values.port),
+    port: parseSmtpPort(values.port) ?? 0,
     user: values.user.trim(),
     // Password keeps edge spaces when provided; blank/whitespace-only is omitted.
     ...(values.password.trim() ? { password: values.password } : {}),
@@ -181,12 +192,9 @@ export function CompanyEmailSettingsCard({
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [reloading, setReloading] = useState(false);
-  // Save and reload both replace the form baseline and the revision, so only
-  // one runs at a time: `busyRef` refuses a second start before React has
-  // re-rendered the disabled buttons, and a response is applied only while
-  // its token is still the latest one.
-  const busyRef = useRef(false);
-  const operationRef = useRef(0);
+  const [testing, setTesting] = useState(false);
+  // One lock for save, reload and the test email (see `useOperationLock`).
+  const lock = useOperationLock();
 
   const form = useForm<EmailSettingsFormValues>({
     resolver: zodResolver(emailSettingsFormSchema),
@@ -203,6 +211,10 @@ export function CompanyEmailSettingsCard({
   // another admin's save is refused (`EMAIL_SETTINGS_CONFLICT`) instead of
   // mixing them with the newer stored settings.
   const revisionRef = useRef<SettingsRevision>(status?.revision ?? NO_REVISION);
+  // The stored settings a test result describes; a new value clears that result.
+  const [savedRevision, setSavedRevision] = useState(() =>
+    revisionKey(status?.revision ?? NO_REVISION),
+  );
 
   // `keepDirtyValues`: a refetch (after a save, or a window refocus) fills only
   // the fields the admin has not touched, so an edit made after a save is not
@@ -211,6 +223,7 @@ export function CompanyEmailSettingsCard({
   useEffect(() => {
     if (!status) return;
     if (!editedRef.current) revisionRef.current = status.revision;
+    setSavedRevision(revisionKey(status.revision));
     form.reset(formValuesFromStatus(status), { keepDirtyValues: true });
   }, [form, status]);
 
@@ -220,60 +233,63 @@ export function CompanyEmailSettingsCard({
   // when they finish, so an edit or an option picked meanwhile would be lost.
   const busy = saving || reloading;
   const locked = !canSave || busy;
+  // A test email only reads the saved settings, so fields stay editable while
+  // it sends; Save and Reload wait for it.
+  const actionsLocked = busy || testing;
   // The full-card error is for a first load that failed. A failed refetch
   // with a status already shown keeps the form, so a conflict can still be
   // retried from it.
   const loadFailed = failed && !status;
 
   /**
-   * يبدأ عملية حفظ أو إعادة تحميل إن لم تكن أخرى جارية، ويعيد رمزها أو null.
+   * يأخذ القفل عند حدث الإرسال نفسه، قبل تحقق react-hook-form، ويثبّت المراجعة الملتقطة لحظتها.
+   *
+   * Validation is async: a lock taken only in `handleSave` would let a reload
+   * finish in between and pair the validated (old) values with its fresh
+   * revision, which defeats the conflict check. The revision captured here is
+   * the one the validated values were read against. The lock is released
+   * once `handleSubmit` settles, whatever the outcome: an invalid submission,
+   * a finished save, or a submission react-hook-form drops because a status
+   * refetch reset the form during validation (it then calls neither callback).
    */
-  function beginOperation(): number | null {
-    if (busyRef.current) return null;
-    busyRef.current = true;
-    operationRef.current += 1;
-    return operationRef.current;
-  }
-
-  /** ينهي العملية ذات الرمز المعطى إن كانت ما تزال الأحدث. */
-  function endOperation(operation: number) {
-    if (operation === operationRef.current) busyRef.current = false;
+  function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const operation = lock.begin();
+    if (operation === null) return;
+    const revision = revisionRef.current;
+    void form
+      .handleSubmit((values) => handleSave(values, revision))(event)
+      .finally(() => lock.end(operation));
   }
 
   /** يحفظ الخيار وبيانات الاعتماد عبر دالة الخادم ويعيد تصفير حقول الأسرار. */
-  async function handleSave(values: EmailSettingsFormValues) {
+  async function handleSave(values: EmailSettingsFormValues, revision: SettingsRevision) {
     if (values.option === "platform" && platformUnavailable) {
       setSaveError(t("emailSender.option.platformUnavailable"));
       return;
     }
-    const operation = beginOperation();
-    if (operation === null) return;
     setSaveError(null);
     setSaving(true);
     try {
-      const saved = await saveCompanyEmailSettings({
-        data: buildSavePayload(values, revisionRef.current),
-      });
-      if (operation !== operationRef.current) return;
+      const saved = await saveCompanyEmailSettings({ data: buildSavePayload(values, revision) });
       // The settings are now at the option this save chose and, for an own
       // option, the row version it wrote; edits typed before the refetch lands
       // are made against that.
       revisionRef.current = {
-        ...revisionRef.current,
+        ...revision,
         option: saved.option,
         ...(saved.option !== "platform" ? { [saved.option]: saved.secretsVersion } : {}),
       };
+      setSavedRevision(revisionKey(revisionRef.current));
       // The saved values become the clean baseline; anything typed from here on
       // is dirty and survives the refetch that `onSaved` triggers.
       form.reset({ ...values, apiKey: "", webhookSecret: "", password: "" });
       toast.success(t("emailSender.saved"));
       onSaved?.();
     } catch (error) {
-      if (operation !== operationRef.current) return;
       setSaveError(mapSaveError(error, t));
       setConflict(error instanceof Error && error.message.includes("EMAIL_SETTINGS_CONFLICT"));
     } finally {
-      endOperation(operation);
       setSaving(false);
     }
   }
@@ -289,27 +305,39 @@ export function CompanyEmailSettingsCard({
    */
   async function handleReload() {
     if (!onReload) return;
-    const operation = beginOperation();
+    const operation = lock.begin();
     if (operation === null) return;
     setReloading(true);
     try {
       const fresh = await onReload();
-      if (operation !== operationRef.current) return;
       if (!fresh) {
         setSaveError(t("emailSender.reloadError"));
         return;
       }
       revisionRef.current = fresh.revision;
+      setSavedRevision(revisionKey(fresh.revision));
       form.reset(formValuesFromStatus(fresh));
       setConflict(false);
       setSaveError(null);
     } catch {
-      if (operation !== operationRef.current) return;
       setSaveError(t("emailSender.reloadError"));
     } finally {
-      endOperation(operation);
+      lock.end(operation);
       setReloading(false);
     }
+  }
+
+  /**
+   * يأخذ القفل لإرسال بريد اختباري ويعيد دالة تحريره، أو null إن كانت عملية أخرى جارية.
+   */
+  function startTest(): (() => void) | null {
+    const operation = lock.begin();
+    if (operation === null) return null;
+    setTesting(true);
+    return () => {
+      lock.end(operation);
+      setTesting(false);
+    };
   }
 
   return (
@@ -352,10 +380,13 @@ export function CompanyEmailSettingsCard({
               </p>
             </div>
 
-            <form
-              onSubmit={(event) => void form.handleSubmit(handleSave)(event)}
-              className="space-y-4"
-            >
+            {failed && status && !saveError ? (
+              <p role="status" className="text-xs text-amber-700">
+                {t("emailSender.refreshWarning")}
+              </p>
+            ) : null}
+
+            <form onSubmit={handleFormSubmit} className="space-y-4">
               <Controller
                 control={form.control}
                 name="option"
@@ -450,7 +481,7 @@ export function CompanyEmailSettingsCard({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={busy}
+                  disabled={actionsLocked}
                   onClick={() => void handleReload()}
                 >
                   <RefreshCw className="size-4" />
@@ -464,7 +495,7 @@ export function CompanyEmailSettingsCard({
                 </p>
               ) : null}
 
-              <Button type="submit" disabled={locked}>
+              <Button type="submit" disabled={locked || testing}>
                 <Save className="size-4" />
                 <span className="ms-1.5">
                   {saving ? t("common.loading") : t("emailSender.saveButton")}
@@ -473,7 +504,13 @@ export function CompanyEmailSettingsCard({
             </form>
 
             {/* The server requires the same two permissions as Save. */}
-            {canSave ? <CompanyEmailTestForm disabled={busy} /> : null}
+            {canSave ? (
+              <CompanyEmailTestForm
+                disabled={busy}
+                onSendStart={startTest}
+                resultKey={savedRevision}
+              />
+            ) : null}
 
             {/* Passed only to a user who may update the company row (company.update). */}
             {onSaveEmailLogo ? (

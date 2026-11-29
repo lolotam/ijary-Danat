@@ -172,13 +172,18 @@ create trigger provider_configs_guard_email_rows
 -- line and paragraph separators, BOM) for the regular expressions below.
 --
 -- Port: `parseSmtpPort` in `src/lib/providers/types.ts`, shared by the
--- resolver and the transport. A typed port (a JSON number, or a string once
--- trimmed) counts when it is digits with an optional `.0…` fraction; leading
--- zeros are stripped. The digits stay text and are compared to the
--- transport's allowlist (`ALLOWED_SMTP_PORTS` in
--- `src/lib/providers/smtpPorts.ts`) as text, so an oversized value is never
--- cast and cannot abort the migration. An absent port (a missing key, JSON
--- null or a blank string) falls back to 587, as the transport does; a port
+-- resolver and the transport. A typed string port counts when, once trimmed,
+-- it is digits with an optional `.0…` fraction; leading zeros are stripped.
+-- A JSON number is read as the runtime reads it: PostgREST hands the jsonb
+-- back as JSON text and `JSON.parse` turns it into a double, so the value is
+-- rounded to float8 and counts when that double is a whole number
+-- (587.00000000000001 is 587; 587.5 is not). The number is first bounded as
+-- numeric to 1..99999, which never errors, so a value too large or too small
+-- for float8 (a 400-digit port) is skipped before any float8 cast and cannot
+-- abort the migration; outside that range no allowlisted port is possible. The
+-- port is then compared to the transport's allowlist (`ALLOWED_SMTP_PORTS`
+-- in `src/lib/providers/smtpPorts.ts`) as text. An absent port (a missing
+-- key, JSON null or a blank string) falls back to 587, as the transport does; a port
 -- of any other JSON type (boolean, object, array) is present but invalid, so
 -- the row is never selected. A row whose port exists only as a nonblank `port_env`
 -- is never selected: company sends drop every `*_env` key and SQL cannot read
@@ -256,15 +261,25 @@ own_row as (
            and not pg_temp.email_backfill_refused_host(
              regexp_replace(pc.config->>'host', '^[' || b.ws || ']+|[' || b.ws || ']+$', '', 'g')
            ) as host_typed,
-         -- Digits as text with leading zeros stripped; never cast to a number.
-         -- Absent means a missing key, JSON null or a blank string (587, or
-         -- the port_env rule); a boolean, object or array is present but
-         -- unreadable, so it is null like any other invalid port.
+         -- Port digits as text with leading zeros stripped. A string is never
+         -- cast; a number is bounded as numeric before its float8 cast (nested
+         -- CASE, so the cast only runs on a bounded value). Absent means a
+         -- missing key, JSON null or a blank string (587, or the port_env
+         -- rule); a boolean, object or array is present but unreadable, so it
+         -- is null like any other invalid port.
          regexp_replace(
            case
              when jsonb_typeof(pc.config->'port') = 'number'
-                  or (jsonb_typeof(pc.config->'port') = 'string'
-                      and (pc.config->>'port') ~ ('[^' || b.ws || ']'))
+               then case
+                      when (pc.config->'port')::numeric between 1 and 99999
+                        then case
+                               when ((pc.config->'port')::numeric)::float8
+                                    = trunc(((pc.config->'port')::numeric)::float8)
+                                 then (((pc.config->'port')::numeric)::float8)::integer::text
+                             end
+                    end
+             when jsonb_typeof(pc.config->'port') = 'string'
+                  and (pc.config->>'port') ~ ('[^' || b.ws || ']')
                then substring(
                       pc.config->>'port'
                       from '^[' || b.ws || ']*([0-9]+)(?:\.0+)?[' || b.ws || ']*$'

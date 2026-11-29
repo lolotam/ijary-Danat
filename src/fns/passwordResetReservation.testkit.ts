@@ -154,6 +154,10 @@ export function reservationRpc(
       if (held) state.heldUsers.add(userId);
       return { data: held, error: null };
     }
+    // No fake GoTrue write ever spends the permit: owned means unspent.
+    case "revoke_password_write_permit":
+      state.calls.push(name);
+      return { data: state.inflight.get(userId) === attemptId, error: null };
     case "consume_password_reset_token":
       return { data: consumeToken(state, companyId, String(args.p_token_hash)), error: null };
     case "unconsume_password_reset_token": {

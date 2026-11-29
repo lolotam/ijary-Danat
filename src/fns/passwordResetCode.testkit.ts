@@ -384,6 +384,9 @@ function rpc(companyId: string, name: string, args: Record<string, unknown>) {
       if (owned) codeState.heldUsers.add(userId);
       return { data: owned, error: null };
     }
+    // No fake GoTrue write ever spends the permit: owned means unspent.
+    case "revoke_password_write_permit":
+      return { data: codeState.inflight.get(userId) === attemptId, error: null };
     default:
       return { data: null, error: { message: `unexpected rpc ${name}` } };
   }

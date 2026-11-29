@@ -181,6 +181,7 @@ describe("changeOwnPassword (T201 F1)", () => {
     expect(rpcNames()).toEqual([
       "reserve_password_write",
       "issue_password_write_permit",
+      "revoke_password_write_permit",
       "release_password_reset_inflight",
     ]);
   });

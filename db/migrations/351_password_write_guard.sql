@@ -5,8 +5,9 @@
 --
 -- ROLLOUT ORDER (read before applying):
 --   1. Apply 345-350 while the previous release runs.
---   2. Stop every web and worker instance, then wait out the 2-minute
---      ambiguous hold, so no GoTrue password update is in flight.
+--   2. Stop every web and worker instance, then restart GoTrue and check
+--      `pg_stat_activity` shows no open `supabase_auth_admin` work, so no
+--      GoTrue password update is in flight.
 --   3. Apply this migration.
 --   4. Start the new web AND worker bundle, which calls
 --      `issue_password_write_permit` / `issue_platform_password_write_permit`
@@ -34,9 +35,18 @@
 --   - Residual case, documented in 350 and spec D7: GoTrue carries no attempt
 --     id, so a write delayed past its own permit can land on a newer
 --     attempt's live permit.
+--   - After a definitive GoTrue rejection the caller revokes its permit
+--     (`revoke_password_write_permit` / `revoke_platform_password_write_permit`)
+--     before reopening any credential. The revoke locks the same row the guard
+--     locks, so it waits for a write still in flight, and once it commits no
+--     later write can spend the permit. A permit found spent means another
+--     write changed the password with it: the caller treats the outcome as
+--     ambiguous (hold, session sweep) and reopens nothing.
 --
--- Rollback (drop the trigger FIRST, then roll back the app if needed):
+-- Rollback (in a maintenance window, see `deploy/ijary/README.md`):
 --   drop trigger if exists guard_password_write on auth.users;
+--   drop function if exists public.revoke_platform_password_write_permit(uuid, uuid);
+--   drop function if exists public.revoke_password_write_permit(uuid, uuid, uuid);
 --   drop function if exists public.guard_password_write();
 
 /*
@@ -98,3 +108,84 @@ create trigger guard_password_write
 
 revoke execute on function public.guard_password_write()
   from public, anon, authenticated, company_service, service_role;
+
+/*
+ * يلغي تصريح كتابة محاولة الشركة بعد رفض قاطع من GoTrue، ويعيد true إن كان التصريح لم
+ * يُصرف بعد (فيجوز إعادة فتح بيانات الاستعادة)، وfalse إن صُرف أو لم يعد الحجز لها.
+ *
+ * Locks the reservation row the guard locks, so a password write still in
+ * flight commits (or fails) first and its spend is seen. Clearing the permit
+ * in the same statement means no later write can spend it after the
+ * credential reopens. False is fail closed: the caller reopens nothing and
+ * handles the outcome as ambiguous.
+ */
+create or replace function public.revoke_password_write_permit(
+  p_user_id uuid,
+  p_attempt_id uuid,
+  p_company_id uuid default null
+)
+returns boolean
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_company uuid := public.password_reset_scope_company(p_company_id);
+  v_spent timestamptz;
+begin
+  if v_company is null then
+    return false;
+  end if;
+  perform public.lock_password_reset_user(p_user_id);
+  select i.write_permit_spent_at into v_spent
+    from public.password_reset_inflight i
+   where i.company_id = v_company and i.user_id = p_user_id
+     and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
+   for update;
+  if not found then
+    return false;
+  end if;
+  update public.password_reset_inflight i set write_permit_until = null
+   where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id;
+  return v_spent is null;
+end;
+$$;
+
+/*
+ * يلغي تصريح كتابة محاولة مشرف المنصة بعد رفض قاطع من GoTrue، بنفس قواعد الشركة.
+ */
+create or replace function public.revoke_platform_password_write_permit(
+  p_user_id uuid,
+  p_attempt_id uuid
+)
+returns boolean
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_spent timestamptz;
+begin
+  perform public.lock_password_reset_user(p_user_id);
+  select i.write_permit_spent_at into v_spent
+    from public.platform_password_reset_inflight i
+   where i.user_id = p_user_id and i.owner_id = p_attempt_id
+     and i.reserved_until > clock_timestamp()
+   for update;
+  if not found then
+    return false;
+  end if;
+  update public.platform_password_reset_inflight i set write_permit_until = null
+   where i.user_id = p_user_id and i.owner_id = p_attempt_id;
+  return v_spent is null;
+end;
+$$;
+
+revoke execute on function public.revoke_password_write_permit(uuid, uuid, uuid)
+  from public, anon, authenticated;
+grant execute on function public.revoke_password_write_permit(uuid, uuid, uuid)
+  to company_service, service_role;
+revoke execute on function public.revoke_platform_password_write_permit(uuid, uuid)
+  from public, anon, authenticated, company_service;
+grant execute on function public.revoke_platform_password_write_permit(uuid, uuid)
+  to service_role;

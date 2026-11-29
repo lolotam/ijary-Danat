@@ -45,7 +45,8 @@ export function platformPasswordWriteStore(
       | "issue_platform_password_write_permit"
       | "finalize_platform_password_reset"
       | "release_platform_password_reset_inflight"
-      | "record_platform_password_reset_ambiguous",
+      | "record_platform_password_reset_ambiguous"
+      | "revoke_platform_password_write_permit",
   ): Promise<boolean> => {
     const { data, error } = await supabaseAdmin.rpc(fn, args);
     if (error) throw new Error(`${fn} failed`);
@@ -58,5 +59,6 @@ export function platformPasswordWriteStore(
       await call("release_platform_password_reset_inflight");
     },
     hold: () => call("record_platform_password_reset_ambiguous"),
+    revokePermit: () => call("revoke_platform_password_write_permit"),
   };
 }

@@ -72,7 +72,10 @@ export function companyPasswordWriteStore(
    * ينفّذ دالة الحجز المسمّاة ويعيد قيمتها المنطقية، ويرمي برمز ثابت عند الفشل.
    */
   const call = async (
-    fn: "release_password_reset_inflight" | "record_password_reset_ambiguous",
+    fn:
+      | "release_password_reset_inflight"
+      | "record_password_reset_ambiguous"
+      | "revoke_password_write_permit",
   ): Promise<boolean> => {
     const { data, error } = await db.rpc(fn, args);
     if (error) throw new Error(`${fn} failed`);
@@ -99,6 +102,7 @@ export function companyPasswordWriteStore(
       await call("release_password_reset_inflight");
     },
     hold: () => call("record_password_reset_ambiguous"),
+    revokePermit: () => call("revoke_password_write_permit"),
     // Finalize clears the forced-change flag only for the attempt that still
     // holds a live lease; a refused finalize must reach the caller.
     finalizeMustOwn: clearMustChange,

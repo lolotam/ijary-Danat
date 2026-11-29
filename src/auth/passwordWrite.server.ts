@@ -19,8 +19,11 @@ export { PASSWORD_WRITE_BUSY };
  *     credentials and, for a recovery, clear the forced-change flag, one
  *     RPC); the caller's session sign-out comes after and can no longer skip
  *     revocation;
- *   - definitively refused: the caller's compensation (reopen the code or
- *     link), then release;
+ *   - definitively refused: revoke the permit first; only when it was still
+ *     unspent (GoTrue's update never reached `auth.users`) run the caller's
+ *     compensation (reopen the code or link), then release. A spent permit
+ *     means a write did reach the table, so the refusal is treated as
+ *     ambiguous;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
  *     slow audit write can never delay it, then, only when the hold was
  *     accepted, sweep the user's sessions (best effort), since the password
@@ -54,6 +57,11 @@ export interface PasswordWriteStore {
   release: () => Promise<void>;
   /** يحوّل حجز هذه المحاولة إلى فترة الانتظار؛ false إن لم يعد لها. */
   hold: () => Promise<boolean>;
+  /**
+   * يُلغي تصريح الكتابة بعد رفض GoTrue؛ true إن لم يُستهلك بعد، false إن استُهلك أو لم يعد
+   * الحجز لهذه المحاولة.
+   */
+  revokePermit: () => Promise<boolean>;
   /**
    * true حين يترك إنهاءٌ لم يعد يملك الحجز عملاً ناقصاً (إزالة وسم التغيير الإجباري
    * بعد الاستعادة)، فيُبلَّغ كفشل تنظيف لا كنجاح عادي.
@@ -202,6 +210,22 @@ export interface PasswordWriteOptions {
 }
 
 /**
+ * يُنهي كتابةً ملتبسة: يثبّت فترة الانتظار ثم يُنهي الجلسات ويسجّل الرمز الثابت.
+ */
+async function settleAmbiguous(
+  store: PasswordWriteStore,
+  options: PasswordWriteOptions,
+  code: string,
+): Promise<PasswordWriteResult> {
+  await holdWithRetry(store, options.scope);
+  if (options.signOutOnAmbiguous) {
+    await sweepAfterAmbiguous(options.scope, options.signOutOnAmbiguous);
+  }
+  logStepFailure(options.scope, code);
+  return { kind: "ambiguous" };
+}
+
+/**
  * يصدر التصريح ثم يستدعي GoTrue لكتابة كلمة المرور وينفّذ الخطوات اللاحقة بترتيب D7.
  *
  * Throws only before the GoTrue call (permit refused or failed); never for a
@@ -213,6 +237,9 @@ export interface PasswordWriteOptions {
  * is a finalize that found its lease expired when the store needed it to
  * clear the forced-change flag (`finalizeMustOwn`): the password changed but
  * the flag was kept.
+ * A refusal reopens the code or link only after the permit is revoked
+ * unspent; a spent, unrevocable or unknown permit takes the ambiguous path,
+ * because GoTrue's update may have committed despite the error it returned.
  * An ambiguous answer persists the hold first, then always sweeps the
  * sessions, whatever the hold answered: a newer reservation proves only that
  * another attempt started, not that it wrote or revoked anything, so it can
@@ -223,16 +250,15 @@ export async function writePasswordUnderReservation(
   run: () => Promise<AuthLikeResult>,
   options: PasswordWriteOptions,
 ): Promise<PasswordWriteResult> {
-  const { scope, onRejected, signOutOnAmbiguous } = options;
+  const { scope, onRejected } = options;
   await issuePermit(store, scope, onRejected);
   const outcome = await updatePasswordWithOutcome(run);
   if (outcome.kind === "ambiguous") {
-    await holdWithRetry(store, scope);
-    if (signOutOnAmbiguous) await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
-    logStepFailure(scope, "PASSWORD_UPDATE_AMBIGUOUS");
-    return { kind: "ambiguous" };
+    return settleAmbiguous(store, options, "PASSWORD_UPDATE_AMBIGUOUS");
   }
   if (outcome.kind === "rejected") {
+    const unspent = await runStep(scope, "PERMIT_REVOKE_FAILED", store.revokePermit);
+    if (unspent !== true) return settleAmbiguous(store, options, "PASSWORD_PERMIT_SPENT");
     await compensate(store, scope, onRejected);
     return { kind: "rejected", message: outcome.message };
   }

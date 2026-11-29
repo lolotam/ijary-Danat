@@ -295,6 +295,54 @@ describe("every writer reserves, and attempts never cross (migrations 348-350)",
     });
   });
 
+  test.each([
+    { label: "unspent", spend: false, unspent: true },
+    { label: "spent by a write", spend: true, unspent: false },
+  ])("revoking a $label permit answers $unspent and leaves no live permit", async (row) => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const user = A.users.admin.id;
+      const attempt = await reserveAndPermitAs(client, A.id, user);
+      if (row.spend) expect(await writePassword(client, user, "late-hash")).toBeNull();
+
+      const { rows } = await runAsCompanyService(client, A.id, () =>
+        client.query<{ unspent: boolean }>(
+          `select public.revoke_password_write_permit($1, $2) as unspent`,
+          [user, attempt],
+        ),
+      );
+
+      expect(rows[0].unspent).toBe(row.unspent);
+      expect(await writePassword(client, user, "after-revoke")).toContain(NOT_PERMITTED);
+    });
+  });
+
+  test("revoking the super admin's unspent platform permit refuses a later write", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const admin = A.users.admin.id;
+      await addPlatformAdmin(client, admin);
+      const { attempt } = await asServiceRole<{ attempt: string }>(
+        client,
+        `select public.reserve_platform_password_write($1) as attempt`,
+        [admin],
+      );
+      await asServiceRole(client, `select public.issue_platform_password_write_permit($1, $2)`, [
+        admin,
+        attempt,
+      ]);
+
+      const revoked = await asServiceRole<{ unspent: boolean }>(
+        client,
+        `select public.revoke_platform_password_write_permit($1, $2) as unspent`,
+        [admin, attempt],
+      );
+
+      expect(revoked.unspent).toBe(true);
+      expect(await writePassword(client, admin, "after-revoke")).toContain(NOT_PERMITTED);
+    });
+  });
+
   test("a reopened code gets a fresh attempt; the first attempt's late release frees nothing", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);

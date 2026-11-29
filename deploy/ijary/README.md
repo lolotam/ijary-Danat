@@ -103,13 +103,13 @@ Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that
 2. Apply 345-350 and run `notify pgrst, 'reload schema';`. The previous release does not call these functions, so it keeps working.
 3. Merge to `main`. Build the new web and worker images without starting them, if Dokploy allows, to keep the window short.
 4. Stop the web app and the worker app, and wait until no container of either is left running. From here no process can call GoTrue's password update.
-5. Wait 2 minutes (the ambiguous hold, `RESET_AMBIGUOUS_HOLD`). This is the same bound the hold relies on: a GoTrue update the old release sent just before the stop has committed or failed by then.
+5. Drain GoTrue: restart the auth (GoTrue) container and wait until it is healthy. A password update it was still handling dies with its database connection, and Postgres rolls that transaction back. Then confirm nothing of GoTrue's is still open: `select count(*) from pg_stat_activity where usename = 'supabase_auth_admin' and state <> 'idle';` returns 0.
 6. Apply 351.
 7. Start the new web bundle and the new worker bundle.
 8. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
 9. Turn Dokploy auto-deploy back on.
 
-Rollback: drop the trigger first (`drop trigger if exists guard_password_write on auth.users;`), then roll back the app if needed. Rolling back the app while the trigger is in place blocks every password change.
+Rollback uses the same window, in reverse: stop the web and worker apps, drain GoTrue as in step 5, drop the trigger (`drop trigger if exists guard_password_write on auth.users;`), then start the previous release. The previous release must never run with the trigger (it issues no permits, so every password change fails), and the new release must never run without it.
 
 ## Backups
 

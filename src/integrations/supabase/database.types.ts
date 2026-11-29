@@ -3684,6 +3684,16 @@ export interface Database {
         Args: { p_user_id: string; p_attempt_id: string };
         Returns: boolean;
       };
+      /** Migration 351 — يُلغي تصريح الكتابة بعد رفض GoTrue؛ true إن لم يُستهلك بعد. */
+      revoke_password_write_permit: {
+        Args: { p_user_id: string; p_attempt_id: string; p_company_id?: string | null };
+        Returns: boolean;
+      };
+      /** Migration 351 — نظير المنصة لإلغاء التصريح. */
+      revoke_platform_password_write_permit: {
+        Args: { p_user_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
       /** Migration 350 — يُبطل روابط المستخدم ورموزه المفتوحة بعد تغيير كلمة المرور. */
       revoke_password_reset_credentials: {
         Args: { p_user_id: string; p_company_id?: string | null };

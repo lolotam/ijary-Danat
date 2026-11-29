@@ -187,7 +187,11 @@ export async function platformRpc(name: string, args: Record<string, unknown>) {
     if (owned) state.held.add(args.p_user_id as string);
     return { data: owned, error: null };
   }
-  if (name === "issue_platform_password_write_permit") {
+  if (
+    name === "issue_platform_password_write_permit" ||
+    // No fake GoTrue write ever spends the permit: owned means unspent.
+    name === "revoke_platform_password_write_permit"
+  ) {
     return {
       data: state.inflight.get(args.p_user_id as string) === args.p_attempt_id,
       error: null,

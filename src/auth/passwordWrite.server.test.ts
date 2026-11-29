@@ -15,17 +15,18 @@ import {
 /** ما يردّ به المخزن الوهمي لكل خطوة: قيمة، أو خطأ يُرمى، أو قائمة تُستهلك بالترتيب. */
 type StepAnswer = boolean | Error;
 
+/** خطوات المخزن الوهمي التي تردّ بقيمة. */
+type StepName = "permit" | "finalize" | "hold" | "revokePermit";
+
 /**
  * يبني مخزناً وهمياً يسجّل ترتيب الخطوات ويردّ بما يُعطى لكل خطوة.
  */
-function fakeStore(
-  answers: Partial<Record<"permit" | "finalize" | "hold", StepAnswer | StepAnswer[]>> = {},
-) {
+function fakeStore(answers: Partial<Record<StepName, StepAnswer | StepAnswer[]>> = {}) {
   const calls: string[] = [];
   /**
    * يسجّل الخطوة ثم يعيد جوابها (التالي في القائمة إن كانت قائمة) أو يرمي خطأها.
    */
-  const step = (name: "permit" | "finalize" | "hold") => async () => {
+  const step = (name: StepName) => async () => {
     calls.push(name);
     const given = answers[name];
     const answer = (Array.isArray(given) ? given.shift() : given) ?? true;
@@ -36,6 +37,7 @@ function fakeStore(
     permit: step("permit"),
     finalize: step("finalize"),
     hold: step("hold"),
+    revokePermit: step("revokePermit"),
     release: async () => {
       calls.push("release");
     },
@@ -143,6 +145,52 @@ describe("writePasswordUnderReservation", () => {
     expect(loggedLines()).toContain("[t] PASSWORD_HOLD_FAILED");
     expect(loggedLines().join("\n")).not.toContain("connection reset");
   });
+
+  it("reopens the credential only after revoking an unspent permit on a definitive refusal", async () => {
+    const { store, calls } = fakeStore();
+    const onRejected = vi.fn(async () => {
+      calls.push("reopen");
+    });
+    const refused = async () => {
+      calls.push("gotrue");
+      return { error: { message: "weak password", status: 422 } };
+    };
+
+    await expect(
+      writePasswordUnderReservation(store, refused, { scope: "t", onRejected }),
+    ).resolves.toEqual({ kind: "rejected", message: "weak password" });
+    expect(calls).toEqual(["permit", "gotrue", "revokePermit", "reopen", "release"]);
+  });
+
+  it.each([
+    { label: "already spent", revokePermit: false as StepAnswer, logged: "PASSWORD_PERMIT_SPENT" },
+    {
+      label: "unknown after a failed revoke",
+      revokePermit: new Error("connection reset"),
+      logged: "PERMIT_REVOKE_FAILED",
+    },
+  ])(
+    "treats a refusal whose permit is $label as ambiguous: holds, sweeps, never reopens",
+    async ({ revokePermit, logged }) => {
+      const { store, calls } = fakeStore({ revokePermit });
+      const onRejected = vi.fn(async () => {});
+      const signOutOnAmbiguous = vi.fn(async () => {
+        calls.push("sign-out");
+        return { error: null };
+      });
+
+      await expect(
+        writePasswordUnderReservation(
+          store,
+          async () => ({ error: { message: "weak password", status: 422 } }),
+          { scope: "t", onRejected, signOutOnAmbiguous },
+        ),
+      ).resolves.toEqual({ kind: "ambiguous" });
+      expect(onRejected).not.toHaveBeenCalled();
+      expect(calls).toEqual(["permit", "revokePermit", "hold", "sign-out"]);
+      expect(loggedLines()).toContain(`[t] ${logged}`);
+    },
+  );
 
   it("sweeps the sessions after the hold on an ambiguous answer, and never on a success", async () => {
     const { store, calls } = fakeStore();

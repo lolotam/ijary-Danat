@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
-import { assertNotSupportSession } from "@/company/supportSessionGuard";
+import { assertNotSupportSession, isSupportSession } from "@/company/supportSessionGuard";
 import { requirePermission, type PermissionContext } from "@/fns/requirePermission";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type {
@@ -101,6 +101,44 @@ async function assertCanManageEvolutionSession(
 }
 
 /**
+ * يتحقق من صلاحية المستخدم لتفعيل أو استبدال طريقة اتصال واتساب النشطة للشركة.
+ *
+ * D1: switching onto or off an active `evolution_qr` session affects the
+ * channel that carries staff reset codes, so either direction requires
+ * `users.update` in addition to `settings.integrations`; fails closed on DB read error.
+ */
+async function assertCanReplaceActiveMethod(
+  context: PermissionContext,
+  targetMethod: WhatsappConnectionMethod,
+  attempted: string,
+  refusal: string,
+): Promise<void> {
+  if (targetMethod === "evolution_qr") {
+    await assertCanManageEvolutionSession(context, attempted, refusal);
+    return;
+  }
+
+  const companyId = requireRequestCompany().id;
+  const db = companyClient(companyId);
+  const { data: activeRow, error } = await db
+    .from("whatsapp_connections")
+    .select("method")
+    .eq("is_active", true)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error("Failed to load active WhatsApp connection.");
+  }
+
+  if (activeRow?.method === "evolution_qr") {
+    await assertCanManageEvolutionSession(context, attempted, refusal);
+    return;
+  }
+
+  await assertCanManageIntegrations(context, attempted, refusal);
+}
+
+/**
  * يحوّل صف `whatsapp_connections` إلى ملخص آمن؛ يُظهر `lastQr` أثناء الاقتران فقط ولمن يملك صلاحية العرض.
  */
 function toSummary(row: WhatsappConnectionRow, includeQr = true): WhatsappConnectionSummary {
@@ -151,7 +189,7 @@ async function activateConnectionRow(
 
 /**
  * يعرض حالة اتصالات واتساب للشركة الحالية دون كشف أي أسرار، مع إظهار رمز QR أثناء الاقتران فقط
- * ولمن يملك صلاحيتَي التكاملات وإدارة المستخدمين (D1).
+ * ولمن يملك صلاحيتَي التكاملات وإدارة المستخدمين خارج جلسات الدعم الفني (D1).
  */
 export const whatsappStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
@@ -164,18 +202,23 @@ export const whatsappStatus = createServerFn({ method: "GET" })
     );
 
     // `lastQr` is the pairing credential for the session that carries staff
-    // reset codes (D1); hide it unless the caller also holds `users.update`.
+    // reset codes (D1); hide it unless the caller also holds `users.update` and
+    // is not in a support impersonation session (status itself stays visible).
     // Status is polled, and `requirePermission` records a denial audit row on
     // every refusal, so a plain `has_permission` check hides the QR without
     // flooding the audit log; an errored check fails closed (no QR).
-    const { data: canUpdateUsers, error: qrCheckError } = await permCtx.supabase.rpc(
-      "has_permission",
-      {
-        _code: "users.update",
-        _user_id: permCtx.userId,
-      },
-    );
-    const canViewQr = !qrCheckError && canUpdateUsers === true;
+    const claims = (context as { claims?: unknown } | undefined)?.claims;
+    let canViewQr = false;
+    if (!isSupportSession(claims)) {
+      const { data: canUpdateUsers, error: qrCheckError } = await permCtx.supabase.rpc(
+        "has_permission",
+        {
+          _code: "users.update",
+          _user_id: permCtx.userId,
+        },
+      );
+      canViewQr = !qrCheckError && canUpdateUsers === true;
+    }
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
@@ -289,19 +332,12 @@ export const whatsappActivate = createServerFn({ method: "POST" })
   .validator(methodSchema)
   .handler(async ({ data, context }): Promise<WhatsappConnectionSummary> => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    if (data.method === "evolution_qr") {
-      await assertCanManageEvolutionSession(
-        context as never,
-        "whatsapp.activate",
-        "You do not have permission to manage the WhatsApp connection.",
-      );
-    } else {
-      await assertCanManageIntegrations(
-        context as never,
-        "whatsapp.activate",
-        "You do not have permission to manage the WhatsApp connection.",
-      );
-    }
+    await assertCanReplaceActiveMethod(
+      context as never,
+      data.method,
+      "whatsapp.activate",
+      "You do not have permission to manage the WhatsApp connection.",
+    );
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
@@ -366,8 +402,9 @@ export const whatsappCompleteEmbeddedSignup = createServerFn({ method: "POST" })
   .validator(completeEmbeddedSignupSchema)
   .handler(async ({ data, context }): Promise<WhatsappConnectionSummary> => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanManageIntegrations(
+    await assertCanReplaceActiveMethod(
       context as never,
+      data.coexistence ? "cloud_coexistence" : "cloud_api",
       "whatsapp.complete_embedded_signup",
       "You do not have permission to manage the WhatsApp connection.",
     );
@@ -391,8 +428,9 @@ export const whatsappSaveCloudCredentials = createServerFn({ method: "POST" })
   .validator(saveCloudCredentialsSchema)
   .handler(async ({ data, context }): Promise<WhatsappConnectionSummary> => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanManageIntegrations(
+    await assertCanReplaceActiveMethod(
       context as never,
+      "cloud_api",
       "whatsapp.save_cloud_credentials",
       "You do not have permission to manage the WhatsApp connection.",
     );

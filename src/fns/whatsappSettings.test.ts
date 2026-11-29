@@ -83,9 +83,12 @@ vi.mock("@/company/requestCompany.server", () => ({
 
 import {
   whatsappActivate,
+  whatsappCompleteEmbeddedSignup,
   whatsappDisconnect,
+  whatsappSaveCloudCredentials,
   whatsappStartQr,
   whatsappStatus,
+  type WhatsappSettingsStatus,
 } from "@/fns/whatsappSettings";
 
 /**
@@ -418,7 +421,7 @@ describe("whatsappSettings", () => {
     },
   );
 
-  test("whatsappActivate (cloud_api) still needs only settings.integrations", async () => {
+  test("whatsappActivate to cloud_api while evolution_qr is active refuses caller lacking users.update and keeps Evolution active (D1)", async () => {
     const evoRow = makeConnection({ id: EVO_ID, method: "evolution_qr", is_active: true });
     const cloudRow = makeConnection({
       id: CLOUD_ID,
@@ -428,6 +431,88 @@ describe("whatsappSettings", () => {
       last_qr: null,
     });
     const db = createFakeWhatsappDb([evoRow, cloudRow]);
+    dbBoundary.client = db.client;
+    dbBoundary.deniedPermissions = new Set(["users.update"]);
+
+    await expect(whatsappActivate({ data: { method: "cloud_api" } })).rejects.toThrow(
+      "You do not have permission",
+    );
+    expect(db.rows.find((r) => r.method === "evolution_qr")?.is_active).toBe(true);
+    expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
+  });
+
+  test("whatsappActivate to cloud_api while evolution_qr is active succeeds when caller has users.update (D1)", async () => {
+    const evoRow = makeConnection({ id: EVO_ID, method: "evolution_qr", is_active: true });
+    const cloudRow = makeConnection({
+      id: CLOUD_ID,
+      method: "cloud_api",
+      is_active: false,
+      status: "connected",
+      last_qr: null,
+    });
+    const db = createFakeWhatsappDb([evoRow, cloudRow]);
+    dbBoundary.client = db.client;
+    dbBoundary.deniedPermissions = new Set();
+
+    const activated = await whatsappActivate({ data: { method: "cloud_api" } });
+
+    expect(activated.method).toBe("cloud_api");
+    expect(activated.isActive).toBe(true);
+    expect(db.rows.find((r) => r.method === "evolution_qr")?.is_active).toBe(false);
+  });
+
+  test.each([
+    {
+      name: "whatsappSaveCloudCredentials",
+      call: () =>
+        whatsappSaveCloudCredentials({
+          data: {
+            phoneNumberId: "pn-1",
+            wabaId: "waba-1",
+            accessToken: "token-1",
+          },
+        }),
+    },
+    {
+      name: "whatsappCompleteEmbeddedSignup",
+      call: () =>
+        whatsappCompleteEmbeddedSignup({
+          data: {
+            code: "oauth-code-1",
+            phoneNumberId: "pn-1",
+            wabaId: "waba-1",
+          },
+        }),
+    },
+  ])(
+    "$name refuses caller lacking users.update while evolution_qr is active (D1)",
+    async ({ call }) => {
+      const evoRow = makeConnection({ id: EVO_ID, method: "evolution_qr", is_active: true });
+      const db = createFakeWhatsappDb([evoRow]);
+      dbBoundary.client = db.client;
+      dbBoundary.deniedPermissions = new Set(["users.update"]);
+
+      await expect(call()).rejects.toThrow("You do not have permission");
+      expect(db.rows.find((r) => r.method === "evolution_qr")?.is_active).toBe(true);
+    },
+  );
+
+  test("whatsappActivate to cloud_api when active method is already cloud needs only settings.integrations", async () => {
+    const coexistenceRow = makeConnection({
+      id: EVO_ID,
+      method: "cloud_coexistence",
+      is_active: true,
+      status: "connected",
+      last_qr: null,
+    });
+    const cloudRow = makeConnection({
+      id: CLOUD_ID,
+      method: "cloud_api",
+      is_active: false,
+      status: "connected",
+      last_qr: null,
+    });
+    const db = createFakeWhatsappDb([coexistenceRow, cloudRow]);
     dbBoundary.client = db.client;
     dbBoundary.deniedPermissions = new Set(["users.update"]);
 
@@ -450,5 +535,26 @@ describe("whatsappSettings", () => {
     const both = await whatsappStatus();
     expect(both.active?.status).toBe("pairing");
     expect(both.active?.lastQr).toBe("qr-secret");
+  });
+
+  test("whatsappStatus hides lastQr in a support session even when caller has both permissions", async () => {
+    const db = createFakeWhatsappDb([makeConnection({ status: "pairing", last_qr: "qr-secret" })]);
+    dbBoundary.client = db.client;
+    dbBoundary.deniedPermissions = new Set();
+
+    const result = await (
+      whatsappStatus as unknown as (args: unknown) => Promise<WhatsappSettingsStatus>
+    )({
+      context: {
+        userId: "user-1",
+        claims: { impersonator: "admin-1" },
+        supabase: {
+          rpc: vi.fn(async () => ({ data: true, error: null })),
+        },
+      },
+    });
+
+    expect(result.active?.status).toBe("pairing");
+    expect(result.active?.lastQr).toBeNull();
   });
 });

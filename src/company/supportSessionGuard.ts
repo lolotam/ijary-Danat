@@ -48,13 +48,20 @@ function readBearerClaimsFromRequest(): unknown {
 }
 
 /**
+ * يتحقق مما إذا كانت الجلسة الحالية جلسة دعم فني (انتحال) عبر ادعاءات السياق أو رمز Bearer.
+ */
+export function isSupportSession(claims: unknown): boolean {
+  return hasImpersonatorClaim(claims) || hasImpersonatorClaim(readBearerClaimsFromRequest());
+}
+
+/**
  * يرفض العملية الحساسة أثناء جلسة الدعم الفني برمز `SUPPORT_SESSION_FORBIDDEN`.
  *
  * Blocks password changes, user mutations, and payment-gateway credential
  * changes whenever the caller is acting inside a support impersonation session.
  */
 export function assertNotSupportSession(claims: unknown): void {
-  if (hasImpersonatorClaim(claims) || hasImpersonatorClaim(readBearerClaimsFromRequest())) {
+  if (isSupportSession(claims)) {
     throw new CompanyContextError("SUPPORT_SESSION_FORBIDDEN", "SUPPORT_SESSION_FORBIDDEN");
   }
 }

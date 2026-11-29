@@ -165,13 +165,19 @@ describe("writePasswordUnderReservation", () => {
   });
 
   it.each([
-    { label: "refused", hold: false as StepAnswer | StepAnswer[], logged: "PASSWORD_HOLD_REFUSED" },
+    {
+      label: "refused",
+      hold: false as StepAnswer | StepAnswer[],
+      logged: "PASSWORD_HOLD_REFUSED",
+      sweeps: 0,
+    },
     {
       label: "failed twice",
       hold: [new Error("connection reset"), new Error("connection reset")],
       logged: "PASSWORD_HOLD_FAILED",
+      sweeps: 1,
     },
-  ])("never sweeps the sessions when the hold was $label", async ({ hold, logged }) => {
+  ])("sweeps $sweeps time(s) when the hold was $label", async ({ hold, logged, sweeps }) => {
     const { store } = fakeStore({ hold });
     const signOutOnAmbiguous = vi.fn(async () => ({ error: null }));
 
@@ -184,7 +190,7 @@ describe("writePasswordUnderReservation", () => {
         { scope: "t", signOutOnAmbiguous },
       ),
     ).resolves.toEqual({ kind: "ambiguous" });
-    expect(signOutOnAmbiguous).not.toHaveBeenCalled();
+    expect(signOutOnAmbiguous).toHaveBeenCalledTimes(sweeps);
     expect(loggedLines()).toContain(`[t] ${logged}`);
   });
 

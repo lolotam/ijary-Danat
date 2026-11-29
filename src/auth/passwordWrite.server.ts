@@ -146,24 +146,29 @@ async function issuePermit(
 
 /**
  * يحوّل الحجز إلى فترة الانتظار، ويعيد المحاولة مرة واحدة إن رمى الاستدعاء الأول، ويعيد
- * true إن قُبل (أي إن كانت المحاولة ما زالت تملك الحجز).
+ * نتيجته: قُبل، أو رفضته القاعدة (المحاولة لم تعد تملك الحجز)، أو فشل.
  *
  * Without the hold a lost answer leaves no ambiguous event, so the code or
  * link could be reused against a password that did change. One retry covers
  * a transient DB blip; after it only a fixed code is logged and the
- * reservation expires on its own.
+ * reservation expires on its own. Only "refused" is a positive signal that a
+ * newer attempt owns the user; a failure must not be mistaken for it.
  */
-async function holdWithRetry(store: PasswordWriteStore, scope: string): Promise<boolean> {
+async function holdWithRetry(
+  store: PasswordWriteStore,
+  scope: string,
+): Promise<"held" | "refused" | "failed"> {
   let held: boolean;
   try {
     held = await store.hold();
   } catch {
     const retried = await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
-    if (retried === null) return false;
+    if (retried === null) return "failed";
     held = retried;
   }
-  if (!held) logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
-  return held;
+  if (held) return "held";
+  logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
+  return "refused";
 }
 
 /**
@@ -214,8 +219,11 @@ export async function writePasswordUnderReservation(
   await issuePermit(store, scope, onRejected);
   const outcome = await updatePasswordWithOutcome(run);
   if (outcome.kind === "ambiguous") {
-    const held = await holdWithRetry(store, scope);
-    if (held && signOutOnAmbiguous) await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
+    const hold = await holdWithRetry(store, scope);
+    // Fail closed: sweep unless the DB said a newer attempt owns the user.
+    if (hold !== "refused" && signOutOnAmbiguous) {
+      await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
+    }
     logStepFailure(scope, "PASSWORD_UPDATE_AMBIGUOUS");
     return { kind: "ambiguous" };
   }

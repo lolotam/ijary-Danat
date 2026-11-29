@@ -27,16 +27,22 @@ export { PASSWORD_WRITE_BUSY };
  *   - failed permit: a definitive rejection (`PasswordPermitRejectedError`)
  *     means PostgREST answered only after Postgres rolled the transaction
  *     back (or before it ran); as defence in depth `revokePermit` is still
- *     checked first, and only when it returns `true` does it log
- *     `PASSWORD_PERMIT_FAILED`, reopen the credential (`onRejected`), release
- *     the reservation, and throw `PasswordPermitFailedError` without sweeping
- *     sessions. If `revokePermit` returns `false` or throws, or for any other
- *     permit error, the outcome is treated as ambiguous, reopens nothing and
- *     never calls GoTrue: the RPC may still be running (it may not even hold
- *     the user lock yet), so `revokePermit` cannot fence a late issuance
- *     (which may also set `must_change_password`); instead, the owner-checked
- *     hold deletes the reservation under the user lock so a late call grants
- *     nothing, and the session sweep clears existing sessions;
+ *     checked first:
+ *       - `true`: log `PASSWORD_PERMIT_FAILED`, reopen the credential
+ *         (`onRejected`), release the reservation, and throw
+ *         `PasswordPermitFailedError` without sweeping sessions;
+ *       - `false`: since the permit RPC definitively issued nothing, `false`
+ *         means reservation ownership was lost (expired or replaced) — log
+ *         `PASSWORD_PERMIT_REFUSED`, release quietly without reopening or
+ *         sweeping sessions (which could sign out sessions created after a
+ *         newer change), and throw `PasswordWriteBusyError`;
+ *       - `null` (`revokePermit` threw) or any other permit error: the outcome
+ *         is treated as ambiguous, reopens nothing and never calls GoTrue: the
+ *         RPC may still be running (it may not even hold the user lock yet),
+ *         so `revokePermit` cannot fence a late issuance (which may also set
+ *         `must_change_password`); instead, the owner-checked hold deletes the
+ *         reservation under the user lock so a late call grants nothing, and
+ *         the session sweep clears existing sessions;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
  *     slow audit write can never delay it, then, only when the hold was
  *     accepted, sweep the user's sessions (best effort), since the password
@@ -211,9 +217,13 @@ export async function releaseReservationQuietly(
  *
  * A `PasswordPermitRejectedError` means PostgREST answered only after
  * Postgres rolled the transaction back (or before it ran). As defence in
- * depth `revokePermit` is checked first: only when it confirms `true` is it
- * safe to reopen the code/link, release, and throw `PasswordPermitFailedError`
- * without sweeping sessions; otherwise `"failed"` routes to `settleAmbiguous`.
+ * depth `revokePermit` is checked first: when it confirms `true`, reopen the
+ * code/link, release, and throw `PasswordPermitFailedError` without sweeping
+ * sessions; when it returns `false` (reservation ownership lost, since the
+ * permit RPC definitively issued nothing), log `PASSWORD_PERMIT_REFUSED`,
+ * release quietly without reopening or sweeping, and throw
+ * `PasswordWriteBusyError`; when `revokePermit` throws (`null`), return
+ * `"failed"` to route to `settleAmbiguous`.
  *
  * Any other thrown error leaves the RPC outcome unknown: it may still be
  * running (not yet holding the user lock), so `revokePermit` cannot fence
@@ -232,7 +242,12 @@ async function issuePermit(
   } catch (error) {
     if (error instanceof PasswordPermitRejectedError) {
       const revoked = await runStep(scope, "PASSWORD_PERMIT_REVOKE_FAILED", store.revokePermit);
-      if (revoked !== true) return "failed";
+      if (revoked === null) return "failed";
+      if (revoked === false) {
+        logStepFailure(scope, "PASSWORD_PERMIT_REFUSED");
+        await releaseReservationQuietly(store, scope);
+        throw new PasswordWriteBusyError();
+      }
       logStepFailure(scope, PASSWORD_PERMIT_FAILED);
       await compensate(store, scope, options.onRejected);
       throw new PasswordPermitFailedError({ cause: error });

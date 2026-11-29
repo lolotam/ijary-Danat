@@ -40,6 +40,8 @@
 --     `consume_whatsapp_quota` (323) does, for `current_company_id()` only.
 --
 -- Rollback (after 351, 350, 349 and 348 are rolled back):
+--   drop trigger if exists provider_configs_guard_evolution_row on public.provider_configs;
+--   drop function if exists public.tg_provider_configs_guard_evolution_row();
 --   drop function if exists public.refund_whatsapp_quota(date);
 --   drop function if exists public.reserve_reset_whatsapp_quota();
 --   drop function if exists public.reserve_password_reset_slot(text, text, text);
@@ -348,3 +350,52 @@ $$;
 
 revoke all on function public.refund_whatsapp_quota(date) from public, anon, authenticated;
 grant execute on function public.refund_whatsapp_quota(date) to company_service;
+
+------------------------------------------------------------
+-- 6. D1 guard on evolution_api row in provider_configs
+------------------------------------------------------------
+
+/*
+ * يمنع أدوار المتصفح من إنشاء أو تعديل أو حذف صف `evolution_api` في `provider_configs`
+ * إلا لمن يملك صلاحيتَي `settings.integrations` و`users.update` معاً (D1).
+ *
+ * Staff reset codes are delivered through the company's paired Evolution
+ * WhatsApp account, so whoever can pair or manage that session (or point the
+ * `evolution_api` row at another Evolution server) can read every reset code.
+ * Reads the request role like `tg_provider_configs_guard_email_rows` (344);
+ * `company_service` and `service_role` are not affected.
+ */
+create or replace function public.tg_provider_configs_guard_evolution_row()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_role text := coalesce(
+    nullif(nullif(current_setting('role', true), 'none'), ''),
+    nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '')
+  );
+  v_provider text := case when tg_op = 'DELETE' then old.provider::text else new.provider::text end;
+begin
+  if coalesce(v_role, '') in ('anon', 'authenticated')
+     and (v_provider = 'evolution_api'
+          or (tg_op = 'UPDATE' and old.provider::text = 'evolution_api'))
+     and not (
+       coalesce((select public.has_permission((select auth.uid()), 'settings.integrations')), false)
+       and coalesce((select public.has_permission((select auth.uid()), 'users.update')), false)
+     )
+  then
+    raise exception 'EVOLUTION_SESSION_D1: managing the WhatsApp session needs settings.integrations and users.update'
+      using errcode = '42501';
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
+
+revoke execute on function public.tg_provider_configs_guard_evolution_row() from public, anon;
+
+drop trigger if exists provider_configs_guard_evolution_row on public.provider_configs;
+create trigger provider_configs_guard_evolution_row
+  before insert or update or delete on public.provider_configs
+  for each row execute function public.tg_provider_configs_guard_evolution_row();

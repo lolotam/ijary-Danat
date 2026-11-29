@@ -148,10 +148,35 @@ describe("writePasswordUnderReservation", () => {
     expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
   });
 
-  it("treats a definitive permit rejection whose revoke returns false as ambiguous: holds, sweeps, never reopens", async () => {
+  it("treats a definitive permit rejection whose revoke returns false as busy: releases without reopening, holding, or signing out", async () => {
     const { store, calls } = fakeStore({
       permit: new PasswordPermitRejectedError(),
       revokePermit: false,
+    });
+    const run = vi.fn(async () => ({ error: null }));
+    const onRejected = vi.fn(async () => {
+      calls.push("reopen");
+    });
+    const signOutOnAmbiguous = vi.fn(async () => {
+      calls.push("sign-out");
+      return { error: null };
+    });
+
+    await expect(
+      writePasswordUnderReservation(store, run, { scope: "t", onRejected, signOutOnAmbiguous }),
+    ).rejects.toBeInstanceOf(PasswordWriteBusyError);
+
+    expect(run).not.toHaveBeenCalled();
+    expect(onRejected).not.toHaveBeenCalled();
+    expect(signOutOnAmbiguous).not.toHaveBeenCalled();
+    expect(calls).toEqual(["permit", "revokePermit", "release"]);
+    expect(loggedLines()).toContain("[t] PASSWORD_PERMIT_REFUSED");
+  });
+
+  it("treats a definitive permit rejection whose revoke throws as ambiguous: holds, sweeps, never reopens", async () => {
+    const { store, calls } = fakeStore({
+      permit: new PasswordPermitRejectedError(),
+      revokePermit: new Error("connection reset"),
     });
     const run = vi.fn(async () => ({ error: null }));
     const onRejected = vi.fn(async () => {
@@ -169,7 +194,12 @@ describe("writePasswordUnderReservation", () => {
     expect(run).not.toHaveBeenCalled();
     expect(onRejected).not.toHaveBeenCalled();
     expect(calls).toEqual(["permit", "revokePermit", "hold", "sign-out"]);
-    expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
+    expect(loggedLines()).toEqual(
+      expect.arrayContaining([
+        "[t] PASSWORD_PERMIT_REVOKE_FAILED",
+        `[t] ${PASSWORD_PERMIT_FAILED}`,
+      ]),
+    );
   });
 
   it("logs PASSWORD_HOLD_REFUSED when the hold no longer owns the reservation", async () => {

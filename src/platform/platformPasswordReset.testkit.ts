@@ -40,6 +40,8 @@ export const state = {
   limited: false,
   /** "kind:key" pairs whose slots are spent, as the platform reserve would answer. */
   spentSlots: new Set<string>(),
+  /** يُستدعى قبل إصدار تصريح المنصة؛ إن أعاد خطأً يُردّ به بدل إصدار التصريح. */
+  beforePermit: null as (() => { code: string; message?: string } | void) | null,
   rpcCalls: [] as Array<{ name: string; args: Record<string, unknown> }>,
 };
 
@@ -55,6 +57,7 @@ export function resetPlatformState(adminId: string): void {
   state.failUpdates = false;
   state.limited = false;
   state.spentSlots = new Set();
+  state.beforePermit = null;
   state.rpcCalls = [];
 }
 
@@ -187,11 +190,16 @@ export async function platformRpc(name: string, args: Record<string, unknown>) {
     if (owned) state.held.add(args.p_user_id as string);
     return { data: owned, error: null };
   }
-  if (
-    name === "issue_platform_password_write_permit" ||
-    // No fake GoTrue write ever spends the permit: owned means unspent.
-    name === "revoke_platform_password_write_permit"
-  ) {
+  if (name === "issue_platform_password_write_permit") {
+    const err = state.beforePermit?.();
+    if (err) return { data: null, error: err };
+    return {
+      data: state.inflight.get(args.p_user_id as string) === args.p_attempt_id,
+      error: null,
+    };
+  }
+  // No fake GoTrue write ever spends the permit: owned means unspent.
+  if (name === "revoke_platform_password_write_permit") {
     return {
       data: state.inflight.get(args.p_user_id as string) === args.p_attempt_id,
       error: null,

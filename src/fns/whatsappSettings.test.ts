@@ -10,6 +10,7 @@ const TEST_MASTER_KEY = Buffer.alloc(32, 8).toString("base64");
 const dbBoundary = vi.hoisted(() => ({
   client: null as unknown,
   permissionAllowed: true,
+  deniedPermissions: new Set<string>(),
 }));
 
 vi.mock("@tanstack/react-start", () => {
@@ -17,7 +18,20 @@ vi.mock("@tanstack/react-start", () => {
     const fn: any = (args?: { data?: unknown; context?: unknown }) =>
       fn._handler({
         data: fn._schema ? fn._schema.parse(args?.data) : args?.data,
-        context: args?.context ?? fn._context ?? {},
+        context: args?.context ??
+          fn._context ?? {
+            userId: "user-1",
+            supabase: {
+              rpc: vi.fn(async (fnName: string, params: { _code?: string }) => {
+                if (fnName === "has_permission" && params?._code) {
+                  const allowed =
+                    dbBoundary.permissionAllowed && !dbBoundary.deniedPermissions.has(params._code);
+                  return { data: allowed, error: null };
+                }
+                return { data: null, error: null };
+              }),
+            },
+          },
       });
     fn.middleware = vi.fn().mockReturnValue(fn);
     fn.validator = vi.fn().mockImplementation((schema: any) => {
@@ -47,9 +61,9 @@ vi.mock("@/integrations/supabase/auth-middleware", () => ({
 }));
 
 vi.mock("@/fns/requirePermission", () => ({
-  requirePermission: vi.fn(async () => {
-    if (!dbBoundary.permissionAllowed) {
-      throw new Error("You do not have permission to manage the WhatsApp connection.");
+  requirePermission: vi.fn(async (_ctx: unknown, input: { code: string; refusal: string }) => {
+    if (!dbBoundary.permissionAllowed || dbBoundary.deniedPermissions.has(input.code)) {
+      throw new Error(input.refusal);
     }
   }),
 }));
@@ -231,6 +245,7 @@ describe("whatsappSettings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     dbBoundary.permissionAllowed = true;
+    dbBoundary.deniedPermissions = new Set();
     process.env.EVOLUTION_API_URL = "https://evo.example.test";
     process.env.EVOLUTION_API_KEY = "evo-global-key";
     process.env.APP_BASE_URL = "https://ijary.app";
@@ -369,5 +384,71 @@ describe("whatsappSettings", () => {
     const updatedEvo = db.rows.find((r) => r.method === "evolution_qr");
     expect(updatedEvo?.status).toBe("disconnected");
     expect(updatedEvo?.last_qr).toBeNull();
+  });
+
+  test.each([
+    {
+      name: "whatsappStartQr",
+      call: () => whatsappStartQr(),
+    },
+    {
+      name: "whatsappDisconnect (evolution_qr)",
+      call: () => whatsappDisconnect({ data: { method: "evolution_qr" } }),
+    },
+    {
+      name: "whatsappDisconnect (active evolution_qr)",
+      call: () => whatsappDisconnect({ data: {} }),
+    },
+    {
+      name: "whatsappActivate (evolution_qr)",
+      call: () => whatsappActivate({ data: { method: "evolution_qr" } }),
+    },
+  ])(
+    "$name refuses a caller missing users.update or settings.integrations (D1)",
+    async ({ call }) => {
+      const evoRow = makeConnection({ id: EVO_ID, method: "evolution_qr", is_active: true });
+
+      dbBoundary.client = createFakeWhatsappDb([evoRow]).client;
+      dbBoundary.deniedPermissions = new Set(["users.update"]);
+      await expect(call()).rejects.toThrow("You do not have permission");
+
+      dbBoundary.client = createFakeWhatsappDb([evoRow]).client;
+      dbBoundary.deniedPermissions = new Set(["settings.integrations"]);
+      await expect(call()).rejects.toThrow("You do not have permission");
+    },
+  );
+
+  test("whatsappActivate (cloud_api) still needs only settings.integrations", async () => {
+    const evoRow = makeConnection({ id: EVO_ID, method: "evolution_qr", is_active: true });
+    const cloudRow = makeConnection({
+      id: CLOUD_ID,
+      method: "cloud_api",
+      is_active: false,
+      status: "connected",
+      last_qr: null,
+    });
+    const db = createFakeWhatsappDb([evoRow, cloudRow]);
+    dbBoundary.client = db.client;
+    dbBoundary.deniedPermissions = new Set(["users.update"]);
+
+    const activated = await whatsappActivate({ data: { method: "cloud_api" } });
+
+    expect(activated.method).toBe("cloud_api");
+    expect(activated.isActive).toBe(true);
+  });
+
+  test("whatsappStatus hides lastQr during pairing when caller lacks users.update, and shows it with both", async () => {
+    const db = createFakeWhatsappDb([makeConnection({ status: "pairing", last_qr: "qr-secret" })]);
+    dbBoundary.client = db.client;
+
+    dbBoundary.deniedPermissions = new Set(["users.update"]);
+    const settingsOnly = await whatsappStatus();
+    expect(settingsOnly.active?.status).toBe("pairing");
+    expect(settingsOnly.active?.lastQr).toBeNull();
+
+    dbBoundary.deniedPermissions = new Set();
+    const both = await whatsappStatus();
+    expect(both.active?.status).toBe("pairing");
+    expect(both.active?.lastQr).toBe("qr-secret");
   });
 });

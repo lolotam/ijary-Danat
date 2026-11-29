@@ -81,9 +81,29 @@ async function assertCanManageIntegrations(
 }
 
 /**
- * يحوّل صف `whatsapp_connections` إلى ملخص آمن؛ يُظهر `lastQr` أثناء الاقتران فقط.
+ * يتحقق من امتلاك المستخدم صلاحيتَي التكاملات وإدارة المستخدمين لإدارة جلسة Evolution واتساب.
+ *
+ * D1: staff reset codes are delivered through the company's paired Evolution
+ * WhatsApp account, so whoever can pair or manage that session (or point the
+ * `evolution_api` provider elsewhere) can intercept every reset code.
  */
-function toSummary(row: WhatsappConnectionRow): WhatsappConnectionSummary {
+async function assertCanManageEvolutionSession(
+  context: PermissionContext,
+  attempted: string,
+  refusal: string,
+): Promise<void> {
+  await assertCanManageIntegrations(context, attempted, refusal);
+  await requirePermission(context, {
+    code: "users.update",
+    attempted,
+    refusal,
+  });
+}
+
+/**
+ * يحوّل صف `whatsapp_connections` إلى ملخص آمن؛ يُظهر `lastQr` أثناء الاقتران فقط ولمن يملك صلاحية العرض.
+ */
+function toSummary(row: WhatsappConnectionRow, includeQr = true): WhatsappConnectionSummary {
   return {
     id: row.id,
     method: row.method,
@@ -93,7 +113,7 @@ function toSummary(row: WhatsappConnectionRow): WhatsappConnectionSummary {
     lastSeenAt: row.last_seen_at,
     connectedAt: row.connected_at,
     lastError: row.last_error,
-    lastQr: row.status === "pairing" ? row.last_qr : null,
+    lastQr: includeQr && row.status === "pairing" ? row.last_qr : null,
   };
 }
 
@@ -130,16 +150,32 @@ async function activateConnectionRow(
 }
 
 /**
- * يعرض حالة اتصالات واتساب للشركة الحالية دون كشف أي أسرار، مع إظهار رمز QR أثناء الاقتران فقط.
+ * يعرض حالة اتصالات واتساب للشركة الحالية دون كشف أي أسرار، مع إظهار رمز QR أثناء الاقتران فقط
+ * ولمن يملك صلاحيتَي التكاملات وإدارة المستخدمين (D1).
  */
 export const whatsappStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }): Promise<WhatsappSettingsStatus> => {
+    const permCtx = context as never as PermissionContext;
     await assertCanManageIntegrations(
-      context as never,
+      permCtx,
       "whatsapp.status",
       "You do not have permission to view WhatsApp settings.",
     );
+
+    // `lastQr` is the pairing credential for the session that carries staff
+    // reset codes (D1); hide it unless the caller also holds `users.update`.
+    // Status is polled, and `requirePermission` records a denial audit row on
+    // every refusal, so a plain `has_permission` check hides the QR without
+    // flooding the audit log; an errored check fails closed (no QR).
+    const { data: canUpdateUsers, error: qrCheckError } = await permCtx.supabase.rpc(
+      "has_permission",
+      {
+        _code: "users.update",
+        _user_id: permCtx.userId,
+      },
+    );
+    const canViewQr = !qrCheckError && canUpdateUsers === true;
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
@@ -153,7 +189,7 @@ export const whatsappStatus = createServerFn({ method: "GET" })
       throw new Error(`Failed to load WhatsApp status: ${error.message}`);
     }
 
-    const connections = (data ?? []).map(toSummary);
+    const connections = (data ?? []).map((row) => toSummary(row, canViewQr));
     const active = connections.find((c) => c.isActive) ?? null;
     return { active, connections };
   });
@@ -165,7 +201,7 @@ export const whatsappStartQr = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanManageIntegrations(
+    await assertCanManageEvolutionSession(
       context as never,
       "whatsapp.start_qr",
       "You do not have permission to manage the WhatsApp connection.",
@@ -186,11 +222,19 @@ export const whatsappDisconnect = createServerFn({ method: "POST" })
   .validator(optionalMethodSchema)
   .handler(async ({ data, context }) => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanManageIntegrations(
-      context as never,
-      "whatsapp.disconnect",
-      "You do not have permission to manage the WhatsApp connection.",
-    );
+    if (data?.method === "evolution_qr") {
+      await assertCanManageEvolutionSession(
+        context as never,
+        "whatsapp.disconnect",
+        "You do not have permission to manage the WhatsApp connection.",
+      );
+    } else {
+      await assertCanManageIntegrations(
+        context as never,
+        "whatsapp.disconnect",
+        "You do not have permission to manage the WhatsApp connection.",
+      );
+    }
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
@@ -206,6 +250,13 @@ export const whatsappDisconnect = createServerFn({ method: "POST" })
         throw new Error(`Failed to load active WhatsApp connection: ${error.message}`);
       }
       targetMethod = activeRow?.method ?? "evolution_qr";
+      if (targetMethod === "evolution_qr") {
+        await assertCanManageEvolutionSession(
+          context as never,
+          "whatsapp.disconnect",
+          "You do not have permission to manage the WhatsApp connection.",
+        );
+      }
     }
 
     if (targetMethod === "evolution_qr") {
@@ -238,11 +289,19 @@ export const whatsappActivate = createServerFn({ method: "POST" })
   .validator(methodSchema)
   .handler(async ({ data, context }): Promise<WhatsappConnectionSummary> => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanManageIntegrations(
-      context as never,
-      "whatsapp.activate",
-      "You do not have permission to manage the WhatsApp connection.",
-    );
+    if (data.method === "evolution_qr") {
+      await assertCanManageEvolutionSession(
+        context as never,
+        "whatsapp.activate",
+        "You do not have permission to manage the WhatsApp connection.",
+      );
+    } else {
+      await assertCanManageIntegrations(
+        context as never,
+        "whatsapp.activate",
+        "You do not have permission to manage the WhatsApp connection.",
+      );
+    }
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);

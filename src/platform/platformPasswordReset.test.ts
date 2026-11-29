@@ -394,6 +394,27 @@ describe("platform reset steps", () => {
     expect(mocks.signOutAuthUser).toHaveBeenCalledWith(ADMIN_ID);
   });
 
+  it("returns RESET_FAILED, reopens the code, and writes no ambiguous audit when the permit rejects with 42501", async () => {
+    const { requestId, code } = await issueAdminCode();
+    state.beforePermit = () => ({ code: "42501", message: "permission denied" });
+
+    const result = await confirmPlatformResetCode(context(), {
+      requestId,
+      code,
+      newPassword: "N3w-passw0rd",
+    });
+
+    expect(result).toEqual({ ok: false, error: "RESET_FAILED" });
+    expect(state.rows[0].consumed_at).toBeNull();
+    expect(state.inflight.size).toBe(0);
+    expect(state.held.has(ADMIN_ID)).toBe(false);
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
+    expect(mocks.signOutAuthUser).not.toHaveBeenCalled();
+    expect(mocks.writePlatformAudit).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: "platform.password_reset.ambiguous" }),
+    );
+  });
+
   it("keeps the earlier code verifiable when a resend is skipped past the per-admin cap", async () => {
     const { requestId, code } = await issueAdminCode();
     const before = { ...state.rows[0] };

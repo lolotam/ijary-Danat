@@ -1,4 +1,9 @@
-import { PasswordWriteBusyError, type PasswordWriteStore } from "@/auth/passwordWrite.server";
+import {
+  isDefinitivePermitRejection,
+  PasswordPermitRejectedError,
+  PasswordWriteBusyError,
+  type PasswordWriteStore,
+} from "@/auth/passwordWrite.server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 /**
@@ -42,7 +47,6 @@ export function platformPasswordWriteStore(
    */
   const call = async (
     fn:
-      | "issue_platform_password_write_permit"
       | "finalize_platform_password_reset"
       | "release_platform_password_reset_inflight"
       | "record_platform_password_reset_ambiguous"
@@ -53,7 +57,14 @@ export function platformPasswordWriteStore(
     return data === true;
   };
   return {
-    permit: () => call("issue_platform_password_write_permit"),
+    permit: async () => {
+      const { data, error } = await supabaseAdmin.rpc("issue_platform_password_write_permit", args);
+      if (error) {
+        if (isDefinitivePermitRejection(error)) throw new PasswordPermitRejectedError();
+        throw new Error("issue_platform_password_write_permit failed");
+      }
+      return data === true;
+    },
     finalize: () => call("finalize_platform_password_reset"),
     release: async () => {
       await call("release_platform_password_reset_inflight");

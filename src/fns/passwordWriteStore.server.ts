@@ -1,6 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { PasswordWriteBusyError, type PasswordWriteStore } from "@/auth/passwordWrite.server";
+import {
+  isDefinitivePermitRejection,
+  PasswordPermitRejectedError,
+  PasswordWriteBusyError,
+  type PasswordWriteStore,
+} from "@/auth/passwordWrite.server";
 import type { Database } from "@/integrations/supabase/database.types";
 
 /**
@@ -87,7 +92,10 @@ export function companyPasswordWriteStore(
         ...args,
         ...(setMustChange ? { p_set_must_change: true } : {}),
       });
-      if (error) throw new Error("issue_password_write_permit failed");
+      if (error) {
+        if (isDefinitivePermitRejection(error)) throw new PasswordPermitRejectedError();
+        throw new Error("issue_password_write_permit failed");
+      }
       return data === true;
     },
     finalize: async () => {

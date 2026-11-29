@@ -24,13 +24,17 @@ export { PASSWORD_WRITE_BUSY };
  *     compensation (reopen the code or link), then release. A spent permit
  *     means a write did reach the table, so the refusal is treated as
  *     ambiguous;
- *   - failed permit: treated as ambiguous, reopens nothing and never calls
- *     GoTrue. When the permit RPC throws, it may still be running (it may
- *     not even hold the user lock yet), so `revokePermit` cannot fence a
- *     late issuance (which may also set `must_change_password`); instead,
- *     the owner-checked hold deletes the reservation under the user lock
- *     so a late call grants nothing, and the session sweep clears existing
- *     sessions;
+ *   - failed permit: a definitive rejection (`PasswordPermitRejectedError`)
+ *     means PostgREST answered only after Postgres rolled the transaction
+ *     back, so no permit exists and no late issuance can land; it logs
+ *     `PASSWORD_PERMIT_FAILED`, reopens the credential (`onRejected`),
+ *     releases the reservation, and throws without sweeping sessions. Any
+ *     other error is treated as ambiguous, reopens nothing and never calls
+ *     GoTrue: the RPC may still be running (it may not even hold the user
+ *     lock yet), so `revokePermit` cannot fence a late issuance (which may
+ *     also set `must_change_password`); instead, the owner-checked hold
+ *     deletes the reservation under the user lock so a late call grants
+ *     nothing, and the session sweep clears existing sessions;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
  *     slow audit write can never delay it, then, only when the hold was
  *     accepted, sweep the user's sessions (best effort), since the password
@@ -52,6 +56,31 @@ export class PasswordWriteBusyError extends Error {
     super(PASSWORD_WRITE_BUSY);
     this.name = "PasswordWriteBusyError";
   }
+}
+
+/** خطأ يُرمى حين يرفض PostgREST أو قاعدة البيانات إصدار تصريح الكتابة رفضاً قاطعاً دون التزام. */
+export class PasswordPermitRejectedError extends Error {
+  constructor() {
+    super(PASSWORD_PERMIT_FAILED);
+    this.name = "PasswordPermitRejectedError";
+  }
+}
+
+/**
+ * يتحقق من أن خطأ تصريح الكتابة رفضٌ قاطع لم يلتزم فيه استدعاء القاعدة، لا انقطاعٌ ملتبس.
+ *
+ * A PostgREST error response carrying a SQLSTATE or `PGRST*` code arrives only
+ * after Postgres rolled the transaction back (or before it ran); class `08`
+ * connection exceptions are excluded because the connection may drop after
+ * commit, and empty/missing codes or gateway errors remain unknown outcomes.
+ */
+export function isDefinitivePermitRejection(
+  error: { code?: string | null } | null | undefined,
+): boolean {
+  const code = error?.code;
+  if (!code) return false;
+  if (code.startsWith("PGRST")) return true;
+  return /^[0-9A-Z]{5}$/.test(code) && !code.startsWith("08");
 }
 
 /** عمليات الحجز حول استدعاء GoTrue، مربوطة بمستخدم ومحاولة واحدة. */
@@ -140,17 +169,22 @@ export async function releaseReservationQuietly(
 }
 
 /**
- * يصدر تصريح الكتابة قبل GoTrue مباشرة، ويعوّض ثم يرمي عند الرفض أو يعيد "failed" عند خطأ القاعدة.
+ * يصدر تصريح الكتابة قبل GoTrue مباشرة: يعوّض ويرمي عند الرفض أو الخطأ القاطع، أو يعيد "failed" عند الملتبس.
  *
- * A refusal means the reservation expired or a newer attempt took it over
- * while this caller was preparing: nothing may be written, and the caller
- * answers busy.
+ * A refusal (`false`) means the reservation expired or a newer attempt took
+ * it over while this caller was preparing: nothing may be written, and the
+ * caller answers busy.
  *
- * When `permit()` throws, the RPC may still be running (it may not even hold
- * the user lock yet), so `revokePermit` cannot fence a late issuance and
- * reopening a credential would race it. Returning `"failed"` lets the caller
- * fail closed through `settleAmbiguous` without touching `onRejected` or
- * `revokePermit`.
+ * A `PasswordPermitRejectedError` means PostgREST answered only after
+ * Postgres rolled the transaction back, so no permit exists and no late
+ * issuance can land; reopening the code/link and releasing is safe and the
+ * sessions must not be swept.
+ *
+ * Any other thrown error leaves the RPC outcome unknown: it may still be
+ * running (not yet holding the user lock), so `revokePermit` cannot fence
+ * a late issuance and reopening a credential would race it. Returning
+ * `"failed"` lets the caller fail closed through `settleAmbiguous` without
+ * touching `onRejected` or `revokePermit`.
  */
 async function issuePermit(
   store: PasswordWriteStore,
@@ -160,7 +194,12 @@ async function issuePermit(
   let permitted: boolean;
   try {
     permitted = await store.permit();
-  } catch {
+  } catch (error) {
+    if (error instanceof PasswordPermitRejectedError) {
+      logStepFailure(scope, PASSWORD_PERMIT_FAILED);
+      await compensate(store, scope, options.onRejected);
+      throw new Error(PASSWORD_PERMIT_FAILED, { cause: error });
+    }
     return "failed";
   }
   if (!permitted) {

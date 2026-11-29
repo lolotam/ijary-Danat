@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 
 import {
+  isDefinitivePermitRejection,
   PASSWORD_PERMIT_FAILED,
+  PasswordPermitRejectedError,
   PasswordWriteBusyError,
   type PasswordWriteStore,
   writePasswordUnderReservation,
@@ -122,6 +124,27 @@ describe("writePasswordUnderReservation", () => {
     expect(calls).toEqual(["permit", "hold", "sign-out"]);
     expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
     expect(loggedLines().join("\n")).not.toContain("relation does not exist");
+  });
+
+  it("logs PASSWORD_PERMIT_FAILED, reopens, releases, and throws without holding or signing out when permit is definitively rejected", async () => {
+    const { store, calls } = fakeStore({ permit: new PasswordPermitRejectedError() });
+    const run = vi.fn(async () => ({ error: null }));
+    const onRejected = vi.fn(async () => {
+      calls.push("reopen");
+    });
+    const signOutOnAmbiguous = vi.fn(async () => {
+      calls.push("sign-out");
+      return { error: null };
+    });
+
+    await expect(
+      writePasswordUnderReservation(store, run, { scope: "t", onRejected, signOutOnAmbiguous }),
+    ).rejects.toThrow(PASSWORD_PERMIT_FAILED);
+
+    expect(run).not.toHaveBeenCalled();
+    expect(signOutOnAmbiguous).not.toHaveBeenCalled();
+    expect(calls).toEqual(["permit", "reopen", "release"]);
+    expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
   });
 
   it("logs PASSWORD_HOLD_REFUSED when the hold no longer owns the reservation", async () => {
@@ -314,5 +337,20 @@ describe("writePasswordUnderReservation", () => {
     ).resolves.toEqual({ kind: "ok", revokeFailed: true });
     expect(loggedLines()).toContain("[t] CREDENTIAL_REVOKE_FAILED");
     expect(loggedLines().join("\n")).not.toContain("connection reset");
+  });
+});
+
+describe("isDefinitivePermitRejection", () => {
+  test.each([
+    { label: "SQLSTATE permission error 42501", error: { code: "42501" }, expected: true },
+    { label: "SQLSTATE raise exception P0001", error: { code: "P0001" }, expected: true },
+    { label: "SQLSTATE query canceled 57014", error: { code: "57014" }, expected: true },
+    { label: "PostgREST error PGRST202", error: { code: "PGRST202" }, expected: true },
+    { label: "SQLSTATE connection exception 08006", error: { code: "08006" }, expected: false },
+    { label: "empty code", error: { code: "" }, expected: false },
+    { label: "undefined code", error: { code: undefined }, expected: false },
+    { label: "null error", error: null, expected: false },
+  ])("returns $expected for $label", ({ error, expected }) => {
+    expect(isDefinitivePermitRejection(error)).toBe(expected);
   });
 });

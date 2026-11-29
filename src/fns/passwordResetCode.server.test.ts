@@ -299,6 +299,23 @@ describe("sendResetCode", () => {
     expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
   });
 
+  it("does not spend the account's hidden send allowance on a channel it has no destination for", async () => {
+    const emailOnly = { ...ACCOUNT, phone: null };
+    mocks.loadResetAccount.mockResolvedValue(emailOnly);
+    mocks.loadResetAccountById.mockResolvedValue(emailOnly);
+
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+
+    await sendResetCode(contextFor(), {
+      requestId: started.requestId,
+      channel: "whatsapp",
+    });
+
+    expect(codeState.reservations.filter((r) => r.kind === "user_send")).toEqual([]);
+    expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
+  });
+
   it("hides a provider failure behind the same acknowledgement, audited server-side", async () => {
     mocks.sendResetCodeEmail.mockImplementation(async (_companyId, input: { code: string }) => {
       throw new Error(`provider rejected body containing ${input.code}`);

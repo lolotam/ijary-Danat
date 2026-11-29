@@ -344,16 +344,19 @@ async function claimOrRefund(
 /**
  * ينفّذ خطوات التسليم الحقيقي بالترتيب ويعيد رمز فشل ثابتاً أو null عند النجاح.
  *
- * Only the selected channel is resolved. The claim writes the new hash BEFORE
- * the provider call, so a code that arrives is always verifiable; a failed
- * delivery leaves an unusable hash behind. A skipped send (hidden cap, account
- * or channel no longer eligible, WhatsApp quota spent) still claims the row
- * (`claimSkippedSend`), keeping a code already delivered: the WhatsApp quota
- * is reserved before the claim for that reason, and handed back to the month
- * it was charged to when the claim is lost to a concurrent request or refused
- * because a password write of the user is in flight (nothing is sent then).
- * The WhatsApp message (branding, template binding) is prepared before the
- * quota is reserved, so a failure there charges nothing.
+ * Only the selected channel is resolved. The per-user cap is reserved only
+ * after a destination is confirmed, so a channel the account lacks is a
+ * decoy-like skip that spends nothing of the account's allowance. The claim
+ * writes the new hash BEFORE the provider call, so a code that arrives is
+ * always verifiable; a failed delivery leaves an unusable hash behind. A
+ * skipped send (hidden cap, account or channel no longer eligible, WhatsApp
+ * quota spent) still claims the row (`claimSkippedSend`), keeping a code
+ * already delivered: the WhatsApp quota is reserved before the claim for that
+ * reason, and handed back to the month it was charged to when the claim is
+ * lost to a concurrent request or refused because a password write of the user
+ * is in flight (nothing is sent then). The WhatsApp message (branding,
+ * template binding) is prepared before the quota is reserved, so a failure
+ * there charges nothing.
  */
 async function deliverIfAllowed(
   db: SupabaseClient<Database>,
@@ -362,10 +365,6 @@ async function deliverIfAllowed(
   channel: ResetChannel,
   clientIp: string | null,
 ): Promise<string | null> {
-  if (!(await reserveSlot(db, "user_send", row.user_id, clientIp))) {
-    await claimSkippedSend(db, row, channel);
-    return ACCOUNT_RATE_LIMITED;
-  }
   const profile = await loadResetAccountById(db, row.user_id, row.audience as ResetAudience);
   const channels = profile ? await loadCompanyResetChannel(db, company.id, channel) : null;
   const destination =
@@ -375,6 +374,10 @@ async function deliverIfAllowed(
   if (!profile || !channels || !destination) {
     await claimSkippedSend(db, row, channel);
     return profile ? "CHANNEL_UNAVAILABLE" : "ACCOUNT_UNAVAILABLE";
+  }
+  if (!(await reserveSlot(db, "user_send", row.user_id, clientIp))) {
+    await claimSkippedSend(db, row, channel);
+    return ACCOUNT_RATE_LIMITED;
   }
 
   const code = generateResetCode();

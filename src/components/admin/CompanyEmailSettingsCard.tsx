@@ -22,6 +22,7 @@ import {
   type SaveCompanyEmailSettingsInput,
 } from "@/fns/companyEmailSettings";
 import type { EmailSenderStatus } from "@/fns/emailSenderStatus";
+import { useIntegrationVisibility } from "@/hooks/useIntegrationVisibility";
 import { useI18n } from "@/i18n/provider";
 import { emailRevisionKey } from "@/lib/emailTestErrors";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
@@ -184,6 +185,13 @@ export function CompanyEmailSettingsCard({
   onSaveEmailLogo?: (url: string | null) => Promise<void>;
 }) {
   const { t } = useI18n();
+  const { isVisible, isLoading: visibilityLoading } = useIntegrationVisibility();
+  const resendVisible = isVisible("email_resend");
+  const smtpVisible = isVisible("email_smtp");
+  const savedOptionHidden =
+    !visibilityLoading &&
+    ((status?.option === "resend" && !resendVisible) ||
+      (status?.option === "smtp" && !smtpVisible));
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -384,6 +392,15 @@ export function CompanyEmailSettingsCard({
               </p>
             ) : null}
 
+            {savedOptionHidden ? (
+              <p
+                role="status"
+                className="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                {t("integrationVisibility.emailFallbackNote")}
+              </p>
+            ) : null}
+
             <form onSubmit={handleFormSubmit} className="space-y-4">
               <Controller
                 control={form.control}
@@ -418,45 +435,49 @@ export function CompanyEmailSettingsCard({
                       </div>
                     </label>
 
-                    <label
-                      htmlFor="email-option-resend"
-                      className="flex cursor-pointer items-start gap-3 rounded-lg border p-3"
-                    >
-                      <RadioGroupItem
-                        id="email-option-resend"
-                        value="resend"
-                        disabled={locked}
-                        className="mt-0.5"
-                      />
-                      <div className="space-y-0.5">
-                        <Label htmlFor="email-option-resend" className="font-medium">
-                          {t("emailSender.option.resend")}
-                        </Label>
-                        <p className="text-xs text-muted-foreground">
-                          {t("emailSender.option.resendDesc")}
-                        </p>
-                      </div>
-                    </label>
+                    {resendVisible ? (
+                      <label
+                        htmlFor="email-option-resend"
+                        className="flex cursor-pointer items-start gap-3 rounded-lg border p-3"
+                      >
+                        <RadioGroupItem
+                          id="email-option-resend"
+                          value="resend"
+                          disabled={locked}
+                          className="mt-0.5"
+                        />
+                        <div className="space-y-0.5">
+                          <Label htmlFor="email-option-resend" className="font-medium">
+                            {t("emailSender.option.resend")}
+                          </Label>
+                          <p className="text-xs text-muted-foreground">
+                            {t("emailSender.option.resendDesc")}
+                          </p>
+                        </div>
+                      </label>
+                    ) : null}
 
-                    <label
-                      htmlFor="email-option-smtp"
-                      className="flex cursor-pointer items-start gap-3 rounded-lg border p-3"
-                    >
-                      <RadioGroupItem
-                        id="email-option-smtp"
-                        value="smtp"
-                        disabled={locked}
-                        className="mt-0.5"
-                      />
-                      <div className="space-y-0.5">
-                        <Label htmlFor="email-option-smtp" className="font-medium">
-                          {t("emailSender.option.smtp")}
-                        </Label>
-                        <p className="text-xs text-muted-foreground">
-                          {t("emailSender.option.smtpDesc")}
-                        </p>
-                      </div>
-                    </label>
+                    {smtpVisible ? (
+                      <label
+                        htmlFor="email-option-smtp"
+                        className="flex cursor-pointer items-start gap-3 rounded-lg border p-3"
+                      >
+                        <RadioGroupItem
+                          id="email-option-smtp"
+                          value="smtp"
+                          disabled={locked}
+                          className="mt-0.5"
+                        />
+                        <div className="space-y-0.5">
+                          <Label htmlFor="email-option-smtp" className="font-medium">
+                            {t("emailSender.option.smtp")}
+                          </Label>
+                          <p className="text-xs text-muted-foreground">
+                            {t("emailSender.option.smtpDesc")}
+                          </p>
+                        </div>
+                      </label>
+                    ) : null}
                   </RadioGroup>
                 )}
               />

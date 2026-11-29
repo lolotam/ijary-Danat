@@ -11,6 +11,7 @@ export const WHATSAPP_SKIP = {
   remindersDisabled: "WhatsApp skipped: tenant reminders are disabled.",
   noNumber: "WhatsApp skipped: no WhatsApp number available on tenant.",
   noProvider: "WhatsApp skipped: no active WhatsApp provider in provider_configs.",
+  integrationHidden: "WhatsApp skipped: INTEGRATION_HIDDEN — provider is hidden on the platform.",
   templateExcludesChannel: "WhatsApp skipped: the template excludes the WhatsApp channel.",
   alreadyDelivered: "WhatsApp already queued or sent for this milestone.",
   tenantNotTargeted: "WhatsApp skipped: the workflow's recipient targets exclude the tenant.",

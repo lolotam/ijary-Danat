@@ -23,6 +23,14 @@ vi.mock("@/fns/companyEmailSettings", () => ({
   sendCompanyTestEmail: mocks.sendCompanyTestEmail,
 }));
 
+vi.mock("@/hooks/useIntegrationVisibility", () => ({
+  useIntegrationVisibility: () => ({
+    isLoading: false,
+    isError: false,
+    isVisible: () => true,
+  }),
+}));
+
 // The real input uploads to Storage; a plain text box is enough to drive the draft.
 vi.mock("@/components/admin/ImageSourceInput", () => ({
   ImageSourceInput: ({

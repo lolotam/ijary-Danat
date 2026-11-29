@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 const { state, sendWithResendMock, recordSentResendMessageMock } = vi.hoisted(() => ({
   sendWithResendMock: vi.fn(),
   recordSentResendMessageMock: vi.fn(),

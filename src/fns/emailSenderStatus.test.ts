@@ -1,6 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import { DECRYPTED_SECRET_KEY } from "@/lib/providers/types";
 import { encryptSecret } from "@/lib/secrets.server";

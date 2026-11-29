@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { getRequestCompany } from "@/company/requestCompany.server";
 import {
   GOOGLE_TOKEN_ENDPOINT,
@@ -41,6 +42,12 @@ async function handleCallback(request: Request): Promise<Response> {
 
   const stateResult = verifyOAuthState(url.searchParams.get("state"), config.stateSecret);
   if (!stateResult.valid) return redirectTo(`invalid-state-${stateResult.reason}`);
+
+  const companyId = stateResult.payload.companyId ?? getRequestCompany()?.id;
+  if (!companyId) return redirectTo("no-company");
+
+  const hidden = await loadHiddenIntegrations(companyClient(companyId));
+  if (hidden.has("gmail")) return redirectTo("hidden");
 
   const code = url.searchParams.get("code");
   if (!code) return redirectTo("missing-code");
@@ -87,9 +94,6 @@ async function handleCallback(request: Request): Promise<Response> {
       emailAddress = json.email ?? "unknown";
     }
   }
-
-  const companyId = stateResult.payload.companyId ?? getRequestCompany()?.id;
-  if (!companyId) return redirectTo("no-company");
 
   // company_id is unique, so reconnecting replaces the grant in place rather
   // than accumulating stale tokens.

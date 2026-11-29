@@ -1,8 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json, LocaleCode, Tables } from "@/integrations/supabase/database.types";
+import { integrationKeyForProviderConfig, type IntegrationKey } from "@/lib/integrationCatalog";
 import { isRefusedSmtpHost } from "@/lib/providers/smtpHostGuard.server";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 import {
@@ -329,35 +331,48 @@ export async function readSenderSettings(
 }
 
 /**
- * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
+ * يبني خطة الإرسال عبر مُرسِل المنصة الافتراضي.
+ */
+function planPlatformSender(identity: CompanyIdentity): SenderPlan {
+  const platform = platformResendSender();
+  if (!platform) {
+    return {
+      option: "platform",
+      mode: "none",
+      reason: "platform_unavailable",
+      from: null,
+      replyTo: identity.email,
+      ownRow: null,
+      platform: null,
+    };
+  }
+  return {
+    option: "platform",
+    mode: "platform",
+    from: displayFrom(identity.displayName, platform.address),
+    replyTo: identity.email,
+    ownRow: null,
+    platform: "resend",
+  };
+}
+
+/**
+ * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت،
+ * باستثناء إخفاء مزوّد الشركة على مستوى المنصة حيث يرجع إلى مُرسِل المنصة.
  *
  * `identity` and `ownProviders` must come from one `readSenderSettings` read.
  */
 export function planSender(
   identity: CompanyIdentity,
   ownProviders: EmailProviderRow[],
+  hiddenIntegrations?: ReadonlySet<IntegrationKey>,
 ): SenderPlan {
   if (identity.option === "platform") {
-    const platform = platformResendSender();
-    if (!platform) {
-      return {
-        option: "platform",
-        mode: "none",
-        reason: "platform_unavailable",
-        from: null,
-        replyTo: identity.email,
-        ownRow: null,
-        platform: null,
-      };
-    }
-    return {
-      option: "platform",
-      mode: "platform",
-      from: displayFrom(identity.displayName, platform.address),
-      replyTo: identity.email,
-      ownRow: null,
-      platform: "resend",
-    };
+    return planPlatformSender(identity);
+  }
+
+  if (hiddenIntegrations?.has(integrationKeyForProviderConfig(identity.option))) {
+    return planPlatformSender(identity);
   }
 
   const ownRow = ownProviders.find((row) => row.provider === identity.option && ownRowUsable(row));
@@ -471,11 +486,14 @@ export async function resolveEmailSender(input: {
   requiredOption?: EmailSendingOption;
 }): Promise<ResolvedEmailSender> {
   const db = companyClient(input.companyId);
-  const settings = await readSenderSettings(db, input.companyId, input.locale);
+  const [settings, hidden] = await Promise.all([
+    readSenderSettings(db, input.companyId, input.locale),
+    loadHiddenIntegrations(db),
+  ]);
   const rows = settings.rows.filter((row) => row.is_enabled);
   const { identity } = settings;
 
-  const plan = planSender(identity, rows);
+  const plan = planSender(identity, rows, hidden);
 
   if (input.requiredOption && plan.option !== input.requiredOption) {
     return {

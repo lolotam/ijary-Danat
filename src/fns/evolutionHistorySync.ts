@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { loadQrConnection, NO_OPEN_SESSION_MESSAGE } from "@/fns/evolutionSession.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { enqueueJob } from "@/jobs/enqueue";
@@ -41,6 +42,7 @@ export const runEvolutionHistorySync = createServerFn({ method: "POST" })
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
+    await requireIntegrationVisible(db, "whatsapp_evolution");
 
     const connection = await loadQrConnection(db, companyId);
     if (!connection || connection.status !== "connected") {

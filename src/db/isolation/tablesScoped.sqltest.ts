@@ -19,6 +19,7 @@ const TABLES_WITHOUT_COMPANY_ID_ALLOWLIST = new Set<string>([
   "platform_audit_log",
   "platform_mfa_recovery_codes",
   "platform_gateway_launch",
+  "platform_integrations",
   "impersonation_sessions",
 ]);
 
@@ -30,6 +31,7 @@ const PLATFORM_GLOBAL_TABLES = new Set<string>([
   "platform_audit_log",
   "platform_mfa_recovery_codes",
   "platform_gateway_launch",
+  "platform_integrations",
   "impersonation_sessions",
 ]);
 

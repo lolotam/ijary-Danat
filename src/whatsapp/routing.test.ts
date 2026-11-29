@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { INTEGRATION_KEYS, type IntegrationKey } from "@/lib/integrationCatalog";
 import {
   handleMetaWebhookGet,
   handleMetaWebhookPost,
@@ -71,7 +72,8 @@ function makeInboundMessagePayload(phoneNumberId: string, messageId = "wamid.inb
 }
 
 /** يبني عميل Supabase وهمي يلتقط الصفوف المدرجة في جداول واتساب للتحقق من العزل. */
-function createFakeCompanyDb() {
+function createFakeCompanyDb(hiddenKeys: IntegrationKey[] = []) {
+  const hiddenSet = new Set(hiddenKeys);
   const upserts: Array<{ table: string; rows: unknown }> = [];
   const db = {
     from: vi.fn((table: string) => ({
@@ -80,6 +82,15 @@ function createFakeCompanyDb() {
         return { data: null, error: null };
       }),
     })),
+    rpc: vi.fn(async (name: string) => {
+      if (name === "integration_visibility") {
+        return {
+          data: INTEGRATION_KEYS.map((key) => ({ key, visible: !hiddenSet.has(key) })),
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    }),
   };
   return { db, upserts };
 }
@@ -228,6 +239,33 @@ describe("Meta Cloud API webhook routing (T157 / T166)", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("no app secret"));
+    expect(upserts).toHaveLength(0);
+  });
+
+  it("drops the event with 200 and persists nothing when whatsapp_cloud_api is hidden", async () => {
+    const payload = makeInboundMessagePayload(PHONE_NUMBER_ID_A);
+    const rawBody = JSON.stringify(payload);
+    const { db, upserts } = createFakeCompanyDb(["whatsapp_cloud_api"]);
+    const warn = vi.fn();
+
+    const response = await handleMetaWebhookPost(
+      makeMetaPostRequest(rawBody, signMetaBody(rawBody, APP_SECRET_A)),
+      {
+        lookupConnection: async () => ({
+          id: CONNECTION_A,
+          companyId: COMPANY_A,
+          phoneNumberId: PHONE_NUMBER_ID_A,
+          method: "cloud_api",
+        }),
+        loadAppSecret: async () => APP_SECRET_A,
+        createDb: () => db as never,
+        logger: { warn },
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("whatsapp_cloud_api is hidden"));
     expect(upserts).toHaveLength(0);
   });
 

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 const constants = vi.hoisted(() => ({
   COMPANY_ID: "11111111-1111-4111-8111-111111111111",
   MF_CONNECTION_ID: "22222222-2222-4222-8222-222222222222",

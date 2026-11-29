@@ -19,6 +19,7 @@ import { gatewaySettingsUi } from "./en/gatewaySettingsUi";
 import { suspended } from "./en/suspended";
 import { limits } from "./en/limits";
 import { gatewayLaunch } from "./en/gatewayLaunch";
+import { integrationVisibility } from "./en/integrationVisibility";
 import { limitsUi } from "./en/limitsUi";
 import { platformOverview } from "./en/platformOverview";
 import { platformOverviewUsage } from "./en/platformOverviewUsage";
@@ -64,6 +65,7 @@ export const en: Record<string, string> = {
   ...suspended,
   ...limits,
   ...gatewayLaunch,
+  ...integrationVisibility,
   ...limitsUi,
   ...platformOverview,
   ...platformOverviewUsage,

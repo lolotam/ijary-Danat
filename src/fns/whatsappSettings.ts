@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
 import { requirePermission, type PermissionContext } from "@/fns/requirePermission";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -13,6 +14,7 @@ import type {
   WhatsappConnectionRow,
   WhatsappConnectionStatus,
 } from "@/integrations/supabase/database.types";
+import { integrationKeyForWhatsappMethod } from "@/lib/integrationCatalog";
 import {
   completeEmbeddedSignup,
   getEmbeddedSignupConfig,
@@ -173,6 +175,7 @@ export const whatsappStartQr = createServerFn({ method: "POST" })
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
+    await requireIntegrationVisible(db, "whatsapp_evolution");
     const { connection } = await ensureEvolutionInstance(companyId);
     await activateConnectionRow(db, connection.id);
     return fetchEvolutionQr(companyId);
@@ -246,6 +249,7 @@ export const whatsappActivate = createServerFn({ method: "POST" })
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
+    await requireIntegrationVisible(db, integrationKeyForWhatsappMethod(data.method));
 
     const { data: target, error: findError } = await db
       .from("whatsapp_connections")
@@ -295,7 +299,8 @@ export const whatsappEmbeddedSignupConfig = createServerFn({ method: "GET" })
       "You do not have permission to view WhatsApp settings.",
     );
 
-    requireRequestCompany();
+    const companyId = requireRequestCompany().id;
+    await requireIntegrationVisible(companyClient(companyId), "whatsapp_cloud_api");
     return getEmbeddedSignupConfig({ coexistence: data.coexistence });
   });
 
@@ -314,6 +319,7 @@ export const whatsappCompleteEmbeddedSignup = createServerFn({ method: "POST" })
     );
 
     const companyId = requireRequestCompany().id;
+    await requireIntegrationVisible(companyClient(companyId), "whatsapp_cloud_api");
     const connection = await completeEmbeddedSignup({
       companyId,
       code: data.code,
@@ -339,6 +345,7 @@ export const whatsappSaveCloudCredentials = createServerFn({ method: "POST" })
     );
 
     const companyId = requireRequestCompany().id;
+    await requireIntegrationVisible(companyClient(companyId), "whatsapp_cloud_api");
     const connection = await saveCloudCredentials({
       companyId,
       phoneNumberId: data.phoneNumberId,

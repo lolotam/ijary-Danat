@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 
 import { companyClient } from "@/company/companyClient.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
@@ -49,6 +50,7 @@ export const beginGmailOAuth = createServerFn({ method: "POST" })
     }
 
     const company = requireRequestCompany();
+    await requireIntegrationVisible(companyClient(company.id), "gmail");
     const state = createOAuthState(context.userId, config.stateSecret, undefined, company.id);
     return { url: buildConsentUrl(config, state) };
   });

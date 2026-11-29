@@ -1,6 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 /**
  * يثبت أن حفظ إعدادات البريد من نموذج قديم يُرفض قبل أي قراءة لسرّ محفوظ أو
  * أي كتابة، وأن فشل قراءة الإعدادات يظهر برمز ثابت دون نص قاعدة البيانات.

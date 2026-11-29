@@ -2,8 +2,10 @@ import type { Dispatch, SetStateAction } from "react";
 import { toast } from "sonner";
 
 import { ProviderConfigCard } from "@/components/admin/ProviderConfigCard";
+import { useIntegrationVisibility } from "@/hooks/useIntegrationVisibility";
 import type { useProviderConfigs, useUpdateProviderConfig } from "@/hooks/useProviderConfigs";
 import { useI18n } from "@/i18n/provider";
+import { integrationKeyForProviderConfig } from "@/lib/integrationCatalog";
 import { providerChannel } from "@/lib/providers/providerChannel";
 
 /**
@@ -26,8 +28,11 @@ export function NotificationProvidersTab({
   setProviderDrafts: Dispatch<SetStateAction<Record<string, Record<string, string>>>>;
 }) {
   const { t } = useI18n();
+  const { isVisible } = useIntegrationVisibility();
   const whatsappConfigs = (providers.data ?? []).filter(
-    (provider) => providerChannel(provider.provider) === "whatsapp",
+    (provider) =>
+      providerChannel(provider.provider) === "whatsapp" &&
+      isVisible(integrationKeyForProviderConfig(provider.provider)),
   );
 
   return (

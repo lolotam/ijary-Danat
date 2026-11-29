@@ -15,12 +15,14 @@ import {
   whatsappStatus,
   type WhatsappConnectionSummary,
 } from "@/fns/whatsappSettings";
+import { useIntegrationVisibility } from "@/hooks/useIntegrationVisibility";
 import { useI18n } from "@/i18n/provider";
 import { supabase } from "@/integrations/supabase/client";
 import type {
   WhatsappConnectionMethod,
   WhatsappConnectionStatus,
 } from "@/integrations/supabase/database.types";
+import { integrationKeyForWhatsappMethod } from "@/lib/integrationCatalog";
 import { describeError } from "@/lib/toastError";
 
 /*
@@ -66,7 +68,10 @@ function statusBadgeVariant(
  */
 export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
   const { t } = useI18n();
+  const { isVisible } = useIntegrationVisibility();
   const queryClient = useQueryClient();
+  const evolutionVisible = isVisible("whatsapp_evolution");
+  const cloudVisible = isVisible("whatsapp_cloud_api");
 
   const statusQuery = useQuery({
     queryKey: WHATSAPP_STATUS_QUERY_KEY,
@@ -156,6 +161,10 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
   }
 
   const badgeStatus = active?.status ?? "disconnected";
+  if (!evolutionVisible && !cloudVisible) return null;
+  const visibleConnections = connections.filter((conn) =>
+    isVisible(integrationKeyForWhatsappMethod(conn.method)),
+  );
 
   return (
     <Card>
@@ -216,7 +225,9 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
         {active?.lastError ? <p className="text-sm text-destructive">{active.lastError}</p> : null}
 
         <div className="flex flex-wrap gap-2">
-          {isConnected && active?.method === "evolution_qr" ? <WhatsAppSyncButtons /> : null}
+          {isConnected && active?.method === "evolution_qr" && evolutionVisible ? (
+            <WhatsAppSyncButtons />
+          ) : null}
           {isConnected || isPairing ? (
             <Button variant="outline" disabled={busy} onClick={() => void onDisconnect()}>
               <Link2Off className="size-4" />
@@ -224,22 +235,26 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
             </Button>
           ) : (
             <>
-              <Button disabled={busy} onClick={() => void onStartQr()}>
-                <Link2 className="size-4" />
-                {t("whatsappSettings.startQr")}
-              </Button>
-              <WhatsAppEmbeddedSignupButton enabled={enabled} disabled={busy} />
+              {evolutionVisible ? (
+                <Button disabled={busy} onClick={() => void onStartQr()}>
+                  <Link2 className="size-4" />
+                  {t("whatsappSettings.startQr")}
+                </Button>
+              ) : null}
+              {cloudVisible ? (
+                <WhatsAppEmbeddedSignupButton enabled={enabled} disabled={busy} />
+              ) : null}
             </>
           )}
         </div>
 
-        {connections.length > 1 ? (
+        {visibleConnections.length > 1 ? (
           <div className="space-y-2 border-t pt-4">
             <p className="text-xs font-medium text-muted-foreground">
               {t("whatsappSettings.configuredMethods")}
             </p>
             <div className="flex flex-wrap gap-2">
-              {connections.map((conn) => (
+              {visibleConnections.map((conn) => (
                 <Button
                   key={conn.id}
                   type="button"

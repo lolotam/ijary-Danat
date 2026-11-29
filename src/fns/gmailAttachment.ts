@@ -4,6 +4,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { companyStoragePath } from "@/company/storagePath";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -75,6 +76,7 @@ export const gmailAttachment = createServerFn({ method: "POST" })
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
+    await requireIntegrationVisible(db, "gmail");
 
     const { data: message } = await db
       .from("gmail_messages")

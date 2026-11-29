@@ -25,6 +25,14 @@ vi.mock("@/fns/companyEmailSettings", () => ({
   sendCompanyTestEmail: mocks.sendCompanyTestEmail,
 }));
 
+vi.mock("@/hooks/useIntegrationVisibility", () => ({
+  useIntegrationVisibility: () => ({
+    isLoading: false,
+    isError: false,
+    isVisible: () => true,
+  }),
+}));
+
 // The real resolver, only made to wait for `validationGate` first.
 vi.mock("@hookform/resolvers/zod", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hookform/resolvers/zod")>();

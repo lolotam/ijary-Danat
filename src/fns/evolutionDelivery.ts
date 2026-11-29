@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { serverCompanyClient } from "@/company/companyClient.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { companyStoragePath } from "@/company/storagePath";
 import { backfillChatAvatarsInBackground } from "@/fns/evolutionAvatars.server";
@@ -255,6 +256,7 @@ export async function deliverEvolutionNotification(
   pace?: WhatsAppPacer,
 ): Promise<ProviderResult> {
   const { companyId, client } = serverCompanyClient(explicitCompanyId);
+  await requireIntegrationVisible(client, "whatsapp_evolution");
   let result: Awaited<ReturnType<typeof sendWithEvolution>>;
   try {
     const instanceName = await requireOpenSession(client, companyId, message.config);

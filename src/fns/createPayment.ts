@@ -5,9 +5,11 @@ import { z } from "zod";
 import { companyClient } from "@/company/companyClient.server";
 import { companyOrigin } from "@/company/companyUrl.server";
 import { CompanyContextError } from "@/company/errors";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { loadActiveGatewayConnection } from "@/gateways/connectionStore.server";
 import { gatewayRegistry } from "@/gateways/registry";
+import { integrationKeyForGateway } from "@/lib/integrationCatalog";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type {
   Database,
@@ -434,6 +436,7 @@ export const createPayment = createServerFn({ method: "POST" })
         `${NO_ACTIVE_GATEWAY}: No active payment gateway is configured for this company.`,
       );
     }
+    await requireIntegrationVisible(db, integrationKeyForGateway(activeConnection.provider));
     const gateway = gatewayRegistry.create(activeConnection.connection);
     const selection = await invoiceSelection({
       supabase: context.supabase,

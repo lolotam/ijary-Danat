@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { deliverEvolutionNotification } from "@/fns/evolutionDelivery";
 import {
   loadQrConnection,
@@ -47,6 +48,10 @@ export const sendWhatsAppChatMessage = createServerFn({ method: "POST" })
   .validator(sendSchema)
   .handler(async ({ data, context }) => {
     await assertPermission(context, "notifications.send");
+    await requireIntegrationVisible(
+      companyClient(requireRequestCompany().id),
+      "whatsapp_evolution",
+    );
     const config = await requireEnabledEvolutionConfig();
     const result = await deliverEvolutionNotification({
       body: data.body,

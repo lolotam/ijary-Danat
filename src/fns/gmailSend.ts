@@ -3,6 +3,7 @@ import type MailComposer from "nodemailer/lib/mail-composer";
 import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Json } from "@/integrations/supabase/database.types";
@@ -165,6 +166,8 @@ export const gmailSend = createServerFn({ method: "POST" })
       attempted: "mailbox.send",
       refusal: "You do not have permission to send notifications.",
     });
+
+    await requireIntegrationVisible(companyClient(requireRequestCompany().id), "gmail");
 
     const totalBytes = data.attachments.reduce(
       // Base64 length maps back to bytes at 3/4; near enough to reject early

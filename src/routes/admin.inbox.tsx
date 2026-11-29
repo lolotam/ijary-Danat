@@ -12,6 +12,7 @@ import { useTableSort } from "@/components/admin/SortableTable";
 import { Badge } from "@/components/ui/badge";
 import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useIntegrationVisibility } from "@/hooks/useIntegrationVisibility";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import {
@@ -75,7 +76,15 @@ function InboxPage() {
   } = Route.useSearch();
   // The tab lives in the URL rather than in component state so a bell link can
   // open the right one even when the inbox is already mounted.
-  const tab: InboxTab = tabParam ?? "tenants";
+  const visibility = useIntegrationVisibility();
+  const showGmailTab = visibility.isVisible("gmail");
+  const showWhatsappTab =
+    visibility.isVisible("whatsapp_evolution") || visibility.isVisible("whatsapp_cloud_api");
+  const requestedTab: InboxTab = tabParam ?? "tenants";
+  const tab: InboxTab =
+    (requestedTab === "gmail" && !showGmailTab) || (requestedTab === "whatsapp" && !showWhatsappTab)
+      ? "tenants"
+      : requestedTab;
   const gmailFolder: GmailFolder = folderParam ?? "received";
   const setTab = (next: string) => {
     navigate({
@@ -114,7 +123,10 @@ function InboxPage() {
   const unreadLeads = useLeasingInquiries({ page: 1, pageSize: 1, status: "new" }, canReadLeads);
   // Outer Gmail badge: all unread (sent rows are inserted read, so this is
   // effectively the received unread total after migration 100).
-  const unreadGmail = useGmailMessages({ page: 1, pageSize: 1, isRead: false }, staffEnabled);
+  const unreadGmail = useGmailMessages(
+    { page: 1, pageSize: 1, isRead: false },
+    staffEnabled && showGmailTab,
+  );
 
   const messages = useTenantMessages({ page: tenantPage, pageSize: inboxPageSize }, staffEnabled);
   const inquiries = useContactInquiries(
@@ -125,12 +137,12 @@ function InboxPage() {
   const gmail = useGmailInbox({
     folder: gmailFolder,
     navigateToFolder,
-    enabled: staffEnabled,
+    enabled: staffEnabled && showGmailTab,
     pageSize: inboxPageSize,
   });
   // WhatsApp badge: the chat list itself (limit 200) — one query shared with
   // the tab content through the cache, summed for the trigger badge.
-  const whatsappChats = useWhatsAppChats(staffEnabled, "");
+  const whatsappChats = useWhatsAppChats(staffEnabled && showWhatsappTab, "");
   const unreadWhatsappCount = (whatsappChats.data ?? []).reduce(
     (sum, chat) => sum + chat.unread_count,
     0,
@@ -351,22 +363,26 @@ function InboxPage() {
               )}
             </TabsTrigger>
           )}
-          <TabsTrigger value="gmail" className="relative">
-            {t("inbox.gmail")}
-            {unreadGmailCount > 0 && (
-              <span className="ms-2 rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
-                {unreadGmailCount}
-              </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="whatsapp" className="relative">
-            {t("inbox.whatsapp")}
-            {unreadWhatsappCount > 0 && (
-              <span className="ms-2 rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
-                {unreadWhatsappCount}
-              </span>
-            )}
-          </TabsTrigger>
+          {showGmailTab ? (
+            <TabsTrigger value="gmail" className="relative">
+              {t("inbox.gmail")}
+              {unreadGmailCount > 0 && (
+                <span className="ms-2 rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
+                  {unreadGmailCount}
+                </span>
+              )}
+            </TabsTrigger>
+          ) : null}
+          {showWhatsappTab ? (
+            <TabsTrigger value="whatsapp" className="relative">
+              {t("inbox.whatsapp")}
+              {unreadWhatsappCount > 0 && (
+                <span className="ms-2 rounded-full bg-destructive px-1.5 text-[10px] font-bold text-destructive-foreground">
+                  {unreadWhatsappCount}
+                </span>
+              )}
+            </TabsTrigger>
+          ) : null}
         </TabsList>
 
         <TabsContent value="tenants" className="mt-4">
@@ -439,27 +455,31 @@ function InboxPage() {
         )}
 
         {/* GMAIL — messages synced from the connected Gmail account by the sync worker. */}
-        <TabsContent value="gmail" className="mt-4">
-          <GmailTabPanel
-            gmail={gmail}
-            canDelete={canDeleteGmail}
-            highlightId={highlightId}
-            dateFormatter={dateFormatter}
-          />
-        </TabsContent>
+        {showGmailTab ? (
+          <TabsContent value="gmail" className="mt-4">
+            <GmailTabPanel
+              gmail={gmail}
+              canDelete={canDeleteGmail}
+              highlightId={highlightId}
+              dateFormatter={dateFormatter}
+            />
+          </TabsContent>
+        ) : null}
 
         {/* WHATSAPP — Evolution API chats ingested by the public webhook. */}
-        <TabsContent value="whatsapp" className="mt-4">
-          <WhatsAppInboxTab
-            deepLinkChat={chatParam ?? null}
-            enabled={staffEnabled}
-            canSend={permissions.can("notifications.send")}
-            canEditContacts={permissions.can("notifications.update")}
-          />
-        </TabsContent>
+        {showWhatsappTab ? (
+          <TabsContent value="whatsapp" className="mt-4">
+            <WhatsAppInboxTab
+              deepLinkChat={chatParam ?? null}
+              enabled={staffEnabled}
+              canSend={permissions.can("notifications.send")}
+              canEditContacts={permissions.can("notifications.update")}
+            />
+          </TabsContent>
+        ) : null}
       </Tabs>
 
-      <GmailOverlays gmail={gmail} />
+      {showGmailTab ? <GmailOverlays gmail={gmail} /> : null}
 
       <DeleteConfirmation
         open={Boolean(deleteTenantIds?.length)}

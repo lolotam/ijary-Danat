@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 import type { WhatsappConnectionRow } from "@/integrations/supabase/database.types";
 import { META_GRAPH_API_VERSION } from "@/whatsapp/cloudApi";
 

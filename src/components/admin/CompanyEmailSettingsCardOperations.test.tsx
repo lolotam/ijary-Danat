@@ -194,6 +194,25 @@ describe("CompanyEmailSettingsCard operations", () => {
       });
     });
 
+    it("locks the fields, Save, Test and Reload from the submit event, before validation ends", async () => {
+      await mountAfterConflict(vi.fn().mockResolvedValue(RESEND_STATUS));
+      const gate = deferred<undefined>();
+      mocks.validationGate.mockImplementationOnce(() => gate.promise);
+      const save = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+
+      await act(async () => {
+        container.querySelector("form")?.requestSubmit();
+      });
+
+      expect(inputById("email-resend-from").disabled).toBe(true);
+      expect(inputById("company-email-test-to").disabled).toBe(true);
+      expect(save.disabled).toBe(true);
+      expect(buttonByText("emailSender.reloadSettings").disabled).toBe(true);
+      await act(async () => gate.resolve(undefined));
+      await settle();
+      expect(inputById("email-resend-from").disabled).toBe(false);
+    });
+
     it("refuses a reload clicked while the save is still validating", async () => {
       const onReload = vi.fn().mockResolvedValue(NEWER_RESEND_STATUS);
       await mountAfterConflict(onReload);
@@ -232,6 +251,17 @@ describe("CompanyEmailSettingsCard operations", () => {
       await click(buttonByText("emailSender.saveButton"));
       expect(mocks.saveCompanyEmailSettings.mock.calls[0][0].data).toMatchObject({ port: 2525 });
     });
+  });
+
+  it("shows a blank port, not 587, for a legacy row whose host and port are env references", async () => {
+    await mount({
+      ...RESEND_STATUS,
+      option: "smtp",
+      smtp: { host: "", port: null, user: "" },
+      revision: { option: "smtp", resend: null, smtp: 1 },
+    });
+
+    expect(inputById("email-smtp-port").value).toBe("");
   });
 
   describe("test email and the operation lock", () => {
@@ -275,6 +305,24 @@ describe("CompanyEmailSettingsCard operations", () => {
       await act(async () => send.resolve({ ok: true }));
       await settle();
       expect(buttonByText("emailSender.saveButton").disabled).toBe(false);
+    });
+
+    it("drops a test result that arrives after a background refetch changed the revision", async () => {
+      const send = deferred<{ ok: true }>();
+      mocks.sendCompanyTestEmail.mockReturnValueOnce(send.promise);
+      await mount(RESEND_STATUS);
+      await type(inputById("company-email-test-to"), "owner@company.kw");
+
+      await act(async () => {
+        testForm().requestSubmit();
+      });
+      render({ status: NEWER_RESEND_STATUS });
+      await settle();
+      await act(async () => send.resolve({ ok: true }));
+      await settle();
+
+      expect(container.textContent).not.toContain(dictionaries.ar["emailSender.test.success"]);
+      expect(inputById("company-email-test-to").disabled).toBe(false);
     });
 
     it("clears a test result when the saved revision changes, and only then", async () => {

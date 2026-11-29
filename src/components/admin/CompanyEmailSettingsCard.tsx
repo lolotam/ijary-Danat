@@ -256,10 +256,17 @@ export function CompanyEmailSettingsCard({
     event.preventDefault();
     const operation = lock.begin();
     if (operation === null) return;
+    // Busy from this moment, not after validation: the fields lock while the
+    // values are validated, so no edit can be typed after they were read and
+    // then lost to the post-save reset.
+    setSaving(true);
     const revision = revisionRef.current;
     void form
       .handleSubmit((values) => handleSave(values, revision))(event)
-      .finally(() => lock.end(operation));
+      .finally(() => {
+        lock.end(operation);
+        setSaving(false);
+      });
   }
 
   /** يحفظ الخيار وبيانات الاعتماد عبر دالة الخادم ويعيد تصفير حقول الأسرار. */
@@ -269,7 +276,6 @@ export function CompanyEmailSettingsCard({
       return;
     }
     setSaveError(null);
-    setSaving(true);
     try {
       const saved = await saveCompanyEmailSettings({ data: buildSavePayload(values, revision) });
       // The settings are now at the option this save chose and, for an own
@@ -289,8 +295,6 @@ export function CompanyEmailSettingsCard({
     } catch (error) {
       setSaveError(mapSaveError(error, t));
       setConflict(error instanceof Error && error.message.includes("EMAIL_SETTINGS_CONFLICT"));
-    } finally {
-      setSaving(false);
     }
   }
 

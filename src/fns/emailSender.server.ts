@@ -99,7 +99,7 @@ export interface EmailSenderStatus {
   savedFrom: { resend?: string; smtp?: string };
   /** مراجعة إعدادات البريد التي بُني منها النموذج؛ تُعاد مع كل حفظ. */
   revision: EmailSettingsRevision;
-  /** إعدادات خادم SMTP غير السرية إن وُجدت؛ المنفذ null إن كُتب بصيغة لا تُقرأ. */
+  /** إعدادات خادم SMTP غير السرية لكل صف SMTP موجود؛ المضيف فارغ إن لم يُكتب، والمنفذ null إن لم يُقرأ. */
   smtp?: {
     host: string;
     port: number | null;

@@ -502,7 +502,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
   });
 
   /** يخزّن صف SMTP مفعّلاً بالمضيف والمنفذ المعطيين (وأي إعداد إضافي) ومعه كلمة مرور مشفّرة. */
-  function seedOwnSmtp(host: string, port: unknown, extra: Record<string, unknown> = {}): void {
+  function seedOwnSmtp(host: string | undefined, port: unknown, extra: object = {}): void {
     db.company.email_sending_option = "smtp";
     db.providerConfigs = [
       {
@@ -557,6 +557,14 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
 
     expect(status.configured).toBe(false);
     expect(status.smtp?.port).toBeNull();
+  });
+
+  it("previews a legacy host_env and port_env row with a blank host and port, not 587", async () => {
+    seedOwnSmtp(undefined, undefined, { host_env: "SMTP_HOST", port_env: "SMTP_PORT" });
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+
+    expect(status.smtp).toEqual({ host: "", port: null, user: "mailer@bayt.test" });
   });
 
   it("rejects a stored port that overflowed JSON instead of defaulting it to 587", async () => {

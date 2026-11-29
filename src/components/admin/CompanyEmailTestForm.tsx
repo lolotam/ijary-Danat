@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Send } from "lucide-react";
 import { z } from "zod";
 
@@ -18,7 +18,9 @@ const testRecipientSchema = z.string().trim().email();
  * submits or validates unsaved credential edits. It shares the card's
  * operation lock: `onSendStart` refuses a send while a save or reload runs,
  * and a test result describes the saved settings, so it is cleared when
- * `resultKey` (the saved revision) changes.
+ * `resultKey` (the saved revision) changes. A background refetch is not
+ * under that lock, so a response that arrives after the key changed is
+ * dropped: it reports on settings the card no longer shows.
  */
 export function CompanyEmailTestForm({
   disabled,
@@ -35,6 +37,10 @@ export function CompanyEmailTestForm({
   const [recipient, setRecipient] = useState("");
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  // The key of the latest render, read when a send's response arrives.
+  const resultKeyRef = useRef(resultKey);
+  resultKeyRef.current = resultKey;
 
   useEffect(() => {
     setResult(null);
@@ -53,18 +59,23 @@ export function CompanyEmailTestForm({
 
     const release = onSendStart ? onSendStart() : () => {};
     if (!release) return;
+    const sentKey = resultKey;
+    /** ينشر ناتج الإرسال ما لم تتغيّر الإعدادات المحفوظة منذ بدئه. */
+    const publish = (next: { ok: boolean; message: string }) => {
+      if (resultKeyRef.current === sentKey) setResult(next);
+    };
     setSending(true);
     setResult(null);
     try {
       const response = await sendCompanyTestEmail({ data: { to: parsed.data } });
-      if (response.ok) {
-        setResult({ ok: true, message: t("emailSender.test.success") });
-      } else {
-        setResult({ ok: false, message: t(emailTestErrorKey(response.error)) });
-      }
+      publish(
+        response.ok
+          ? { ok: true, message: t("emailSender.test.success") }
+          : { ok: false, message: t(emailTestErrorKey(response.error)) },
+      );
     } catch {
       // A thrown error (network, permission) carries no code worth showing.
-      setResult({ ok: false, message: t("emailSender.test.failed") });
+      publish({ ok: false, message: t("emailSender.test.failed") });
     } finally {
       setSending(false);
       release();

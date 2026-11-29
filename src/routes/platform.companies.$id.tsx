@@ -501,7 +501,9 @@ export function PlatformCompanyDetailPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={loading}
+                // Stays enabled while a reload runs: a stalled automatic one
+                // would otherwise leave no way out, and `load` drops the
+                // answer of any request a newer one superseded.
                 onClick={() => void load(companyId)}
               >
                 {t("platformCompaniesUi.detail.refreshRetry")}

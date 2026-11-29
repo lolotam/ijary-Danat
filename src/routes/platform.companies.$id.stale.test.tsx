@@ -307,7 +307,8 @@ describe("the platform company page with a possibly stale row", () => {
     state.fetchPlatformCompany
       .mockResolvedValueOnce(companyA)
       .mockRejectedValueOnce(new Error("REFRESH_FAILED"))
-      .mockReturnValueOnce(new Promise<never>(() => undefined));
+      .mockReturnValueOnce(new Promise<never>(() => undefined))
+      .mockResolvedValueOnce(companyA);
     state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
     showRoute(COMPANY_A);
     await settle();
@@ -320,6 +321,12 @@ describe("the platform company page with a possibly stale row", () => {
 
     expect(actionsDisabled()).toEqual(ACTIONS.map(() => true));
     expect(document.body.textContent).toContain("REFRESH_FAILED");
+
+    // The conflict's reload never settles; Retry still works and replaces it.
+    await act(async () => button("platformCompaniesUi.detail.refreshRetry").click());
+    await settle();
+    expect(document.body.textContent).not.toContain("REFRESH_FAILED");
+    expect(actionsDisabled()).toEqual(ACTIONS.map(() => false));
   });
 
   it("sends no request for a save with nothing edited", async () => {

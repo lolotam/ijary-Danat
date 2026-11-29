@@ -141,7 +141,7 @@ export async function deleteAllPlatformRecoveryCodes(userId: string): Promise<vo
  * يتحقق عبر `service_role` من وجود صف نشط للمستخدم في جدول `platform_admins`.
  *
  * Used during `aal1` recovery-code redemption because `is_platform_admin()`
- * requires `aal2`.
+ * requires `aal2` while the admin's `mfa_enabled` flag is true.
  */
 export async function isActivePlatformAdmin(userId: string): Promise<boolean> {
   const { data, error } = await supabaseAdmin

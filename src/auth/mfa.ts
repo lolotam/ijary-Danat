@@ -162,6 +162,48 @@ export async function verifyTotpCode(factorId: string, code: string): Promise<vo
 }
 
 /**
+ * يميّز خطأ "الرمز غير صحيح" عن بقية أعطال GoTrue.
+ *
+ * Only two shapes count: GoTrue's machine-readable `mfa_verification_failed`,
+ * and its "Invalid TOTP code entered" message. Everything else must not be
+ * shown to the admin as "your code was wrong", because the code was never the
+ * problem — an expired OTP is not a wrong code, and a generic "Invalid
+ * Refresh Token" has nothing to do with the authenticator app.
+ */
+export function isInvalidTotpCodeError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+
+  const { message, code } = error as { message?: unknown; code?: unknown };
+  if (typeof code === "string" && code.toLowerCase() === "mfa_verification_failed") {
+    return true;
+  }
+
+  const text = typeof message === "string" ? message.toLowerCase() : "";
+  return text.includes("invalid totp code");
+}
+
+/**
+ * يتحقق من رمز TOTP عبر `challengeAndVerify` باستخدام أول عامل مؤكَّد للمستخدم الحالي.
+ *
+ * Used by settings flows that lift an `aal1` or idle `aal2` session's `amr`
+ * timestamp immediately before a sensitive server action.
+ */
+export async function challengeAndVerifyCurrentTotp(code: string): Promise<void> {
+  const { verified } = await listTotpFactors();
+  const factor = verified[0];
+  if (!factor) {
+    throw new Error("NO_VERIFIED_FACTOR");
+  }
+  const { error } = await supabase.auth.mfa.challengeAndVerify({
+    factorId: factor.id,
+    code,
+  });
+  if (error) throw error;
+}
+
+/**
  * يتحقق من رمز جديد ثم يحذف العامل، فلا يُعطَّل التحقق بخطوتين بجلسة مسروقة وحدها.
  *
  * GoTrue only removes a verified factor from an `aal2` session; verifying

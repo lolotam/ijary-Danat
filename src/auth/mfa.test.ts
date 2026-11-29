@@ -32,6 +32,7 @@ vi.mock("@/integrations/supabase/client", () => ({
 const {
   currentSecondFactorGate,
   disableTotpFactor,
+  isInvalidTotpCodeError,
   isSupportSessionToken,
   parseTotpCode,
   resolveSecondFactorGate,
@@ -163,6 +164,20 @@ describe("disableTotpFactor", () => {
 
     await expect(disableTotpFactor("factor-1", "000000")).rejects.toThrow("Invalid TOTP code");
     expect(mfa.unenroll).not.toHaveBeenCalled();
+  });
+});
+
+describe("isInvalidTotpCodeError", () => {
+  it("recognises the error GoTrue raises for a rejected TOTP code", () => {
+    expect(isInvalidTotpCodeError(new Error("Invalid TOTP code entered"))).toBe(true);
+    expect(isInvalidTotpCodeError({ code: "mfa_verification_failed" })).toBe(true);
+  });
+
+  it("does not blame the code for an unrelated failure", () => {
+    expect(isInvalidTotpCodeError(new Error("Invalid Refresh Token"))).toBe(false);
+    expect(isInvalidTotpCodeError({ code: "otp_expired" })).toBe(false);
+    expect(isInvalidTotpCodeError(new Error("Failed to fetch"))).toBe(false);
+    expect(isInvalidTotpCodeError(null)).toBe(false);
   });
 });
 

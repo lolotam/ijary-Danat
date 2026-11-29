@@ -298,6 +298,44 @@ describe("users settings screen", () => {
     expect("tenantId" in payload.data).toBe(false);
   });
 
+  it("hides the standalone Assign tenants action for the primary owner when viewed by another admin", async () => {
+    mocks.user = {
+      id: "owner-1",
+      username: "owner",
+      display_name: "Company Owner",
+      email: "owner@example.com",
+      phone: "",
+      is_active: true,
+      tenant_id: null,
+      roles: ["admin"],
+      is_company_owner: true,
+    };
+
+    mount();
+    await settle();
+
+    expect(document.querySelector(`[aria-label="${en["users.assignTenants"]}"]`)).toBeNull();
+  });
+
+  it("shows the standalone Assign tenants action for the primary owner when viewed by the owner", async () => {
+    mocks.user = {
+      id: "admin-1",
+      username: "owner",
+      display_name: "Company Owner",
+      email: "owner@example.com",
+      phone: "",
+      is_active: true,
+      tenant_id: null,
+      roles: ["admin"],
+      is_company_owner: true,
+    };
+
+    mount();
+    await settle();
+
+    expect(document.querySelector(`[aria-label="${en["users.assignTenants"]}"]`)).not.toBeNull();
+  });
+
   it("opens the create form for the managerial tab", async () => {
     mount();
     await settle();

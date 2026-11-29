@@ -28,9 +28,14 @@
 --    with `search_path = public, pg_temp`; `platform_delete_company_user` is
 --    `security definer` (matching migration 347) so it can delete from
 --    `auth.users` atomically.
+-- 5. The whole file is one explicit transaction: a new function is
+--    executable by PUBLIC until its revoke, so they commit together. psql
+--    runs with ON_ERROR_STOP=1, so a failure exits before `commit`.
+
+begin;
 
 -- Fail fast on DDL or row locks rather than queuing behind live traffic.
-set lock_timeout = '5s';
+set local lock_timeout = '5s';
 
 alter table public.profiles
   add column is_company_owner boolean not null default false;
@@ -84,11 +89,19 @@ set search_path = public, pg_temp
 as $$
 declare
   v_privileged boolean := current_user in ('service_role', 'postgres', 'supabase_admin');
+  -- Only trust the deletion GUCs when running as a privileged role (the
+  -- security-definer purge/delete RPCs and the auth.users cascade run as
+  -- postgres); a non-privileged caller setting the GUC itself is still
+  -- refused, and a privileged caller without the GUC is also refused.
+  v_deleting_company boolean :=
+    v_privileged
+    and coalesce(current_setting('ijary.deleting_company', true) = old.company_id::text, false);
+  v_deleting_user boolean :=
+    v_privileged
+    and coalesce(current_setting('ijary.deleting_user', true) = old.id::text, false);
 begin
   if tg_op = 'DELETE' then
-    if old.is_company_owner
-       and current_setting('ijary.deleting_company', true) is distinct from old.company_id::text
-       and current_setting('ijary.deleting_user', true) is distinct from old.id::text then
+    if old.is_company_owner and not v_deleting_company and not v_deleting_user then
       raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
     end if;
     return old;
@@ -147,10 +160,14 @@ set search_path = public, pg_temp
 as $$
 declare
   v_privileged boolean := current_user in ('service_role', 'postgres', 'supabase_admin');
+  -- Only privileged roles (definer RPCs and auth.users cascade) may use the
+  -- deletion GUCs; a non-privileged caller setting them itself is refused.
   v_deleting_company boolean :=
-    coalesce(current_setting('ijary.deleting_company', true) = old.company_id::text, false);
+    v_privileged
+    and coalesce(current_setting('ijary.deleting_company', true) = old.company_id::text, false);
   v_deleting_user boolean :=
-    coalesce(current_setting('ijary.deleting_user', true) = old.user_id::text, false);
+    v_privileged
+    and coalesce(current_setting('ijary.deleting_user', true) = old.user_id::text, false);
 begin
   if not v_privileged and not v_deleting_company and not v_deleting_user and old.role = 'admin' then
     if tg_op = 'DELETE'
@@ -341,6 +358,8 @@ begin
 
   perform set_config('ijary.deleting_user', p_user_id::text, true);
 
+  -- `storage.objects.owner` references `auth.users` with no delete action.
+  update storage.objects set owner = null where owner = p_user_id;
   delete from auth.users where id = p_user_id;
 
   if exists (select 1 from public.profiles where id = p_user_id) then
@@ -375,3 +394,5 @@ revoke all on function public.platform_delete_company_user(uuid, uuid, uuid)
   from public, anon, authenticated, company_service;
 grant execute on function public.platform_delete_company_user(uuid, uuid, uuid)
   to service_role;
+
+commit;

@@ -164,7 +164,7 @@ export function EditUserDialog({
       toast.error(t("users.passwordRequirements"));
       return;
     }
-    if (isTenant && tenantIds.length !== 1) {
+    if (!ownerCredentialsLocked && isTenant && tenantIds.length !== 1) {
       toast.error(t("users.pickTenant"));
       return;
     }
@@ -197,11 +197,13 @@ export function EditUserDialog({
           // can only ever show one of them, so sending it would silently
           // drop whichever role the form never displayed.
           ...(isTenant || hasMultipleManagerialRoles || isCompanyOwner ? {} : { role }),
-          ...(isTenant
-            ? { tenantId: tenantIds[0] }
-            : canAssignTenants && tenantIdsChanged
-              ? { tenantIds }
-              : {}),
+          ...(ownerCredentialsLocked
+            ? {}
+            : isTenant
+              ? { tenantId: tenantIds[0] }
+              : canAssignTenants && tenantIdsChanged
+                ? { tenantIds }
+                : {}),
         },
       });
       if (!result?.updated) throw new Error(t("users.updateNotConfirmed"));
@@ -362,6 +364,7 @@ export function EditUserDialog({
                     selected={tenantIds}
                     onChange={(ids) => setTenantIds(isTenant ? ids.slice(-1) : ids)}
                     enabled={Boolean(user)}
+                    disabled={ownerCredentialsLocked}
                     includeInactive
                   />
                 </>

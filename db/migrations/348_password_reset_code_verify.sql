@@ -506,6 +506,9 @@ $$;
  * an older attempt's late write used it and the password may have changed.
  * Only this row reopens; the requests and links its consume invalidated stay
  * closed. The caller releases the reservation afterwards.
+ * The ownership check locks the reservation row, so a password write that
+ * spends the permit at the same time waits for this transaction and the
+ * reopen sees the spend instead of racing it.
  */
 create or replace function public.unconsume_password_reset_code(p_id uuid, p_attempt_id uuid)
 returns boolean
@@ -533,12 +536,13 @@ begin
   if v_row.consumed_at is null or v_row.locked_at is not null then
     return false;
   end if;
-  if not exists (
-    select 1 from public.password_reset_inflight i
-     where i.company_id = v_company and i.user_id = v_user
-       and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
-       and i.write_permit_spent_at is null
-  ) then
+  perform 1
+    from public.password_reset_inflight i
+   where i.company_id = v_company and i.user_id = v_user
+     and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
+     and i.write_permit_spent_at is null
+   for update;
+  if not found then
     return false;
   end if;
   if exists (

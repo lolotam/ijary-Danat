@@ -24,6 +24,11 @@ export { PASSWORD_WRITE_BUSY };
  *     compensation (reopen the code or link), then release. A spent permit
  *     means a write did reach the table, so the refusal is treated as
  *     ambiguous;
+ *   - failed permit: the permit RPC may have committed with its answer lost,
+ *     so revoke the permit first, exactly as after a refusal; only an unspent
+ *     permit (or one never issued) lets the caller's compensation reopen the
+ *     credential. A spent or unknown permit takes the ambiguous path and
+ *     reopens nothing, because the password may have changed behind it;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
  *     slow audit write can never delay it, then, only when the hold was
  *     accepted, sweep the user's sessions (best effort), since the password
@@ -138,26 +143,53 @@ export async function releaseReservationQuietly(
  * A refusal means the reservation expired or a newer attempt took it over
  * while this caller was preparing: nothing may be written, and the caller
  * answers busy. A database error throws a fixed code, never the DB text.
+ *
+ * The failed permit is the dangerous case: its RPC may have committed with
+ * its answer lost, so the permit may be live. It is revoked before anything
+ * reopens a credential (see `settleFailedPermit`).
  */
 async function issuePermit(
   store: PasswordWriteStore,
-  scope: string,
-  onRejected?: () => Promise<void>,
+  options: PasswordWriteOptions,
 ): Promise<void> {
+  const { scope } = options;
   let permitted: boolean;
   try {
     permitted = await store.permit();
   } catch {
     // No `cause`: the PostgREST error carries DB text a caller could log.
+    await settleFailedPermit(store, options);
     logStepFailure(scope, PASSWORD_PERMIT_FAILED);
-    await compensate(store, scope, onRejected);
     throw new Error(PASSWORD_PERMIT_FAILED);
   }
   if (!permitted) {
     logStepFailure(scope, "PASSWORD_PERMIT_REFUSED");
-    await compensate(store, scope, onRejected);
+    await compensate(store, scope, options.onRejected);
     throw new PasswordWriteBusyError();
   }
+}
+
+/**
+ * يلغي تصريح الكتابة بعد فشل إصداره، ثم يعوّض أو يُنهي المحاولة كملتبسة.
+ *
+ * The permit RPC may have committed with its answer lost, so the permit may
+ * be live: it is revoked before anything reopens a credential. Only an
+ * unspent permit (or one never issued) lets the compensation reopen the code
+ * or link; a spent or unknown one leaves it closed and ends the attempt
+ * ambiguously, because the password may have changed behind it.
+ */
+async function settleFailedPermit(
+  store: PasswordWriteStore,
+  options: PasswordWriteOptions,
+): Promise<void> {
+  const { scope, onRejected } = options;
+  const unspent = await runStep(scope, "PERMIT_REVOKE_FAILED", store.revokePermit);
+  if (unspent === true) {
+    await compensate(store, scope, onRejected);
+    return;
+  }
+  await holdAndSweep(store, options);
+  logStepFailure(scope, "PASSWORD_PERMIT_SPENT");
 }
 
 /**
@@ -210,6 +242,23 @@ export interface PasswordWriteOptions {
 }
 
 /**
+ * يثبّت فترة الانتظار ثم ينهي جلسات المستخدم: مسار الرد الملتبس المشترك.
+ *
+ * The hold comes first because it is the only record that the attempt ended
+ * ambiguously; the sweep follows whatever the hold answered, because a newer
+ * reservation proves only that another attempt started.
+ */
+async function holdAndSweep(
+  store: PasswordWriteStore,
+  options: PasswordWriteOptions,
+): Promise<void> {
+  await holdWithRetry(store, options.scope);
+  if (options.signOutOnAmbiguous) {
+    await sweepAfterAmbiguous(options.scope, options.signOutOnAmbiguous);
+  }
+}
+
+/**
  * يُنهي كتابةً ملتبسة: يثبّت فترة الانتظار ثم يُنهي الجلسات ويسجّل الرمز الثابت.
  */
 async function settleAmbiguous(
@@ -217,10 +266,7 @@ async function settleAmbiguous(
   options: PasswordWriteOptions,
   code: string,
 ): Promise<PasswordWriteResult> {
-  await holdWithRetry(store, options.scope);
-  if (options.signOutOnAmbiguous) {
-    await sweepAfterAmbiguous(options.scope, options.signOutOnAmbiguous);
-  }
+  await holdAndSweep(store, options);
   logStepFailure(options.scope, code);
   return { kind: "ambiguous" };
 }
@@ -240,6 +286,9 @@ async function settleAmbiguous(
  * A refusal reopens the code or link only after the permit is revoked
  * unspent; a spent, unrevocable or unknown permit takes the ambiguous path,
  * because GoTrue's update may have committed despite the error it returned.
+ * A failed permit RPC revokes before compensating, for the same reason: the
+ * permit may have been issued with its answer lost, so only an unspent (or
+ * never issued) permit reopens the credential.
  * An ambiguous answer persists the hold first, then always sweeps the
  * sessions, whatever the hold answered: a newer reservation proves only that
  * another attempt started, not that it wrote or revoked anything, so it can
@@ -251,7 +300,7 @@ export async function writePasswordUnderReservation(
   options: PasswordWriteOptions,
 ): Promise<PasswordWriteResult> {
   const { scope, onRejected } = options;
-  await issuePermit(store, scope, onRejected);
+  await issuePermit(store, options);
   const outcome = await updatePasswordWithOutcome(run);
   if (outcome.kind === "ambiguous") {
     return settleAmbiguous(store, options, "PASSWORD_UPDATE_AMBIGUOUS");

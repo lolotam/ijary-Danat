@@ -5,11 +5,12 @@
 --
 -- ROLLOUT ORDER (read before applying):
 --   1. Apply 345-350 while the previous release runs.
---   2. Stop every web and worker instance, then restart GoTrue and check
---      `pg_stat_activity` shows no open `supabase_auth_admin` work, so no
---      GoTrue password update is in flight.
+--   2. Stop every web and worker instance, then stop the GoTrue container and
+--      keep it stopped, so Kong has no Auth upstream and no GoTrue password
+--      update can start. Check `pg_stat_activity` shows no open
+--      `supabase_auth_admin` work, so no GoTrue password update is in flight.
 --   3. Apply this migration.
---   4. Start the new web AND worker bundle, which calls
+--   4. Start GoTrue, then start the new web AND worker bundle, which calls
 --      `issue_password_write_permit` / `issue_platform_password_write_permit`
 --      right before every GoTrue password write.
 --   An old instance writes passwords without a permit, so it must never run
@@ -41,13 +42,18 @@
 --     locks, so it waits for a write still in flight, and once it commits no
 --     later write can spend the permit. A permit found spent means another
 --     write changed the password with it: the caller treats the outcome as
---     ambiguous (hold, session sweep) and reopens nothing.
+--     ambiguous (hold, session sweep) and reopens nothing. The same revoke
+--     runs when the permit RPC itself failed, whose answer may have been lost
+--     with the permit still live.
 --
 -- Rollback (in a maintenance window, see `deploy/ijary/README.md`):
+--   stop the web and worker instances, stop GoTrue and keep it stopped until
+--   `pg_stat_activity` shows no open `supabase_auth_admin` work, then:
 --   drop trigger if exists guard_password_write on auth.users;
 --   drop function if exists public.revoke_platform_password_write_permit(uuid, uuid);
 --   drop function if exists public.revoke_password_write_permit(uuid, uuid, uuid);
 --   drop function if exists public.guard_password_write();
+--   then start GoTrue again and the previous release.
 
 /*
  * حارس كتابة كلمة المرور على `auth.users`: لا يسمح بتغيير `encrypted_password` إلا إذا

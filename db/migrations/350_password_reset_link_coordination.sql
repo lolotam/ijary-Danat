@@ -174,6 +174,9 @@ $$;
  * attempt landed).
  * A delayed callback whose reservation was taken over by a newer attempt
  * reopens nothing. The caller releases the reservation after this returns.
+ * The ownership check locks the reservation row, so a password write that
+ * spends the permit at the same time waits for this transaction and the
+ * reopen sees the spend instead of racing it.
  */
 create or replace function public.unconsume_password_reset_token(
   p_token_id uuid,
@@ -204,12 +207,13 @@ begin
   if not found or v_row.used_at is null or v_row.expires_at <= clock_timestamp() then
     return false;
   end if;
-  if not exists (
-    select 1 from public.password_reset_inflight i
-     where i.company_id = v_company and i.user_id = v_user
-       and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
-       and i.write_permit_spent_at is null
-  ) then
+  perform 1
+    from public.password_reset_inflight i
+   where i.company_id = v_company and i.user_id = v_user
+     and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
+     and i.write_permit_spent_at is null
+   for update;
+  if not found then
     return false;
   end if;
   if exists (

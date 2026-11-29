@@ -1,4 +1,6 @@
 import { companyClient } from "@/company/companyClient.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
+import { integrationKeyForProviderConfig } from "@/lib/integrationCatalog";
 import type {
   SaveCompanyEmailSettingsInput,
   SendCompanyTestEmailInput,
@@ -283,8 +285,11 @@ export async function saveCompanyEmailSettingsForCompany(
   if (input.option === "platform" && !isPlatformEmailAvailable()) {
     throw new Error("PLATFORM_EMAIL_UNAVAILABLE");
   }
-  await assertFormRevision(companyId, input.expectedRevision);
   const db = companyClient(companyId);
+  if (input.option === "resend" || input.option === "smtp") {
+    await requireIntegrationVisible(db, integrationKeyForProviderConfig(input.option));
+  }
+  await assertFormRevision(companyId, input.expectedRevision);
   const payload: EmailOptionPayload =
     input.option === "resend"
       ? await resendPayload(companyId, input)
@@ -484,6 +489,10 @@ export async function sendCompanyTestEmailForCompany(
   input: SendCompanyTestEmailInput,
 ): Promise<CompanyEmailTestResult> {
   const db = companyClient(companyId);
+  const revision = await readEmailSettingsRevision(db, companyId);
+  if (revision.option === "resend" || revision.option === "smtp") {
+    await requireIntegrationVisible(db, integrationKeyForProviderConfig(revision.option));
+  }
   const reservation = await reserveTestSlot(db, companyId, actorId, input.to);
   if ("error" in reservation) return { ok: false, error: reservation.error };
 

@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 import { stubHungFetch } from "@/lib/providers/hungProvider.fixture";
 import { PROVIDER_TIMEOUT_MS } from "@/lib/providers/types";
 

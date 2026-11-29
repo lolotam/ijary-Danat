@@ -2,8 +2,8 @@
  * English translation keys for platform payment gateway live-mode launch controls (SC-012).
  */
 export const gatewayLaunch: Record<string, string> = {
-  "platform.nav.gateways": "Payment gateways",
-  "platformGateways.title": "Payment gateway launch",
+  "platform.nav.gateways": "Integrations & gateways",
+  "platformGateways.title": "Integrations & gateways",
   "platformGateways.subtitle":
     "Allow companies to use live mode per provider after completing the SC-012 checklist.",
   "platformGateways.panelTitle": "Provider live-mode availability",

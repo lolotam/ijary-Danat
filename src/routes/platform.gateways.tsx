@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { GatewayLaunchPanel } from "@/components/platform/GatewayLaunchPanel";
+import { IntegrationVisibilityPanel } from "@/components/platform/IntegrationVisibilityPanel";
 import { useI18n } from "@/i18n/provider";
 
 export const Route = createFileRoute("/platform/gateways")({
@@ -21,6 +22,7 @@ export function PlatformGatewaysPage() {
         <p className="text-sm text-muted-foreground">{t("platformGateways.subtitle")}</p>
       </header>
 
+      <IntegrationVisibilityPanel />
       <GatewayLaunchPanel />
     </section>
   );

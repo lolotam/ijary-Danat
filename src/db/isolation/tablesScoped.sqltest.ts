@@ -22,6 +22,7 @@ const TABLES_WITHOUT_COMPANY_ID_ALLOWLIST = new Set<string>([
   "platform_password_reset_events",
   "platform_password_reset_inflight",
   "platform_gateway_launch",
+  "platform_integrations",
   "impersonation_sessions",
 ]);
 
@@ -36,6 +37,7 @@ const PLATFORM_GLOBAL_TABLES = new Set<string>([
   "platform_password_reset_events",
   "platform_password_reset_inflight",
   "platform_gateway_launch",
+  "platform_integrations",
   "impersonation_sessions",
 ]);
 

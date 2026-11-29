@@ -2,11 +2,13 @@ import { createServerFn } from "@tanstack/react-start";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requirePermission } from "@/fns/requirePermission";
 import { GATEWAY_PROVIDERS, type GatewayProvider } from "@/gateways/types";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/database.types";
+import { integrationKeyForGateway } from "@/lib/integrationCatalog";
 
 /*
  * قراءة جاهزية الدفع الإلكتروني لشركة الطلب من بوابة المستأجر، ومعرّفات
@@ -42,14 +44,16 @@ export const portalPaymentAvailability = createServerFn({ method: "GET" }).handl
     const db = await requestCompanyDb();
     const { data, error } = await db
       .from("gateway_connections")
-      .select("id")
+      .select("id, provider")
       .eq("is_active", true)
       .maybeSingle();
 
     if (error) {
       throw new Error(`Failed to read active payment gateway: ${error.message}`);
     }
-    return data !== null;
+    if (!data) return false;
+    const hidden = await loadHiddenIntegrations(db);
+    return !hidden.has(integrationKeyForGateway(data.provider));
   },
 );
 
@@ -69,14 +73,20 @@ export const gatewayConnectionIds = createServerFn({ method: "GET" })
       refusal: "You do not have permission to view payment gateway settings.",
     });
     const db = await requestCompanyDb();
-    const { data, error } = await db.from("gateway_connections").select("id, provider");
-    if (error) {
-      throw new Error(`Failed to read gateway connection ids: ${error.message}`);
+    const [connectionsRes, hidden] = await Promise.all([
+      db.from("gateway_connections").select("id, provider"),
+      loadHiddenIntegrations(db),
+    ]);
+    if (connectionsRes.error) {
+      throw new Error(`Failed to read gateway connection ids: ${connectionsRes.error.message}`);
     }
 
     const ids: GatewayConnectionIdMap = {};
-    for (const row of data ?? []) {
-      if (GATEWAY_PROVIDERS.includes(row.provider)) {
+    for (const row of connectionsRes.data ?? []) {
+      if (
+        GATEWAY_PROVIDERS.includes(row.provider) &&
+        !hidden.has(integrationKeyForGateway(row.provider))
+      ) {
         ids[row.provider] = row.id;
       }
     }

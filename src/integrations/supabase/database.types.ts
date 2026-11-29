@@ -1172,8 +1172,12 @@ export type NotificationRow = {
   updated_at: string;
 };
 
-/** Migration 328 — أسباب تخطّي الإشعار (data-model.md: `notifications.skip_reason`). */
-export type NotificationSkipReason = "limit_reached" | "module_disabled" | "company_suspended";
+/** Migration 328 / 354 — أسباب تخطّي الإشعار (data-model.md: `notifications.skip_reason`). */
+export type NotificationSkipReason =
+  | "limit_reached"
+  | "module_disabled"
+  | "company_suspended"
+  | "integration_hidden";
 
 export type ReportScheduleRow = {
   company_id: string;
@@ -1718,6 +1722,24 @@ export type LeasingInquiryRow = {
   updated_at: string;
 };
 
+/** Migration 354 — حالة إظهار أو إخفاء كل تكامل على مستوى المنصة. */
+export type PlatformIntegrationRow = {
+  key:
+    | "gmail"
+    | "myfatoorah"
+    | "tap"
+    | "upayments"
+    | "whatsapp_evolution"
+    | "whatsapp_cloud_api"
+    | "twilio"
+    | "postora"
+    | "email_resend"
+    | "email_smtp";
+  visible: boolean;
+  updated_by: string | null;
+  updated_at: string;
+};
+
 export interface Database {
   public: {
     Tables: {
@@ -1918,6 +1940,7 @@ export interface Database {
       company_usage_monthly: TableDefinition<CompanyUsageMonthlyRow, "company_id" | "month">;
       company_storage_usage: TableDefinition<CompanyStorageUsageRow, "company_id">;
       platform_gateway_launch: TableDefinition<PlatformGatewayLaunchRow, "provider">;
+      platform_integrations: TableDefinition<PlatformIntegrationRow, "key">;
       profiles: {
         Row: {
           company_id: string | null;
@@ -3355,6 +3378,21 @@ export interface Database {
       get_my_modules: {
         Args: Record<PropertyKey, never>;
         Returns: { module_key: string; enabled: boolean }[];
+      };
+      /** Migration 354 — يتحقق من ظهور تكامل محدّد للشركات (يغلق آلياً على false). */
+      integration_visible: {
+        Args: { _key: string };
+        Returns: boolean;
+      };
+      /** Migration 354 — يسرد حالة إظهار جميع التكاملات على مستوى المنصة. */
+      integration_visibility: {
+        Args: Record<PropertyKey, never>;
+        Returns: { key: string; visible: boolean }[];
+      };
+      /** Migration 354 — يحدّث حالة إظهار تكامل ويسجّل سطر تدقيق المنصة في المعاملة نفسها؛ لـ service_role فقط. */
+      platform_set_integration_visibility: {
+        Args: { _key: string; _visible: boolean; _actor: string };
+        Returns: PlatformIntegrationRow[];
       };
       apply_payment_allocation: {
         Args: { p_allocations: Json; p_payment_id: string };

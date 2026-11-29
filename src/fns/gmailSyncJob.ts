@@ -1,4 +1,5 @@
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import {
   getRequestCompany,
   requireRequestCompany,
@@ -501,6 +502,11 @@ export async function runGmailSyncJob(
       ? activeCompany
       : { id: companyId, slug: "", status: "active" as const, host: "" };
   return runWithRequestCompany(companyContext, async () => {
+    const hidden = await loadHiddenIntegrations(companyClient(companyId));
+    if (hidden.has("gmail")) {
+      return { synced: 0, reason: "integration-hidden" };
+    }
+
     const resolved = await readConfig();
     if (!resolved) return { synced: 0, reason: "not-configured" };
 

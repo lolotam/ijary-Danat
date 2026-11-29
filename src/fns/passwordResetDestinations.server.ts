@@ -2,10 +2,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { kuwaitE164 } from "@/auth/loginIdentity";
 import { isDeliverableEmail, type ResetChannel } from "@/auth/passwordResetCode.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { resolveEmailSender } from "@/fns/emailSender.server";
 import { loadQrConnection } from "@/fns/evolutionSession.server";
 import { resolveAccountId } from "@/fns/passwordResetAccount.server";
 import type { Database, Json, LocaleCode } from "@/integrations/supabase/database.types";
+import { integrationKeyForProviderConfig } from "@/lib/integrationCatalog";
 import { resolveEvolutionCredentials } from "@/lib/providers/evolution";
 import { requiredEnv } from "@/lib/providers/types";
 import { WHATSAPP_PROVIDERS } from "@/lib/whatsappAvailability";
@@ -172,7 +174,10 @@ async function companyWhatsAppRoute(
   db: SupabaseClient<Database>,
   companyId: string,
 ): Promise<WhatsAppResetRoute | null> {
-  const enabled = await db.rpc("module_enabled", { _key: "whatsapp" });
+  const [enabled, hidden] = await Promise.all([
+    db.rpc("module_enabled", { _key: "whatsapp" }),
+    loadHiddenIntegrations(db),
+  ]);
   if (enabled.error) throw new Error(`module_enabled failed: ${enabled.error.message}`);
   if (!enabled.data) return null;
 
@@ -184,7 +189,7 @@ async function companyWhatsAppRoute(
   if (error) throw new Error(`provider_configs read failed: ${error.message}`);
   const config = WHATSAPP_PROVIDERS.map((name) =>
     (configs ?? []).find((row) => row.provider === name),
-  ).find(Boolean);
+  ).find((row) => row !== undefined && !hidden.has(integrationKeyForProviderConfig(row.provider)));
   if (!config) return null;
 
   if (config.provider === "evolution_api") {

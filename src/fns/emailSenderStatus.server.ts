@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import {
   EMAIL_PROVIDERS,
   EMAIL_SECRET_NAMES,
@@ -123,8 +124,11 @@ export async function getEmailSenderStatus(
   locale: LocaleCode,
 ): Promise<EmailSenderStatus> {
   const db = companyClient(companyId);
-  const { identity, rows } = await readSenderSettings(db, companyId, locale);
-  const plan = planSender(identity, rows);
+  const [{ identity, rows }, hidden] = await Promise.all([
+    readSenderSettings(db, companyId, locale),
+    loadHiddenIntegrations(db),
+  ]);
+  const plan = planSender(identity, rows, hidden);
   const secrets = await readCurrentSecrets(db, companyId, rows);
   const smtp = readSmtpPreview(rows);
   const ownUnusable =

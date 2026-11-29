@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: vi.fn().mockReturnValue({
     middleware: vi.fn().mockReturnThis(),
@@ -24,6 +30,7 @@ vi.mock("@/fns/evolutionSessionOpened.server", () => ({
 // the same encrypt/bytea helpers the pairing path uses.
 process.env.INTEGRATIONS_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
 
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import {
   passwordResetCodeWhatsApp,
@@ -186,6 +193,7 @@ describe("respondToEvolutionWebhook", () => {
     confirmSessionDisconnectMock.mockReset().mockResolvedValue(undefined);
     enableProviderMock.mockReset().mockResolvedValue(undefined);
     queueHistorySyncMock.mockReset().mockResolvedValue(undefined);
+    vi.mocked(loadHiddenIntegrations).mockReset().mockResolvedValue(new Set());
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -212,6 +220,39 @@ describe("respondToEvolutionWebhook", () => {
         headers: { "x-danat-webhook-secret": "wrong", "Content-Type": "application/json" },
       }),
     );
+    expect(response.status).toBe(401);
+    expect(db.rpcCalls).toEqual([]);
+  });
+
+  it("returns 403 INTEGRATION_HIDDEN and ingests nothing when hidden with a valid secret", async () => {
+    vi.mocked(loadHiddenIntegrations).mockResolvedValue(new Set(["whatsapp_evolution"]));
+
+    const response = await callWebhook(
+      webhookRequest(
+        messageEvent([
+          {
+            key: { id: "wamid-hidden", remoteJid: "96550123456@s.whatsapp.net", fromMe: false },
+            message: { conversation: "ignored" },
+          },
+        ]),
+      ),
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "INTEGRATION_HIDDEN" });
+    expect(db.rpcCalls).toEqual([]);
+    expect(db.updates).toEqual([]);
+  });
+
+  it("returns 401 for a bad secret even when whatsapp_evolution is hidden", async () => {
+    vi.mocked(loadHiddenIntegrations).mockResolvedValue(new Set(["whatsapp_evolution"]));
+
+    const response = await callWebhook(
+      webhookRequest(messageEvent([]), {
+        headers: { "x-danat-webhook-secret": "wrong", "Content-Type": "application/json" },
+      }),
+    );
+
     expect(response.status).toBe(401);
     expect(db.rpcCalls).toEqual([]);
   });

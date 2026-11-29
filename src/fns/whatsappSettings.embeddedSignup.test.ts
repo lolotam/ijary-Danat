@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
 import { META_GRAPH_API_VERSION } from "@/whatsapp/cloudApi";
 import { createFakeDb } from "@/whatsapp/embeddedSignup.testkit";
 

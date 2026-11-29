@@ -22,6 +22,10 @@ export const db = {
   template: null as Record<string, unknown> | null,
   tenant: null as Record<string, unknown> | null,
   update: null as Record<string, unknown> | null,
+  /** Notification rows inserted during dispatch (e.g. split paused-leg children). */
+  inserts: [] as Record<string, unknown>[],
+  /** Optional error message to return on notifications.insert(). */
+  insertError: null as string | null,
   /** the company's active `evolution_qr` connection row (null = never paired). */
   connection: null as Record<string, unknown> | null,
   /** Attachment bytes served by the storage fake, keyed by object path. */
@@ -69,6 +73,7 @@ export function requestCompanyModule() {
 export function companyClientModule() {
   function builder(table: string) {
     const chain: any = {
+      _insert: null,
       _update: null,
       _filters: [] as Array<
         | { kind: "eq"; column: string; value: unknown }
@@ -87,6 +92,10 @@ export function companyClientModule() {
       // (`dispatch_claimed_at is null or … expired`) is exercised for real in
       // `notificationDispatchLease.test.ts`; here the claim always wins.
       or: () => chain,
+      insert(values: Record<string, unknown>) {
+        chain._insert = values;
+        return chain;
+      },
       update(values: Record<string, unknown>) {
         chain._update = values;
         return chain;
@@ -97,6 +106,14 @@ export function companyClientModule() {
         Promise.resolve(chain._resolve()).then(onFulfilled),
       _resolve() {
         if (table === "notifications") {
+          if (chain._insert) {
+            if (db.insertError) {
+              return { data: null, error: { message: db.insertError } };
+            }
+            const inserted = { id: `n-child-${db.inserts.length + 1}`, ...chain._insert };
+            db.inserts.push(inserted);
+            return { data: inserted, error: null };
+          }
           if (chain._update) {
             db.update = chain._update;
             return { data: { ...db.notification, ...chain._update }, error: null };
@@ -345,6 +362,8 @@ export function resetDispatchFixtures() {
   db.providers = [];
   db.template = MAPPING;
   db.update = null;
+  db.inserts = [];
+  db.insertError = null;
 }
 
 export function restoreDispatchFixtures() {

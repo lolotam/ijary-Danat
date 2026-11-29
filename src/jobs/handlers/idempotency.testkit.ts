@@ -1,4 +1,5 @@
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import { INTEGRATION_KEYS } from "@/lib/integrationCatalog";
 import { encryptSecret } from "@/lib/secrets.server";
 import { requestsProviderEmbed } from "@/fns/emailSenderEmbed.testkit";
 
@@ -277,6 +278,11 @@ const RPC_HANDLERS: Record<string, (args: Record<string, unknown>) => FakeRpcRes
   enqueue_job: () => ({ data: `job-${database.rpcCalls.length}`, error: null }),
   write_audit: () => ({ data: null, error: null }),
   record_cron_run: () => ({ data: null, error: null }),
+  integration_visible: () => ({ data: true, error: null }),
+  integration_visibility: () => ({
+    data: INTEGRATION_KEYS.map((key) => ({ key, visible: true })),
+    error: null,
+  }),
   build_scheduled_report_html: (args) => ({ data: [reportSnapshot(args)], error: null }),
   build_overdue_contracts_report_html: (args) => ({ data: [reportSnapshot(args)], error: null }),
 };

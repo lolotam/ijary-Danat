@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import {
   deliverEvolutionNotification,
   loadEvolutionInstanceName,
@@ -187,6 +188,10 @@ export const downloadWhatsAppMedia = createServerFn({ method: "POST" })
   .validator(downloadSchema)
   .handler(async ({ data, context }) => {
     await assertPermission(context, "notifications.read");
+    await requireIntegrationVisible(
+      companyClient(requireRequestCompany().id),
+      "whatsapp_evolution",
+    );
     const row = await loadMediaRow(data.messageId);
     return fetchMediaWithCache(row);
   });
@@ -211,6 +216,10 @@ export const sendWhatsAppChatMedia = createServerFn({ method: "POST" })
   .validator(sendMediaSchema)
   .handler(async ({ data, context }) => {
     await assertPermission(context, "notifications.send");
+    await requireIntegrationVisible(
+      companyClient(requireRequestCompany().id),
+      "whatsapp_evolution",
+    );
     const config = await requireEnabledEvolutionConfig();
     const fileName = safeMediaFileName(data.fileName, "attachment.bin");
 
@@ -244,6 +253,10 @@ export const forwardWhatsAppMessage = createServerFn({ method: "POST" })
   .validator(forwardSchema)
   .handler(async ({ data, context }) => {
     await assertPermission(context, "notifications.send");
+    await requireIntegrationVisible(
+      companyClient(requireRequestCompany().id),
+      "whatsapp_evolution",
+    );
     const config = await requireEnabledEvolutionConfig();
     const source = await loadMediaRow(data.messageId);
 

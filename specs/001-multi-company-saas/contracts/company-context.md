@@ -103,5 +103,6 @@ Rules checked by structure tests:
 | `COMPANY_REQUIRED` | Operation ran without a company | Generic error; logged as a defect |
 | `COMPANY_SUSPENDED` | Company is suspended | Suspended page |
 | `MODULE_DISABLED` | Section is off for the company | "This section is not available for your company" |
+| `INTEGRATION_HIDDEN` | Integration is hidden by the super admin on the platform | "This integration is not available." |
 | `LIMIT_UNITS`, `LIMIT_STAFF`, `LIMIT_STORAGE`, `LIMIT_WHATSAPP` | A limit was reached | Message naming the limit and current value |
 | `SUPPORT_SESSION_FORBIDDEN` | Action not allowed in a support session | "Not available during a support session" |

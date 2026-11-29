@@ -29,7 +29,9 @@ import {
 } from "@/fns/gatewaySettings";
 import { gatewayConnectionIds } from "@/fns/portalPaymentAvailability";
 import { GATEWAY_PROVIDERS, type GatewayProvider } from "@/gateways/types";
+import { useIntegrationVisibility } from "@/hooks/useIntegrationVisibility";
 import { useI18n } from "@/i18n/provider";
+import { integrationKeyForGateway } from "@/lib/integrationCatalog";
 import { describeError } from "@/lib/toastError";
 
 /*
@@ -363,6 +365,7 @@ function ProviderSection({
  */
 export function PaymentGatewayCard() {
   const { t } = useI18n();
+  const { isVisible } = useIntegrationVisibility();
   const queryClient = useQueryClient();
   const [errorByProvider, setErrorByProvider] = useState<Partial<Record<GatewayProvider, string>>>(
     {},
@@ -465,6 +468,11 @@ export function PaymentGatewayCard() {
     activateMutation.isPending ||
     deactivateMutation.isPending;
 
+  const visibleProviders = GATEWAY_PROVIDERS.filter((provider) =>
+    isVisible(integrationKeyForGateway(provider)),
+  );
+  if (visibleProviders.length === 0) return null;
+
   return (
     <Card>
       <CardHeader>
@@ -483,7 +491,7 @@ export function PaymentGatewayCard() {
             {t("common.error")}
           </p>
         ) : null}
-        {GATEWAY_PROVIDERS.map((provider) => {
+        {visibleProviders.map((provider) => {
           const connection = connectionsQuery.data?.find((entry) => entry.provider === provider);
           if (!connection) return null;
           return (

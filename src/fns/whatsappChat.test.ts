@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 /**
  * مسار الإرسال من ملحن صندوق الوارد: أيّ اتصال يرسل عبره.
  *
@@ -50,6 +56,10 @@ const db = {
     from_whatsapp: null,
     config: { api_base: "http://evolution:8080", api_key_env: "EVOLUTION_API_KEY" },
   } as Record<string, unknown>,
+  /** rows in whatsapp_messages for deleteWhatsAppMessage tests. */
+  messages: [] as Array<Record<string, unknown>>,
+  /** message_ids deleted from whatsapp_messages. */
+  deletedMessageIds: [] as string[],
   /** rows the delivery layer recorded in the inbox. */
   ingested: [] as Record<string, unknown>[],
 };
@@ -72,6 +82,15 @@ function createFakeClient() {
       const filters: Array<[string, unknown]> = [];
       const builder = {
         select: () => builder,
+        delete: () => ({
+          eq: async (column: string, value: unknown) => {
+            if (table === "whatsapp_messages" && column === "message_id") {
+              db.deletedMessageIds.push(String(value));
+              db.messages = db.messages.filter((m) => m.message_id !== value);
+            }
+            return { error: null };
+          },
+        }),
         eq: (column: string, value: unknown) => {
           filters.push([column, value]);
           return builder;
@@ -87,6 +106,12 @@ function createFakeClient() {
             const matched =
               row && filters.every(([column, value]) => row[column] === value) ? row : null;
             return { data: matched, error: null };
+          }
+          if (table === "whatsapp_messages") {
+            const row =
+              db.messages.find((m) => filters.every(([column, value]) => m[column] === value)) ??
+              null;
+            return { data: row, error: null };
           }
           return { data: null, error: null };
         },
@@ -114,7 +139,9 @@ vi.mock("@/fns/evolutionSessionWatch", () => ({
   reportSendSessionDisconnected: vi.fn().mockResolvedValue(undefined),
 }));
 
-const { sendWhatsAppChatMessage } = await import("./whatsappChat");
+const { CompanyContextError, isCompanyContextError } = await import("@/company/errors");
+const { requireIntegrationVisible } = await import("@/company/requireIntegration");
+const { deleteWhatsAppMessage, sendWhatsAppChatMessage } = await import("./whatsappChat");
 
 /** صفّ اتصال واتساب النشط للشركة. */
 function qrConnection(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -131,7 +158,10 @@ function qrConnection(overrides: Record<string, unknown> = {}): Record<string, u
 
 beforeEach(() => {
   db.connection = qrConnection();
+  db.messages = [];
+  db.deletedMessageIds = [];
   db.ingested = [];
+  vi.mocked(requireIntegrationVisible).mockResolvedValue(undefined);
   vi.stubGlobal("fetch", vi.fn());
   vi.stubEnv("EVOLUTION_API_KEY", "evo-key");
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -177,5 +207,52 @@ describe("sendWhatsAppChatMessage", () => {
     ).rejects.toMatchObject({ code: "session_disconnected" });
 
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("deleteWhatsAppMessage", () => {
+  it("refuses forEveryone with INTEGRATION_HIDDEN when whatsapp_evolution is hidden and does not delete", async () => {
+    db.messages = [
+      { message_id: "msg-out-1234", chat_number: "96550123456", direction: "outbound" },
+    ];
+    vi.mocked(requireIntegrationVisible).mockRejectedValue(
+      new CompanyContextError("INTEGRATION_HIDDEN", undefined, {
+        integrationKey: "whatsapp_evolution",
+      }),
+    );
+
+    let caught: unknown;
+    try {
+      await deleteWhatsAppMessage({
+        data: { messageId: "msg-out-1234", mode: "forEveryone" },
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(isCompanyContextError(caught, "INTEGRATION_HIDDEN")).toBe(true);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(db.deletedMessageIds).toEqual([]);
+    expect(db.messages).toHaveLength(1);
+  });
+
+  it("allows forMe local delete even when whatsapp_evolution is hidden", async () => {
+    db.messages = [
+      { message_id: "msg-out-1234", chat_number: "96550123456", direction: "outbound" },
+    ];
+    vi.mocked(requireIntegrationVisible).mockRejectedValue(
+      new CompanyContextError("INTEGRATION_HIDDEN", undefined, {
+        integrationKey: "whatsapp_evolution",
+      }),
+    );
+
+    const result = await deleteWhatsAppMessage({
+      data: { messageId: "msg-out-1234", mode: "forMe" },
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(db.deletedMessageIds).toEqual(["msg-out-1234"]);
+    expect(db.messages).toHaveLength(0);
   });
 });

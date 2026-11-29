@@ -24,7 +24,8 @@ const testRecipientSchema = z.string().trim().email();
  * it would report on settings the card no longer shows. The generation
  * advances in an effect (committed renders only, so an abandoned concurrent
  * render cannot drop a valid result) and on every change, so A -> B -> A
- * still drops a response sent under A.
+ * still drops a response sent under A. A result is also tagged with its key
+ * and rendered only under that key, so it never flashes beside new settings.
  */
 export function CompanyEmailTestForm({
   disabled,
@@ -40,7 +41,11 @@ export function CompanyEmailTestForm({
   const { t } = useI18n();
   const [recipient, setRecipient] = useState("");
   const [sending, setSending] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; message: string; key?: string } | null>(null);
+  // Shown only under the key it was produced for, checked in render: a new key
+  // hides it in the very commit that brings the new settings, before the
+  // clearing effect runs.
+  const shownResult = result && result.key === resultKey ? result : null;
   const generation = useRef(0);
 
   useEffect(() => {
@@ -55,16 +60,17 @@ export function CompanyEmailTestForm({
     if (disabled || sending) return;
     const parsed = testRecipientSchema.safeParse(recipient);
     if (!parsed.success) {
-      setResult({ ok: false, message: t("emailSender.error.invalidEmail") });
+      setResult({ ok: false, message: t("emailSender.error.invalidEmail"), key: resultKey });
       return;
     }
 
     const release = onSendStart ? onSendStart() : () => {};
     if (!release) return;
     const sentGeneration = generation.current;
+    const sentKey = resultKey;
     /** ينشر ناتج الإرسال ما لم تتغيّر الإعدادات المحفوظة منذ بدئه، ولو عادت لاحقاً. */
     const publish = (next: { ok: boolean; message: string }) => {
-      if (generation.current === sentGeneration) setResult(next);
+      if (generation.current === sentGeneration) setResult({ ...next, key: sentKey });
     };
     setSending(true);
     setResult(null);
@@ -109,12 +115,12 @@ export function CompanyEmailTestForm({
         </div>
       </div>
 
-      {result ? (
+      {shownResult ? (
         <p
-          role={result.ok ? "status" : "alert"}
-          className={result.ok ? "text-xs text-emerald-700" : "text-xs text-destructive"}
+          role={shownResult.ok ? "status" : "alert"}
+          className={shownResult.ok ? "text-xs text-emerald-700" : "text-xs text-destructive"}
         >
-          {result.message}
+          {shownResult.message}
         </p>
       ) : null}
     </form>

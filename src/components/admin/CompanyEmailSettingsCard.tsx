@@ -227,6 +227,11 @@ export function CompanyEmailSettingsCard({
     form.reset(formValuesFromStatus(status), { keepDirtyValues: true });
   }, [form, status]);
 
+  // Read from the incoming status in the same render as the settings it
+  // shows, not only from the state the effect above copies it into, so the
+  // test form never renders a result next to refreshed sender details.
+  const testResultKey = `${savedRevision}|${revisionKey(status?.revision ?? NO_REVISION)}`;
+
   const selectedOption = form.watch("option");
   const platformUnavailable = status ? !status.platformAvailable : false;
   // Every input is locked while a save or a reload runs: both reset the form
@@ -512,7 +517,7 @@ export function CompanyEmailSettingsCard({
               <CompanyEmailTestForm
                 disabled={busy}
                 onSendStart={startTest}
-                resultKey={savedRevision}
+                resultKey={testResultKey}
               />
             ) : null}
 

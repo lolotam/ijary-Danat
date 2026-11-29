@@ -125,7 +125,8 @@ export function suspendedRouteDecision(
 
 /**
  * يحسم إقفال المسارات على المضيفين: `/platform/*` للوحة المشرف العام فقط،
- * و`/admin/*` و`/portal/*` و`/support-session` لمضيفات الشركات فقط، والباقي يُمنع على المضيف المجهول.
+ * و`/auth/*` و`/admin/*` و`/portal/*` و`/support-session` لمضيفات الشركات فقط،
+ * والباقي يُمنع على المضيف المجهول.
  *
  * `ijary.app` is not hard-coded: the host kinds arrive already resolved from
  * config (`PLATFORM_ROOT_HOST` / `PLATFORM_ADMIN_HOST`) by `resolveHostCompany`.
@@ -140,6 +141,7 @@ export function isRouteAllowedForHost(resolution: HostResolution, rawPathname: s
     return resolution.kind === "platform_admin";
   }
   if (
+    isUnderPathPrefix(pathname, "/auth") ||
     isUnderPathPrefix(pathname, "/admin") ||
     isUnderPathPrefix(pathname, "/portal") ||
     isUnderPathPrefix(pathname, "/support-session")

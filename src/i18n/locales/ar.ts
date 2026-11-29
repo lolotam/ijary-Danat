@@ -25,6 +25,7 @@ import { platformOverviewUsage } from "./ar/platformOverviewUsage";
 import { importLimits } from "./ar/importLimits";
 import { platformDomains } from "./ar/platformDomains";
 import { emailSender } from "./ar/emailSender";
+import { platformEmail } from "./ar/platformEmail";
 import { whatsappSettings } from "./ar/whatsappSettings";
 import { supportSession } from "./ar/supportSession";
 import { marketing } from "./ar/marketing";
@@ -72,6 +73,7 @@ export const ar: Record<string, string> = {
   ...importLimits,
   ...platformDomains,
   ...emailSender,
+  ...platformEmail,
   ...whatsappSettings,
   ...supportSession,
   ...marketing,

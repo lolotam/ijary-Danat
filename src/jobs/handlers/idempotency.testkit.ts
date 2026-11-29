@@ -1,3 +1,7 @@
+import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import { encryptSecret } from "@/lib/secrets.server";
+import { requestsProviderEmbed } from "@/fns/emailSenderEmbed.testkit";
+
 /**
  * عدّة اختبار مشتركة لاختبارات تكرار تنفيذ معالجات المهام: جداول وهمية تحفظ
  * صفوفها بين النداءات، وتخزين وهمي، وسجلّ نداءات RPC.
@@ -155,6 +159,14 @@ function updateRows(rows: FakeRow[], values: FakeRow): FakeRow[] {
   return rows;
 }
 
+/** يضمّ إلى صف الشركة صفوف مزوّديها، كما يفعل التضمين في PostgREST. */
+function withProviderConfigs(company: FakeRow): FakeRow {
+  const providers = (database.tables.get("provider_configs") ?? []).filter(
+    (row) => row.company_id === company.id,
+  );
+  return { ...company, provider_configs: providers };
+}
+
 /**
  * يبني سلسلة استعلام PostgREST مصغّرة: ترشّح صفوف جدول أو تضيف إليها أو تعدّلها.
  *
@@ -169,6 +181,7 @@ function createQuery(table: string): any {
   let sorted: { column: string; ascending: boolean } | null = null;
   let rowLimit: number | null = null;
   let affected: FakeRow[] | null = null;
+  let embedsProviders = false;
 
   const matched = (): FakeRow[] =>
     (database.tables.get(table) ?? []).filter((row) => predicates.every((test) => test(row)));
@@ -178,7 +191,7 @@ function createQuery(table: string): any {
     if (affected) return affected;
     if (inserted) affected = [insertRow(table, inserted)];
     else if (updated) affected = updateRows(matched(), updated);
-    else affected = matched();
+    else affected = embedsProviders ? matched().map(withProviderConfigs) : matched();
     return affected;
   };
 
@@ -200,7 +213,10 @@ function createQuery(table: string): any {
   };
 
   const chain: any = {
-    select: () => chain,
+    select: (columns?: string) => {
+      embedsProviders = table === "companies" && requestsProviderEmbed(columns);
+      return chain;
+    },
     insert: (values: FakeRow) => {
       inserted = values;
       return chain;
@@ -349,6 +365,7 @@ function companyRow(): FakeRow {
     name_ar: "دانة",
     name_en: "Danat",
     email: "company@example.test",
+    email_sending_option: "resend",
     invoice_footer_ar: "شكراً",
     invoice_footer_en: "Thanks",
   };
@@ -424,11 +441,39 @@ function scheduleRow(): FakeRow {
  */
 function providerConfigRow(): FakeRow {
   return {
+    id: "pc-resend",
+    company_id: COMPANY_ID,
     provider: "resend",
     is_enabled: true,
     is_primary: true,
-    config: { secret_env: "RESEND_API_KEY" },
+    config: {},
+    secrets_version: 1,
     from_email: "billing@example.test",
+  };
+}
+
+/** مفتاح تشفير ثابت للاختبار؛ يُشفَّر به سرّ Resend المزروع ويفكّه المُرسِل. */
+const TEST_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+
+/**
+ * يبني صف سرّ Resend المشفّر لشركة الاختبار.
+ *
+ * Sets the master key itself: suites that share this kit (events, idempotency)
+ * do not all stub it, and the resolver decrypts with the same env value.
+ */
+function resendSecretRow(): FakeRow {
+  process.env.INTEGRATIONS_MASTER_KEY ||= TEST_MASTER_KEY;
+  const enc = encryptSecret("re_key");
+  return {
+    owner_kind: "email",
+    owner_id: "pc-resend",
+    name: "api_key",
+    version: 1,
+    ciphertext: encodeByteaHex(enc.ciphertext),
+    iv: encodeByteaHex(enc.iv),
+    auth_tag: encodeByteaHex(enc.authTag),
+    key_version: enc.keyVersion,
+    last4: "_key",
   };
 }
 
@@ -448,6 +493,7 @@ function seedTables(): void {
     receipts: [],
     notification_templates: [],
     provider_configs: [providerConfigRow()],
+    company_secrets: [resendSecretRow()],
     cron_jobs: [],
     user_roles: [],
     profiles: [],

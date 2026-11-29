@@ -32,7 +32,7 @@ import { useI18n } from "@/i18n/provider";
 import { filterExplorerBrands, filterMarqueeBrands } from "@/lib/landingBrandVisibility";
 import { visibleLandingNavigation } from "@/lib/landingNavigation";
 
-import { getRootPageDecision } from "@/company/rootPageDecision";
+import { getPlatformRootHost, getRootPageDecision } from "@/company/rootPageDecision";
 import { MarketingPage } from "@/components/platform/MarketingPage";
 import { getPublicBranding, type PublicBranding } from "@/fns/publicBranding";
 import { NotFoundPage } from "./not-found";
@@ -81,10 +81,17 @@ export const Route = createFileRoute("/")({
   loader: async () => {
     const decision = await getRootPageDecision();
     // Redirected from the loader so SSR answers with the sign-in page directly
-    // and no company ever sees a flash of the wrong page.
+    // and no company ever sees a flash of the wrong page. `signIn` is decided
+    // only for a company host, where `/auth` is served.
     if (decision.page === "signIn") throw redirect({ to: "/auth" });
+    // The super admin host: `/platform/login` already sends a signed-in aal2
+    // super admin on to `/platform`.
+    if (decision.page === "platformSignIn") throw redirect({ to: "/platform/login" });
     const branding = decision.page === "landing" ? await getPublicBranding() : null;
-    return { decision, branding };
+    // The marketing page builds the company sign-in address from it (`/auth`
+    // is refused on the platform hosts).
+    const rootHost = decision.page === "platform" ? await getPlatformRootHost() : null;
+    return { decision, branding, rootHost };
   },
   head: ({ loaderData }) =>
     loaderData?.branding ? landingHead(loaderData.branding) : PLATFORM_HEAD,
@@ -95,11 +102,11 @@ export const Route = createFileRoute("/")({
  * يوجّه الصفحة الجذرية بحسب قرار المضيف: صفحة الهبوط، أو صفحة تسويق المنصة، أو 404.
  */
 function RootPage() {
-  const { decision } = Route.useLoaderData();
+  const { decision, rootHost } = Route.useLoaderData();
   const { branding } = useLoaderData({ from: "__root__" }) as { branding: PublicBranding };
   if (decision.page === "landing") return <LandingPage />;
   if (decision.page === "notFound") return <NotFoundPage />;
-  return <MarketingPage branding={branding} />;
+  return <MarketingPage branding={branding} rootHost={rootHost ?? ""} />;
 }
 
 /**

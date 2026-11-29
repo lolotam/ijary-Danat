@@ -1132,6 +1132,10 @@ export type ProviderConfigRow = {
   /** Which credential the row sends with: 0 = the platform's env reference, N = the company's own encrypted secret version (migration 332). */
   secrets_version: number;
   updated_at: string;
+  /** Migration 344 — Resend webhook: the secrets version holding the key before the last real rotation. */
+  webhook_previous_secret_version: number | null;
+  /** Migration 344 — when the Resend webhook signing key last actually changed; starts the grace window. */
+  webhook_secret_rotated_at: string | null;
 };
 
 export type NotificationRow = {
@@ -1746,6 +1750,8 @@ export interface Database {
           invoice_footer_en: string | null;
           logo_url: string | null;
           email_logo_url: string | null;
+          /** Migration 344 — which sender the company uses; saved via `save_company_email_settings`. */
+          email_sending_option: "platform" | "resend" | "smtp";
           map_url: string | null;
           max_visible_unpaid_invoices: number;
           name_ar: string;
@@ -1791,6 +1797,7 @@ export interface Database {
           invoice_footer_en?: string | null;
           logo_url?: string | null;
           email_logo_url?: string | null;
+          email_sending_option?: "platform" | "resend" | "smtp";
           map_url?: string | null;
           max_visible_unpaid_invoices?: number;
           name_ar: string;
@@ -1836,6 +1843,7 @@ export interface Database {
           invoice_footer_en?: string | null;
           logo_url?: string | null;
           email_logo_url?: string | null;
+          email_sending_option?: "platform" | "resend" | "smtp";
           map_url?: string | null;
           max_visible_unpaid_invoices?: number;
           name_ar?: string;
@@ -2160,6 +2168,34 @@ export interface Database {
         };
         Relationships: [];
       };
+      /** Migration 344 — حجوزات بريد الاختبار للشركة؛ عدّاد الحد الساعي، يكتبها الخادم وحده. */
+      email_test_reservations: {
+        Row: {
+          actor_id: string | null;
+          company_id: string;
+          created_at: string;
+          id: string;
+          option: "platform" | "resend" | "smtp";
+          recipient: string;
+        };
+        Insert: {
+          actor_id?: string | null;
+          company_id: string;
+          created_at?: string;
+          id?: string;
+          option: "platform" | "resend" | "smtp";
+          recipient: string;
+        };
+        Update: {
+          actor_id?: string | null;
+          company_id?: string;
+          created_at?: string;
+          id?: string;
+          option?: "platform" | "resend" | "smtp";
+          recipient?: string;
+        };
+        Relationships: [];
+      };
       /** Migration 343 — رموز استرداد التحقق بخطوتين لمشرفي المنصة؛ يصل إليها `service_role` وحده. */
       platform_mfa_recovery_codes: {
         Row: {
@@ -2453,7 +2489,19 @@ export interface Database {
         | "kind"
       >;
       notification_templates: TableDefinition<NotificationTemplateRow, "code" | "type" | "channel">;
-      provider_configs: TableDefinition<ProviderConfigRow, "provider">;
+      provider_configs: Omit<TableDefinition<ProviderConfigRow, "provider">, "Relationships"> & {
+        // Declared so the email sender can read a company's option and its
+        // provider rows in one embedded select (one snapshot).
+        Relationships: [
+          {
+            foreignKeyName: "provider_configs_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       notifications: TableDefinition<NotificationRow, "type" | "channel">;
       expense_categories: TableDefinition<ExpenseCategoryRow, "code" | "name_ar">;
       expenses: TableDefinition<ExpenseRow, "amount" | "expense_date">;
@@ -3291,6 +3339,31 @@ export interface Database {
       update_contract_portal_visibility: {
         Args: { p_contract_id: string; p_hide_from_portal: boolean };
         Returns: ContractRow;
+      };
+      /** Migration 344 — locks, counts and reserves one company test-email slot, or raises `EMAIL_TEST_RATE_LIMITED`. */
+      reserve_company_email_test: {
+        Args: { p_actor_id: string; p_to: string; p_option: string; p_limit: number };
+        Returns: undefined;
+      };
+      /** Migration 344 — the same reservation for a platform admin's test send. */
+      reserve_platform_email_test: {
+        Args: { p_actor_id: string; p_to: string; p_limit: number };
+        Returns: undefined;
+      };
+      /** Migration 344 — atomic save of the company email option and its encrypted secrets. */
+      save_company_email_settings: {
+        Args: {
+          p_option: "platform" | "resend" | "smtp";
+          p_from_email: string | null;
+          p_config: Json;
+          p_secrets: Json;
+          p_actor_id: string | null;
+          /** True only when the Resend webhook signing key bytes changed (not a re-spelling). */
+          p_webhook_rotated?: boolean;
+          /** `{ option, resend, smtp }` the form was built from; null or a mismatch raises `EMAIL_SETTINGS_CONFLICT`. */
+          p_expected_revision?: Json | null;
+        };
+        Returns: Json;
       };
       save_contract_with_units: {
         Args: {

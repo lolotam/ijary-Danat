@@ -3,12 +3,12 @@ import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { resolveEmailSender } from "@/fns/emailSender.server";
 import { plainTextFrom } from "@/fns/gmailSend";
 import { brandNameFor, emailLogoFor } from "@/fns/publicBranding";
 import { readPublicBranding } from "@/fns/publicBranding.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { applyEmailLogo } from "@/lib/emailLogo";
-import type { Json } from "@/integrations/supabase/database.types";
 import { sendWithResend } from "@/lib/providers/resend";
 import { recordSentResendMessage } from "@/lib/recordSentResendMessage";
 import { requirePermission } from "@/fns/requirePermission";
@@ -92,24 +92,21 @@ async function allowedSenders(): Promise<string[]> {
 }
 
 /**
- * يقرأ إعداد مزوّد Resend المفعَّل.
+ * يحسم إعداد مزوّد Resend الخاص بالشركة مع مفتاحه المفكوك (D13).
  *
- * The config holds the *name* of the environment variable that carries the key,
- * never the key itself — `sendWithResend` resolves it. Requiring the provider to
- * be enabled keeps one switch in charge: an admin who turns Resend off in
- * Settings has turned it off here too.
+ * Mailbox sending is allowed only when the company has selected its own
+ * `resend` option; `platform` and `smtp` are refused with
+ * `MAILBOX_NEEDS_OWN_RESEND` so platform credentials are never used here.
+ * `requiredOption` makes the resolver refuse any other option before it reads
+ * or decrypts a credential.
  */
-async function resendProviderConfig(): Promise<Json> {
-  const db = companyClient(requireRequestCompany().id);
-  const { data, error } = await db
-    .from("provider_configs")
-    .select("config, is_enabled")
-    .eq("provider", "resend")
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  if (!data) throw new Error("Resend is not configured as a provider.");
-  if (!data.is_enabled) throw new Error("Resend is not enabled. Enable it in Settings first.");
-  return data.config;
+async function ownResendConfig(companyId: string) {
+  const sender = await resolveEmailSender({ companyId, locale: "ar", requiredOption: "resend" });
+  const provider = sender.providers[0];
+  if (sender.option !== "resend" || sender.mode !== "own" || provider?.provider !== "resend") {
+    throw new Error("MAILBOX_NEEDS_OWN_RESEND");
+  }
+  return provider.config;
 }
 
 /**
@@ -140,13 +137,14 @@ export const resendMailboxSend = createServerFn({ method: "POST" })
       refusal: "You do not have permission to send mail.",
     });
 
+    const companyId = requireRequestCompany().id;
     const from = data.from.trim();
     const senders = await allowedSenders();
     if (!senders.includes(from.toLowerCase())) {
       throw new Error(`${from} is not an approved Resend sender address.`);
     }
 
-    const config = await resendProviderConfig();
+    const config = await ownResendConfig(companyId);
     const text = data.body || plainTextFrom(data.html ?? "");
     // A composed body that never went through `wrapLayout` carries no marker and
     // this is a no-op, which is correct rather than a gap: only the branded

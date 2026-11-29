@@ -1,10 +1,10 @@
-import { useCompany, useUpdateCompany } from "@/hooks/useCompany";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
+import { CompanyEmailSettingsCard } from "@/components/admin/CompanyEmailSettingsCard";
 import { ScheduledAndGeneratedReports } from "@/components/admin/ScheduledAndGeneratedReports";
 import { WorkflowsPanel } from "@/components/admin/WorkflowsPanel";
 import { NotificationLogTable } from "@/components/admin/notifications/NotificationLogTable";
@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useCompany, useUpdateCompany } from "@/hooks/useCompany";
 import { useCronJobs } from "@/hooks/useCronJobs";
 import {
   useDeleteNotificationTemplate,
@@ -45,7 +46,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { useProviderConfigs, useUpdateProviderConfig } from "@/hooks/useProviderConfigs";
 import { useRunContractExpiry } from "@/hooks/useRunContractExpiry";
 import { useDebounce } from "@/hooks/useDebounce";
-import { emailSenderStatus, type EmailSenderStatus } from "@/fns/emailSenderStatus";
+import { emailSenderStatus } from "@/fns/emailSenderStatus";
 import { useI18n } from "@/i18n/provider";
 import type { NotificationState, Tables } from "@/integrations/supabase/database.types";
 import { resolveNotificationsPageAccess } from "@/lib/notificationsPageAccess";
@@ -84,62 +85,6 @@ function stateBadgeClass(state: NotificationState) {
   if (state === "skipped") return "border-orange-200 bg-orange-50 text-orange-900";
   if (state === "needs_review") return "border-purple-200 bg-purple-50 text-purple-900";
   return "";
-}
-
-/**
- * بطاقة حالة مُرسِل البريد: أي مُرسّل في الخدمة، ومن أين تُرسَل الرسائل، وأين تصل الردود.
- *
- * The admin's question is "who does my mail come from?", and the answer is
- * the sender address and the reply address. A credential is never part of it:
- * the status is shown on a screen.
- */
-function EmailSenderStatusCard({
-  failed,
-  loading,
-  status,
-}: {
-  failed: boolean;
-  loading: boolean;
-  status?: EmailSenderStatus;
-}) {
-  const { t } = useI18n();
-  const modeLabel =
-    status?.mode === "own"
-      ? t("emailSender.own")
-      : status?.mode === "platform"
-        ? t("emailSender.platform")
-        : t("emailSender.none");
-
-  return (
-    <Card>
-      <CardHeader className="space-y-0 border-b p-3">
-        <CardTitle className="text-base">{t("emailSender.title")}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-1 p-3 text-sm">
-        {loading ? (
-          <p className="text-muted-foreground">{t("common.loading")}</p>
-        ) : failed ? (
-          <p className="text-destructive">{t("emailSender.loadError")}</p>
-        ) : (
-          <>
-            <p>
-              <span className="text-muted-foreground">{t("emailSender.mode")}: </span>
-              {modeLabel}
-            </p>
-            <p>
-              <span className="text-muted-foreground">{t("emailSender.from")}: </span>
-              <span dir="ltr">{status?.from ?? "—"}</span>
-            </p>
-            <p>
-              <span className="text-muted-foreground">{t("emailSender.replyTo")}: </span>
-              <span dir="ltr">{status?.replyTo ?? "—"}</span>
-            </p>
-            <p className="text-muted-foreground text-xs">{t("emailSender.hint")}</p>
-          </>
-        )}
-      </CardContent>
-    </Card>
-  );
 }
 
 /**
@@ -220,6 +165,14 @@ function NotificationsPage() {
     enabled: canManageIntegrations,
     queryFn: () => emailSenderStatus({ data: { locale: locale === "en" ? "en" : "ar" } }),
   });
+  const canUpdateCompany = permissions.can(PERMISSIONS.COMPANY_UPDATE);
+  const company = useCompany(canManageIntegrations);
+  const updateCompany = useUpdateCompany();
+  /** يحفظ شعار البريد في صف الشركة؛ القيمة null تمسحه. */
+  const saveEmailLogo = async (url: string | null) => {
+    if (!company.data) throw new Error("COMPANY_NOT_LOADED");
+    await updateCompany.mutateAsync({ id: company.data.id, updates: { email_logo_url: url } });
+  };
   const retry = useRetryNotification();
   const cancel = useCancelNotification();
   const deleteNotification = useDeleteNotification();
@@ -234,9 +187,6 @@ function NotificationsPage() {
   const updateTemplate = useUpdateNotificationTemplate();
   const deleteTemplate = useDeleteNotificationTemplate();
   const updateProvider = useUpdateProviderConfig();
-  // The Resend card edits `companies.email_logo_url` alongside the provider row.
-  const company = useCompany(canManageIntegrations);
-  const updateCompany = useUpdateCompany();
   const filteredTemplates = useMemo(
     () =>
       (templates.data ?? []).filter((template) =>
@@ -427,21 +377,19 @@ function NotificationsPage() {
 
         {canManageIntegrations && (
           <TabsContent value="providers" className="space-y-4">
-            <EmailSenderStatusCard
+            <CompanyEmailSettingsCard
               failed={senderStatus.isError}
               loading={senderStatus.isLoading}
               status={senderStatus.data}
+              canSave={canManageIntegrations && permissions.can(PERMISSIONS.USERS_UPDATE)}
+              onSaved={() => void senderStatus.refetch()}
+              onReload={async () => (await senderStatus.refetch({ throwOnError: true })).data}
+              emailLogoUrl={company.data?.email_logo_url ?? null}
+              onSaveEmailLogo={canUpdateCompany ? saveEmailLogo : undefined}
             />
-            {/* Grouped by the channel each provider actually delivers on, because
-              that is the choice an admin is making: email goes out through
-              exactly one of Resend or SMTP, WhatsApp through exactly one of the
-              three below it. A single flat list of five cards hid that the
-              enable switches are exclusive within a channel. */}
             <NotificationProvidersTab
               providers={providers}
-              company={company}
               updateProvider={updateProvider}
-              updateCompany={updateCompany}
               providerDrafts={providerDrafts}
               setProviderDrafts={setProviderDrafts}
             />

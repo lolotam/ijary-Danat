@@ -1,10 +1,11 @@
+import { COMPANY_SLUG_PATTERN } from "@/company/companySignInUrl";
 import { type HostResolution, type RequestCompany } from "@/company/requestCompany.server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { CompanyStatus } from "@/integrations/supabase/database.types";
 
 const HOST_CACHE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 1_000;
-const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
+const SLUG_PATTERN = COMPANY_SLUG_PATTERN;
 
 interface HostCacheEntry {
   resolution: HostResolution;
@@ -252,6 +253,13 @@ export async function resolveHostCompany(
  */
 export function companySubdomainHost(slug: string): string {
   return `${slug}.${readPlatformHosts().rootHost}`;
+}
+
+/**
+ * يعيد مضيف المنصة الجذري (بلا منفذ) الذي تُبنى تحته عناوين الشركات.
+ */
+export function platformRootHost(): string {
+  return readPlatformHosts().rootHost;
 }
 
 /**

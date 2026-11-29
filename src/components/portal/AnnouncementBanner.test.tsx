@@ -46,6 +46,7 @@ function company(overrides: Partial<Company> = {}): Company {
     invoice_footer_en: null,
     logo_url: null,
     email_logo_url: null,
+    email_sending_option: "platform",
     map_url: null,
     max_visible_unpaid_invoices: 3,
     phone: null,

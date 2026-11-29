@@ -1,0 +1,441 @@
+# Spec 002 — Host gating, email sending options, code-based password reset, company management
+
+Status: decided by the owner (2026-11-28). Delivered as three pull requests, in
+this order: **A** (host gating + email options), **B** (forgot password with a
+6-digit code, stacked on A), **C** (super admin edit / archive / delete company,
+independent of A and B).
+
+Terminology follows `CLAUDE.md`: company, renter, staff, super admin. Never call
+a company a "tenant".
+
+---
+
+## PR A — host gating and email sending options
+
+### A1. `/auth` is company-hosts only
+
+Today `isRouteAllowedForHost` (`src/company/routeGating.ts`) leaves `/auth`
+unguarded on every host. After this change:
+
+| Host kind                            | `/auth`, `/auth/*` |
+| ------------------------------------ | ------------------ |
+| `company`                            | served             |
+| `platform_root` (`ijary.app`)        | 404                |
+| `platform_admin` (`admin.ijary.app`) | 404                |
+| `unknown`                            | 404 (unchanged)    |
+
+`/` and `/terms` stay unguarded. Matching uses the existing
+`normalizePathname` + segment-boundary `isUnderPathPrefix`, so `/AUTH`,
+`/%61uth` and `//auth` are refused on the same hosts, and `/authx` is not
+affected. `routeGating.test.ts` and
+`specs/001-multi-company-saas/contracts/company-context.md` (host table and
+route-gating rules) are updated to match. `/reset-password` keeps its current
+gating (not touched in PR A).
+
+### A2. Platform email page (super admin, read-only)
+
+IJARY's own sender stays configured from server env, already validated in
+`src/lib/env.server.ts`: `PLATFORM_EMAIL_PROVIDER` (resend|smtp),
+`PLATFORM_EMAIL_FROM`, `RESEND_API_KEY`, `PLATFORM_RESEND_WEBHOOK_SECRET`,
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`.
+
+New route `/platform/email` (sidebar item "البريد" / "Email"), admin host only
+(already enforced by the `/platform` prefix gate), requires
+`requirePlatformAdmin()` (aal2). It shows:
+
+- provider: `resend`, `smtp`, or "not configured";
+- from address;
+- for Resend: last 4 of `RESEND_API_KEY`; for SMTP: host, port, user, last 4 of
+  `SMTP_PASS`;
+- webhook configured: yes/no (`PLATFORM_RESEND_WEBHOOK_SECRET` set), plus the
+  webhook URL path to register in Resend
+  (`/api/public/webhooks/resend-platform`);
+- a **Send test email** form: one recipient address, sent through the platform
+  sender only, synchronously; result shown (sent / error message without
+  secrets). Every attempt writes `writePlatformAudit` action
+  `platform.email.test` with `after: { to, provider, ok, error? }`. Rate limited
+  to 5 per hour per admin.
+
+No secret value, and nothing beyond last 4, is ever returned to the browser.
+
+### A3. Company email option (exactly one of three)
+
+New column `companies.email_sending_option text not null default 'platform'`,
+check `in ('platform','resend','smtp')`.
+
+The company's email card (in `/admin/settings/notifications`, replacing the
+read-only `EmailSenderStatusCard` behaviour with an editable card; gated by
+permission `settings.integrations`) lets staff with that permission pick:
+
+| Option                       | Meaning                                                                                                                 | Credentials                                                                               |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `platform` — "بريد إيجاري"   | Sent through the platform **Resend** sender, from `"<Company name>" <PLATFORM_EMAIL_FROM>`, reply-to `companies.email`. | none                                                                                      |
+| `resend` — "حساب Resend خاص" | Company's own Resend account.                                                                                           | API key, webhook secret, from address — encrypted in `company_secrets`, only last 4 shown |
+| `smtp` — "SMTP خاص"          | Company's own SMTP server.                                                                                              | host, port, user, password (encrypted), from address                                      |
+
+Rules:
+
+1. IJARY's SMTP is **never** offered to a company. Option `platform` resolves
+   only when `PLATFORM_EMAIL_PROVIDER = resend` and `RESEND_API_KEY` is set;
+   otherwise the option is shown disabled ("غير متاح حالياً") and a company that
+   has it selected resolves to sender mode `none` (no email sent, the
+   notification is skipped with a clear reason, as today).
+2. A company's own provider must hold its own encrypted secret
+   (`provider_configs.secrets_version > 0`). The env-reference fallback
+   (`config.secret_env` → `RESEND_API_KEY` / `SMTP_PASS`) is removed for
+   company sends. A company row with `secrets_version = 0` is "not configured".
+3. Saving is a server function (`saveCompanyEmailSettings`), not a browser
+   update. It runs on `companyClient(requireRequestCompany().id)`, checks
+   `settings.integrations`, writes `companies.email_sending_option`, upserts the
+   chosen `provider_configs` row (enabled) and disables the other email
+   provider row, writes secrets via `encryptSecret` into `company_secrets`
+   (`owner_kind = 'email'`, `owner_id = provider_configs.id`, names `api_key`,
+   `webhook_secret`, `password`) bumping `secrets_version`, and writes a company
+   audit row `email_settings.update` with no secret values. Leaving a secret
+   field blank keeps the stored one. Switching to `platform` keeps stored
+   secrets but disables the own rows.
+4. `resolveEmailSender` / `getEmailSenderStatus` read
+   `email_sending_option` first: `platform` → platform Resend sender (or `none`
+   per rule 1); `resend` / `smtp` → that own provider (or `none` if not
+   configured). There is no silent fallback from an own option to the platform
+   sender.
+5. A **Send test email** button on the card sends to an address the user types,
+   through the saved option, synchronously, rate limited (5/hour per company),
+   audited `email_settings.test`.
+
+### A4. Bounce routing
+
+- Platform-option sends are attributed to the company through the existing
+  `platform_email_notification_owner` RPC and arrive at
+  `/api/public/webhooks/resend-platform`, verified with
+  `PLATFORM_RESEND_WEBHOOK_SECRET`.
+- Own-Resend sends arrive at `/api/public/webhooks/resend/<companyId>`,
+  verified with that company's decrypted `webhook_secret`. The card shows the
+  full URL to register in Resend.
+- A permanently bounced row moves to `needs_review`, never `failed` (existing
+  `applyDeliveryFailure`); tests cover both routes, including a company webhook
+  event that must not match another company's notification.
+
+---
+
+## PR B — forgot password with a 6-digit code
+
+### B1. Who and where
+
+| Audience    | Page                                                                                 | Identifier                                      | Channels                    |
+| ----------- | ------------------------------------------------------------------------------------ | ----------------------------------------------- | --------------------------- |
+| Super admin | `admin.ijary.app/platform/login` → "نسيت كلمة المرور؟" → `/platform/forgot-password` | email                                           | email only, platform sender |
+| Staff       | `<slug>.ijary.app/auth` → `/auth/forgot-password`                                    | username / phone / email, same rules as sign-in | email and/or WhatsApp       |
+| Renter      | `<slug>.ijary.app/portal/auth` → `/portal/auth/forgot-password`                      | username / phone / email                        | email and/or WhatsApp       |
+
+Company pages are company hosts only (A1 covers `/auth/*`; `/portal/*` already).
+
+### B2. Flow (three steps)
+
+1. **Identify** — user enters the identifier. Server resolves it strictly inside
+   the host company (`companyClient(requireRequestCompany().id)`, reusing the
+   sign-in resolution in `src/auth/loginIdentity.ts` / `findAccountEmail`
+   rules; ambiguous match = no match), requiring an active profile of the right
+   audience (staff page: staff account; renter page: `profiles.tenant_id` set).
+   Super admin: active `platform_admins` row whose `auth.users.email` equals the
+   input. The response is always `{ requestId, channels: [{ channel, masked }] }`.
+2. **Choose channel** — the screen lists masked destinations
+   (`w***@gmail.com`, `****1234`); the user picks one; server sends a code.
+3. **Verify + new password** — user enters the 6-digit code and the new password
+   (with confirmation, same strength rule as the existing password change). On
+   success the password is updated, every session of that user is revoked, and
+   the user is sent back to the sign-in page. No automatic sign-in.
+
+### B3. Channel availability
+
+- **Email** shown when the account has a real email (staff: `profiles.email`;
+  renter: `profiles.email`, else `tenants.email`; super admin: auth email) and,
+  for companies, the company email option resolves to a sender (PR A). Synthetic
+  `@auth.ijary.invalid` / `@users.local` addresses never count.
+- **WhatsApp** shown when the account has a phone (staff: `profiles.phone`;
+  renter: `tenants.whatsapp`, else `tenants.mobile`, else `profiles.phone`), the
+  company `whatsapp` module is enabled, and the company has an enabled WhatsApp
+  provider that can deliver free text now: Evolution with an active connected
+  session, or Cloud API only when a `password-reset-code` template mapping
+  exists. Otherwise hidden.
+- A channel the company has not enabled, or the account has no destination for,
+  is hidden.
+
+### B4. Same response for unknown accounts
+
+For an unknown, inactive, ambiguous or wrong-audience identifier the server
+still creates a request row (with `user_id null`) and returns a `requestId`
+plus **decoy** masked destinations, computed deterministically from an HMAC of
+the normalized identifier so repeated attempts look identical. When the
+identifier itself is an email or a phone, the decoy mask for that channel is the
+mask of the typed value, which is exactly what a real account would show.
+Decoy channels follow the company's enabled channels. Sending to a decoy does
+nothing but returns the same success shape; verifying always fails with the
+generic "الرمز غير صحيح أو منتهي".
+
+### B5. Code rules
+
+- 6 digits from `crypto.randomInt`, valid 10 minutes.
+- Stored only as `HMAC-SHA256(key, requestId || code)`; the key is derived with
+  HKDF from `INTEGRATIONS_MASTER_KEY` (label `password-reset-code-v1`). The code
+  never appears in plaintext in any table (including `notifications.body` /
+  `payload`), log, audit row or API response.
+- 5 wrong tries lock the request (`locked_at`); a locked or expired request
+  needs a new request from step 1.
+- Rate limits, persisted in Postgres (not in-memory): per account at most 3
+  codes per 15 minutes and 10 per 24 hours; per client IP at most 10 requests
+  per 15 minutes (counted across real and decoy requests). Over the limit the
+  response is the generic "حاول مرة أخرى لاحقاً" with HTTP 429 semantics
+  (`RESET_RATE_LIMITED`), identical for real and decoy.
+- Verification is one atomic SQL statement (row locked): checks not consumed,
+  not locked, not expired, increments `attempts`, sets `locked_at` on the 5th
+  failure, sets `consumed_at` on success, and returns the user id.
+
+### B6. Messages
+
+- Email: branded Arabic RTL HTML template (`renderEmailDocument`), subject
+  "رمز إعادة تعيين كلمة المرور", the code large and centred, validity, "if you
+  didn't ask, ignore", company name/logo (platform: IJARY). English variant for
+  `preferred_locale = en`.
+- WhatsApp text: "رمز إعادة تعيين كلمة المرور في {اسم الشركة}: {code}. صالح لمدة
+  10 دقائق. لا تشاركه مع أحد."
+- Both are sent **directly and synchronously** through the company's resolved
+  sender (email) or active WhatsApp provider (WhatsApp, respecting the WhatsApp
+  quota), not through the notifications outbox, so the code is never persisted.
+  A send failure returns the **same success shape** as a real send and a
+  decoy (review of PR A: a distinct error would reveal that the account
+  exists whenever the provider fails); the failure is logged and audited on
+  the server only, without the code.
+- Timing (review of PR A): a real send waits for the provider while a decoy
+  does no delivery work, so response time alone could reveal that an account
+  exists. Every request-a-code response (real, decoy, refused) is therefore
+  padded to the same floor (`RESET_RESPONSE_FLOOR_MS`, 1500 ms, above the
+  provider timeout's typical success time); a real send slower than the floor
+  is logged. The residual signal (a provider slower than the floor) is
+  accepted.
+
+### B7. MFA is never bypassed
+
+Reset changes the password only. TOTP factors, recovery codes and
+`platform_admins` rows are untouched. After resetting, a super admin signs in
+with the new password and still lands on `/platform/mfa` until aal2. Staff and
+renters with MFA enrolled keep it.
+
+### B8. Audit
+
+- Company: `write_audit` actions `auth.password_reset.request` (real accounts
+  only, with channel), `auth.password_reset.success`,
+  `auth.password_reset.lockout`. Client IP recorded. No code, no identifier
+  beyond what login audit already stores.
+- Platform: `writePlatformAudit` actions `platform.password_reset.request`,
+  `.success`, `.lockout`.
+
+### B9. Isolation
+
+Every lookup runs on `companyClient(host company)` so RLS forbids any match in
+another company. The request row stores `company_id`; steps 2–3 load the row
+by `(company_id = host company, id = requestId)`, so a request id from company X
+is "not found" on company Y's host. Platform requests live in a separate
+platform table reachable only through `service_role` from `src/platform/**`.
+
+---
+
+## PR C — super admin edit / archive / delete company
+
+### C1. Edit
+
+The company detail page edits everything except `slug`: names, contact details
+(email, phone, WhatsApp, addresses), plan (existing `SubscriptionPanel`), limits
+(existing `LimitsPanel`). `slug` is shown read-only with the note "رابط الشركة
+لا يتغير". `platformUpdateCompany` drops `slug` from its schema and rejects an
+input that carries one (`SLUG_IMMUTABLE`). The DB trigger
+`tg_guard_company_slug` remains the backstop.
+
+### C2. Archive (company with data)
+
+New columns `companies.archived_at timestamptz`, `archived_by uuid` (FK
+`auth.users`, on delete set null), check: `archived_at is null or status =
+'suspended'`. Both added to the platform-only columns guarded by
+`tg_companies_guard_platform_columns`.
+
+- **Archive** = suspend (reason required) + `archived_at = now()`. Data kept.
+- Default company list hides archived companies; a filter "المؤرشفة" shows them.
+- **Restore** = clear `archived_at`/`archived_by` and set status `active`.
+- Both audited: `company.archive`, `company.restore`.
+
+### C3. Hard delete (empty company only)
+
+Allowed only when **all** hold:
+
+1. the company is suspended (archive or suspend first);
+2. it has no rows in `contracts`, `invoices`, `payments`;
+3. the super admin types the company name exactly (Arabic or English name,
+   trimmed) in the confirm dialog.
+
+Implementation: `public.platform_delete_empty_company(p_company_id uuid,
+p_confirm_name text)` — `security definer`, owned by the migration owner,
+`execute` granted to `service_role` only, revoked from everyone else. In one
+transaction it re-checks the three conditions (locking the company row
+`for update`; every contract, invoice and payment row references
+`companies(id)`, and an insert of a referencing row takes `for key share` on
+that row, which conflicts with `for update`, so a concurrent writer waits for
+the delete and then fails its FK check — no blocker can commit between the
+check and the purge),
+deletes every company-scoped row (all `public` tables with a `company_id`
+column, in an order that satisfies FKs), deletes the company's auth users
+(profiles of that company — staff and renters; never a platform admin), adds the
+slug to `reserved_slugs` so the URL is never reused, and deletes the
+`companies` row. Errors: `COMPANY_NOT_FOUND`, `COMPANY_NOT_SUSPENDED`,
+`COMPANY_NOT_EMPTY`, `CONFIRM_NAME_MISMATCH`.
+
+Then the platform server function removes the company's storage objects under
+`companies/<company_id>/` best-effort and writes `writePlatformAudit` action
+`company.delete` with `before: { id, slug, name_ar, name_en }`.
+
+Audit survival: `platform_audit_log.company_id` keeps the id but its FK to
+`companies` is dropped, because `on delete set null` fires the
+`tg_platform_audit_log_immutable` UPDATE guard and would block every delete.
+
+### C4. Rule change (stated in the PR)
+
+`CLAUDE.md` structure rule 4 ("Never grant delete on companies") becomes:
+"Never grant delete on companies to any role. The only deletion path is the
+audited, platform-only `platform_delete_empty_company` definer function, for
+empty suspended companies." The existing grant assertion in
+`src/db/isolation/twoCompanies.sqltest.ts` stays (no role gets DELETE). New SQL
+tests assert that this function is the only `public` function that deletes from
+`companies`, that only `service_role` can execute it, and its behaviour.
+
+---
+
+## Binding amendments from the debate round (override the sections above)
+
+- **D1 (A3, B3).** Saving the company email option or its credentials needs
+  both `settings.integrations` **and** `users.update` — a principal who could
+  already reset other staff passwords — because an own SMTP/Resend account sees
+  every reset code the company sends.
+- **D2 (B6).** Evolution echoes outgoing messages back through its webhook and
+  history sync. Both ingestion paths (`evolutionWebhook.server.ts`,
+  `evolutionIngestRow.ts`, `evolutionHistorySync*`) store an outbound
+  (`fromMe`) message whose text matches the reset-code template marker with its
+  body replaced by `[رمز أمان محجوب]`. Tested with the echo arriving before the
+  send returns.
+- **D3 (B3).** Renter destinations are account-bound only: `profiles.email`
+  and `profiles.phone`. `tenants.email` / `whatsapp` / `mobile` are never used
+  for recovery.
+- **D4 (B4).** Decoy channel sets are chosen deterministically from the HMAC
+  (email only / WhatsApp only / both, restricted to channels the company has
+  enabled), so the number of channels is not a tell. Send failures, decoy sends
+  and real sends return the same acknowledgement `{ ok: true }`; failures are
+  logged without the code. Residual risk (channel set for a real account is
+  stable, decoy set is stable too) is accepted and stated in the PR.
+- **D5 (B5).** Rate limits are reserved atomically before any send: one SQL
+  function `reserve_password_reset_slot` takes
+  `pg_advisory_xact_lock` on the account key (user id, or identifier hash for
+  decoys) and on the IP key, counts rows in an append-only
+  `password_reset_events` log in both rolling windows, inserts the event and
+  returns allowed/refused. Decoys are limited by identifier hash exactly like
+  real accounts. Same for the platform (separate platform table/function).
+- **D6 (B5).** A successful reset invalidates every outstanding recovery
+  credential of that user: all open code requests and all
+  `password_reset_tokens` (`revokeOpenTokens`); the link flow
+  (`confirmPasswordReset`) also invalidates open code requests.
+- **D7 (B5).** Confirm order: per-user `pg_advisory_xact_lock` on the user
+  id (shared by the code flow and `confirmPasswordReset`, so two confirmations
+  for one user never run their password updates concurrently) → atomic consume
+  (row lock, which also invalidates the user's other open requests) → GoTrue
+  password update. The consume is compensated (`consumed_at = null`, attempt
+  not counted) **only** on a definitive GoTrue rejection (a 4xx such as a
+  password-policy error), and only if no other reset of that user succeeded
+  since (the compensation checks `password_reset_events`). A timeout, network
+  error or 5xx is ambiguous: the request stays consumed, the user requests a
+  new code, and the outcome is audited as `…ambiguous`. Because a timed-out
+  GoTrue update may still commit later, an ambiguous outcome also records an
+  `ambiguous` event for that user, and for `RESET_AMBIGUOUS_HOLD` (2 minutes,
+  far above the GoTrue call timeout of 10 s set on that request) every consume
+  for that user (code or link) returns `held` without consuming, so a late
+  write of the earlier attempt can never land after a newer reset. The user
+  is told to try again in a few minutes. Session revocation /
+  flag clear / audit failures after the
+  password changed are logged and audited as `…success` with
+  `cleanup_failed: true`; the response is still success.
+- **D8 (C3).** `company_subscriptions` has an immutability trigger raising on
+  DELETE. Every `BEFORE DELETE` guard on a company-scoped table is inventoried;
+  each allows the delete only when the transaction-local setting
+  `ijary.deleting_company` equals `old.company_id::text` **and** the request
+  role is not an API role (`anon`, `authenticated`, `company_service`). Only
+  `platform_delete_empty_company` sets that setting. Tested with a company that
+  has a subscription row.
+- **D9 (C3).** The delete uses an explicit, reviewed list of tables to purge,
+  not a blind sweep; retained history (`platform_audit_log`) is exempt and the
+  acceptance test asserts those rows survive with their `company_id`. A
+  structure test fails when a new table with `company_id` is added to `public`
+  without being classified (purge list or retained list).
+- **D10 (C3).** The function captures the company's profile user ids first
+  (excluding any `platform_admins` user), and writes the `company.delete`
+  platform audit row (actor id passed in as `p_actor_id`) inside the same
+  transaction. Storage cleanup stays best-effort after commit and logs
+  failures.
+- **D11 (A3).** Migration 344 backfills existing companies: an enabled resend
+  or smtp row with `secrets_version > 0` sets the option (the `is_primary` row
+  wins; Resend on a tie) only when the resolver would use it (`ownRowUsable`):
+  its own credential, a nonblank From, and for SMTP a typed host the send
+  guard does not refuse (a forbidden IP literal, or a host containing `:` that
+  is not a valid IP literal) and a port that `parseSmtpPort` reads onto the
+  transport's allowlist. A port is absent only when the key is missing, JSON
+  null or a blank string (then 587, or the `port_env` rule). Any other stored
+  port is read, and one that does not parse is invalid, never the 587
+  default: a JSON number too long for a double, a boolean, an object or an
+  array. A JSON number is read as the runtime reads it after `JSON.parse`, as a
+  double: `587.00000000000001` is 587, `587.5` is invalid; the backfill bounds
+  it as numeric before any float8 cast, so a 400-digit port is skipped without
+  an error. Everything else stays `platform`. The status preview and the
+  settings form use the same rule: every existing SMTP row has a preview (a
+  blank host when none is typed), a row whose port exists only as a
+  `port_env` previews a blank port (a legacy `host_env`/`port_env` row too,
+  never the form's new-server 587), and the form refuses a blank or
+  non-decimal port (never submitting 0 or NaN).
+- **D12 (A3).** Saving is atomic: the server encrypts in the app, then one SQL
+  function (`save_company_email_settings`, security invoker, runs as
+  `company_service`) writes the new secrets version, **copies forward every
+  secret left blank**, flips the option and the provider flags, and writes the
+  audit row in one transaction. The status read returns a nonsecret
+  company-wide `revision`: `{ option, resend, smtp }`, the active option plus
+  each provider row's `secrets_version` (null when the row does not exist).
+  Every save sends it back, `platform` included; a save from an older revision
+  fails with `EMAIL_SETTINGS_CONFLICT` before any stored credential is reused,
+  and the RPC repeats the check as `p_expected_revision` (null is refused)
+  under a lock on the company row and on both provider rows, taken in a fixed
+  order (resend, then smtp). On a conflict the card offers "Reload settings",
+  which refetches the status and resets the form values and the revision
+  together, dropping unsaved edits. Save, reload and the test email share one
+  lock and never overlap. Save takes it at the submit event, before
+  validation, binds the revision captured then to the payload, and releases
+  it however the submission ends (invalid, saved, or dropped by a reset
+  during validation). While a save (from the submit event, validation
+  included) or a reload runs, the fields, Save, Test and Reload are locked;
+  while a test sends, Save and Reload are locked and the fields stay
+  editable. A test result is cleared when the saved revision changes, and a
+  test response that arrives after the revision changed is dropped. A failed reload keeps the form and the Reload action with an
+  inline error; the full-card load error shows only when no status was ever
+  loaded, and a failed refetch with a cached status shows a non-blocking
+  refresh warning above the form unless a more specific inline error is
+  shown. A failed settings read fails with
+  `EMAIL_SETTINGS_READ_FAILED` and logs only `{ companyId, code }`.
+- **D13 (A3).** `resendMailboxSend.ts` sends only when the option is `resend`,
+  using the resolver's decrypted key; under `platform` / `smtp` it refuses with
+  `MAILBOX_NEEDS_OWN_RESEND`.
+- **D14 (A4).** The company Resend webhook verifies against the current and the
+  previous `webhook_secret` version and does not require the row to be
+  enabled, so bounces of messages sent just before a switch still land.
+- **D15 (B1).** `src/routes/platform.tsx` treats `/platform/forgot-password`
+  like `/platform/login` (anonymous allowed, anonymous outlet rendered).
+- **D16.** Guard results (`clean-code-guard`, `test-guard`, `docs-guard`) are
+  part of every PR's acceptance.
+
+## Out of scope
+
+- Deploying, migrating production, touching any server.
+- Removing the old link-based `/reset-password` request flow (left as is; the
+  forced/voluntary change modes on that page stay).
+- Danat production in any form.

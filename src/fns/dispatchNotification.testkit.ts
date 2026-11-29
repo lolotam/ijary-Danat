@@ -1,5 +1,8 @@
 import { vi } from "vitest";
 
+import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import { encryptSecret } from "@/lib/secrets.server";
+
 /**
  * عدّة اختبار مشتركة لمُرسل الإشعارات: قاعدة بيانات وهمية موجَّهة بالجدول،
  * ثوابت المزوّدين، ومساعدات القراءة — تتقاسمها ملفات اختبار المُرسل.
@@ -14,6 +17,8 @@ import { vi } from "vitest";
 export const db = {
   notification: {} as Record<string, unknown>,
   providers: [] as Record<string, unknown>[],
+  secrets: [] as Record<string, unknown>[],
+  companyEmailOption: "platform" as "platform" | "resend" | "smtp",
   template: null as Record<string, unknown> | null,
   tenant: null as Record<string, unknown> | null,
   update: null as Record<string, unknown> | null,
@@ -65,13 +70,19 @@ export function companyClientModule() {
   function builder(table: string) {
     const chain: any = {
       _update: null,
-      _filters: [] as Array<[string, unknown]>,
+      _filters: [] as Array<
+        | { kind: "eq"; column: string; value: unknown }
+        | { kind: "in"; column: string; values: unknown[] }
+      >,
       select: () => chain,
       eq: (column: string, value: unknown) => {
-        chain._filters.push([column, value]);
+        chain._filters.push({ kind: "eq", column, value });
         return chain;
       },
-      in: () => chain,
+      in: (column: string, values: unknown[]) => {
+        chain._filters.push({ kind: "in", column, values });
+        return chain;
+      },
       // Pass-through like `eq`: the claim's lease condition
       // (`dispatch_claimed_at is null or … expired`) is exercised for real in
       // `notificationDispatchLease.test.ts`; here the claim always wins.
@@ -94,6 +105,18 @@ export function companyClientModule() {
         }
         if (table === "tenants") return { data: db.tenant, error: null };
         if (table === "provider_configs") return { data: db.providers, error: null };
+        if (table === "company_secrets") {
+          const matched = db.secrets.filter((row) =>
+            chain._filters.every(
+              (
+                f:
+                  | { kind: "eq"; column: string; value: unknown }
+                  | { kind: "in"; column: string; values: unknown[] },
+              ) => (f.kind === "eq" ? row[f.column] === f.value : f.values.includes(row[f.column])),
+            ),
+          );
+          return { data: matched, error: null };
+        }
         if (table === "notification_templates") return { data: db.template, error: null };
         // الهوية العامة للشركة (readPublicBranding): صفاً محايداً بالحقائق التي
         // تقرأها، لأن قراءتها ترمي على الخطأ منذ أن صارت تفشل بصوت عالٍ بدل
@@ -103,6 +126,9 @@ export function companyClientModule() {
             data: {
               name_ar: "دانة",
               name_en: "Danat",
+              email: "company@danat-future.com",
+              email_sending_option: db.companyEmailOption,
+              provider_configs: db.providers,
               brand_primary: null,
               brand_accent: null,
               logo_url: null,
@@ -120,7 +146,13 @@ export function companyClientModule() {
           const row = db.connection;
           const matched =
             row &&
-            chain._filters.every(([column, value]: [string, unknown]) => row[column] === value)
+            chain._filters.every(
+              (
+                f:
+                  | { kind: "eq"; column: string; value: unknown }
+                  | { kind: "in"; column: string; values: unknown[] },
+              ) => (f.kind === "eq" ? row[f.column] === f.value : f.values.includes(row[f.column])),
+            )
               ? row
               : null;
           return { data: matched, error: null };
@@ -163,18 +195,24 @@ export function companyClientModule() {
 }
 
 export const RESEND = {
+  id: "pc-resend",
+  company_id: TEST_COMPANY.id,
   provider: "resend",
   is_enabled: true,
   is_primary: false,
-  config: { secret_env: "RESEND_API_KEY" },
+  config: {},
+  secrets_version: 1,
   from_email: "billing@danat-future.com",
   from_whatsapp: null,
 };
 export const SMTP = {
+  id: "pc-smtp",
+  company_id: TEST_COMPANY.id,
   provider: "smtp",
   is_enabled: true,
   is_primary: false,
-  config: { host_env: "SMTP_HOST", secret_env: "SMTP_PASS" },
+  config: { host: "smtp.test", port: "587", user: "mailer" },
+  secrets_version: 1,
   from_email: "smtp@danat-future.com",
   from_whatsapp: null,
 };
@@ -249,9 +287,27 @@ export function requestedUrls() {
   return vi.mocked(globalThis.fetch).mock.calls.map(([url]) => String(url));
 }
 
+function seedEmailSecret(ownerId: string, name: string, plain: string) {
+  const encrypted = encryptSecret(plain);
+  return {
+    owner_kind: "email",
+    owner_id: ownerId,
+    name,
+    version: 1,
+    ciphertext: encodeByteaHex(encrypted.ciphertext),
+    iv: encodeByteaHex(encrypted.iv),
+    auth_tag: encodeByteaHex(encrypted.authTag),
+    key_version: encrypted.keyVersion,
+    last4: plain.slice(-4),
+  };
+}
+
 /** Fresh fetch stub, provider secrets, and a paired tenant with no providers. */
 export function resetDispatchFixtures() {
   vi.stubGlobal("fetch", vi.fn());
+  vi.stubEnv("INTEGRATIONS_MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
+  vi.stubEnv("PLATFORM_EMAIL_PROVIDER", "resend");
+  vi.stubEnv("PLATFORM_EMAIL_FROM", "notifications@ijary.app");
   vi.stubEnv("RESEND_API_KEY", "re_key");
   vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "meta-token");
   vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "999");
@@ -261,6 +317,11 @@ export function resetDispatchFixtures() {
   vi.stubEnv("POSTORA_API_KEY", "pk_live_test");
   vi.stubEnv("EVOLUTION_API_KEY", "evo-global-key");
 
+  db.companyEmailOption = "platform";
+  db.secrets = [
+    seedEmailSecret("pc-resend", "api_key", "re_key"),
+    seedEmailSecret("pc-smtp", "password", "smtp-pass"),
+  ];
   db.notification = notification();
   db.connection = {
     id: "33333333-3333-4333-8333-333333333333",

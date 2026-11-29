@@ -239,6 +239,8 @@ function seedFixtures(): void {
       id: COMPANY_ID,
       name_ar: "دانة",
       name_en: "Danat",
+      email: "company@example.test",
+      email_sending_option: "platform",
       brand_primary: null,
       brand_accent: null,
       logo_url: null,

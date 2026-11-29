@@ -547,6 +547,30 @@ tests assert that this function is the only `public` function that deletes from
 - **D16.** Guard results (`clean-code-guard`, `test-guard`, `docs-guard`) are
   part of every PR's acceptance.
 
+## Owner decisions (2026-11-29)
+
+Open points raised in PR review, settled by the owner:
+
+1. **WhatsApp Cloud reset template.** The approved `password-reset-code`
+   template is a Utility template with the code in the body. No
+   copy-code button support is added; the Cloud adapter keeps sending body
+   parameters only.
+2. **Shared Evolution number.** Accepted as is: on a shared Evolution
+   number, staff who open that number can read reset codes sent through it.
+3. **GoTrue writes carry no attempt id.** The residual case documented in
+   `db/migrations/350_password_reset_link_coordination.sql` is accepted; no
+   attempt-bound write path is built.
+4. **Permit after a policy rejection (K).** When GoTrue rejects the new
+   password, the permit is left to expire on its own lease rather than
+   revoked at once.
+5. **WhatsApp reset quota.** The monthly count starts from zero at rollout;
+   sends before rollout are not backfilled.
+6. **Storage assumptions.** The 24-hour signed URL lifetime and treating any
+   2xx response as success are accepted.
+7. **Migration 349 length.** `db/migrations/349_platform_password_reset_codes.sql`
+   stays over the 600-line ceiling as a documented exception, since it is
+   unreleased and splitting it would need a new migration number.
+
 ## Out of scope
 
 - Deploying, migrating production, touching any server.

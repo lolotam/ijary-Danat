@@ -83,6 +83,10 @@ test files (`src/db/contractCloseout.sqltest.ts`,
 `src/db/moduleSummaries.sqltest.ts`, `src/lib/paymentReceiptPdf.test.ts`) — split
 one when you next add cases to it.
 
+`db/migrations/349_platform_password_reset_codes.sql` is also past the
+ceiling by an owner decision (spec 002, "Owner decisions"): it was unreleased
+and splitting it would need a new migration number.
+
 ### Document functions in Arabic, above the function
 
 Every function gets a doc comment **before** it, leading with an Arabic

@@ -193,6 +193,33 @@ describe("sendResetCode WhatsApp quota", () => {
     });
     expect(confirmed).toEqual({ ok: true, portalAccount: false });
   });
+
+  it("hands the reserved message back when the claim write fails, and audits the step", async () => {
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+    codeState.failUpdates = true;
+
+    const sent = await sendResetCode(contextFor(), {
+      requestId: started.requestId,
+      channel: "whatsapp",
+    });
+
+    expect(sent).toEqual({ ok: true });
+    expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
+    expect(codeState.whatsappRefundMonths).toEqual([WHATSAPP_QUOTA_MONTH]);
+    expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "SEND_STEP_FAILED" });
+  });
+
+  it("keeps the message charged when the provider fails after a won claim", async () => {
+    mocks.sendResetCodeWhatsApp.mockRejectedValue(new Error("provider down"));
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+
+    await sendResetCode(contextFor(), { requestId: started.requestId, channel: "whatsapp" });
+
+    expect(codeState.whatsappRefundMonths).toEqual([]);
+    expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "DELIVERY_FAILED" });
+  });
 });
 
 describe("sendResetCode while a password write of the user is in flight", () => {

@@ -6,12 +6,16 @@ import type { PoolClient } from "pg";
 import { runAsCompanyService, seedTwoCompanies } from "@/db/isolation/twoCompanies";
 import {
   addPlatformAdmin,
+  asServiceRole,
   consumeAs,
+  consumePlatformAs,
   consumeTokenAs,
   insertCode,
+  insertPlatformCode,
   insertToken,
   permitAs,
   reserveAndPermitAs,
+  reservePlatformAs,
   reserveWriteAs,
 } from "@/db/passwordResetSql.testkit";
 import { actAs, actAsSuperuser, captureRaise, closePool, getPool, withRollback } from "@/db/testDb";
@@ -24,44 +28,6 @@ import { actAs, actAsSuperuser, captureRaise, closePool, getPool, withRollback }
 afterAll(closePool);
 
 const NOT_PERMITTED = "PASSWORD_WRITE_NOT_PERMITTED";
-
-/**
- * ينفّذ استعلاماً واحداً بدور `service_role` ويعيد الصف الأول، ثم يعود إلى Superuser.
- */
-async function asServiceRole<T>(client: PoolClient, sql: string, params: unknown[]): Promise<T> {
-  await actAs(client, "service_role");
-  try {
-    const { rows } = await client.query(sql, params);
-    return rows[0] as T;
-  } finally {
-    await actAsSuperuser(client);
-  }
-}
-
-/**
- * يحجز كتابة كلمة مرور مشرف المنصة بدور `service_role`، ويعيد المحاولة أو null.
- */
-async function reservePlatformAs(client: PoolClient, userId: string): Promise<string | null> {
-  const row = await asServiceRole<{ attempt: string | null }>(
-    client,
-    `select public.reserve_platform_password_write($1) as attempt`,
-    [userId],
-  );
-  return row.attempt;
-}
-
-/**
- * ينشئ رمز استعادة على جانب المنصة بصفة Superuser ويعيد معرّفه.
- */
-async function insertPlatformCode(client: PoolClient, userId: string): Promise<string> {
-  const { rows } = await client.query<{ id: string }>(
-    `insert into public.platform_password_reset_codes
-       (user_id, identifier_hash, code_hash, expires_at)
-     values ($1, 'ih', 'good-hash', now() + interval '10 minutes') returning id`,
-    [userId],
-  );
-  return rows[0].id;
-}
 
 /**
  * ينتظر حتى يظهر اتصال الكاتب في `pg_stat_activity` منتظراً قفلاً، أو يرمي بعد 5 ثوانٍ.
@@ -81,22 +47,6 @@ async function waitUntilBlocked(pid: number): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error("writer never waited on the row lock");
-}
-
-/**
- * يستهلك رمز المنصة بدور `service_role` ويعيد الحالة ومعرّف المحاولة.
- */
-async function consumePlatformAs(
-  client: PoolClient,
-  id: string,
-  hash: string,
-  clientIp: string | null = null,
-): Promise<{ status: string; attempt_id: string | null }> {
-  return asServiceRole(
-    client,
-    `select * from public.consume_platform_password_reset_code($1, $2, $3)`,
-    [id, hash, clientIp],
-  );
 }
 
 /**

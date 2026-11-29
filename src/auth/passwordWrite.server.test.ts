@@ -177,6 +177,13 @@ describe("writePasswordUnderReservation", () => {
       logged: "PASSWORD_HOLD_FAILED",
       sweeps: 1,
     },
+    {
+      // The first call may have committed before its answer was lost.
+      label: "lost and then answered false on the retry",
+      hold: [new Error("connection reset"), false],
+      logged: "PASSWORD_HOLD_FAILED",
+      sweeps: 1,
+    },
   ])("sweeps $sweeps time(s) when the hold was $label", async ({ hold, logged, sweeps }) => {
     const { store } = fakeStore({ hold });
     const signOutOnAmbiguous = vi.fn(async () => ({ error: null }));
@@ -218,9 +225,19 @@ describe("writePasswordUnderReservation", () => {
       writePasswordUnderReservation(store, async () => ({ error: null }), { scope: "t" }),
     ).resolves.toEqual({ kind: "ok", revokeFailed: false });
     expect(loggedLines()).toContain("[t] RESERVATION_NOT_OWNED");
+    expect(loggedLines()).not.toContain("[t] FORCED_CHANGE_FLAG_KEPT");
   });
 
-  it("reports revokeFailed only when the finalize throws", async () => {
+  it("reports a cleanup failure when a finalize that had to clear the flag no longer owns the lease", async () => {
+    const store = { ...fakeStore({ finalize: false }).store, finalizeMustOwn: true };
+
+    await expect(
+      writePasswordUnderReservation(store, async () => ({ error: null }), { scope: "t" }),
+    ).resolves.toEqual({ kind: "ok", revokeFailed: true });
+    expect(loggedLines()).toContain("[t] FORCED_CHANGE_FLAG_KEPT");
+  });
+
+  it("reports revokeFailed when the finalize throws", async () => {
     const { store } = fakeStore({ finalize: new Error("connection reset") });
 
     await expect(

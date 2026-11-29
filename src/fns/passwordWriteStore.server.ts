@@ -99,5 +99,8 @@ export function companyPasswordWriteStore(
       await call("release_password_reset_inflight");
     },
     hold: () => call("record_password_reset_ambiguous"),
+    // Finalize clears the forced-change flag only for the attempt that still
+    // holds a live lease; a refused finalize must reach the caller.
+    finalizeMustOwn: clearMustChange,
   };
 }

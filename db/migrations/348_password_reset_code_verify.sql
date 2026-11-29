@@ -196,7 +196,10 @@ $$;
  *
  * Every bound here is judged on `clock_timestamp()`, not the transaction
  * start: a call that waited on the user lock must not see a reservation or
- * hold that ended while it waited as still live, nor the reverse.
+ * hold that ended while it waited as still live, nor the reverse. Volatile,
+ * like the platform lookups it calls: a stable function reads its caller's
+ * snapshot, which may predate the lock, and would miss a reservation
+ * committed during the wait.
  * The 2-minute hold is a second line behind the write permit: the permit of
  * an ambiguous attempt is dropped with its reservation, so its late write is
  * refused by the database; the hold only keeps the person from racing a
@@ -208,7 +211,7 @@ $$;
 create or replace function public.password_reset_held(p_user_id uuid, p_company_id uuid default null)
 returns boolean
 language plpgsql
-stable
+volatile
 security invoker
 set search_path = public
 as $$
@@ -325,7 +328,9 @@ $$;
  * Under the user lock: the attempt's own reservation (and its write permit)
  * is dropped and replaced by the 2-minute hold. When the reservation already
  * belongs to a newer attempt, nothing is touched, so this caller never
- * deletes a newer lease or puts an unrelated hold on it.
+ * deletes a newer lease or puts an unrelated hold on it. An expired lease the
+ * attempt still names is dropped and refused, as in finalize (350): once it
+ * expired a newer write, here or on the platform side, may have started.
  */
 create or replace function public.record_password_reset_ambiguous(
   p_user_id uuid,
@@ -339,14 +344,16 @@ set search_path = public
 as $$
 declare
   v_company uuid := public.password_reset_scope_company(p_company_id);
+  v_live boolean;
 begin
   if v_company is null then
     return false;
   end if;
   perform public.lock_password_reset_user(p_user_id);
   delete from public.password_reset_inflight i
-   where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id;
-  if not found then
+   where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id
+  returning i.reserved_until > clock_timestamp() into v_live;
+  if not coalesce(v_live, false) then
     return false;
   end if;
   -- Stamped after the lock, on the clock the hold readers use: the default
@@ -466,13 +473,16 @@ begin
     return;
   end if;
 
-  update public.password_reset_codes c set consumed_at = now() where c.id = v_row.id;
+  -- Stamped after the lock, on the clock the 'reset' events use: `now()` is
+  -- the transaction start, so a consume that waited behind a reset would be
+  -- stamped before it and its own reopen refused.
+  update public.password_reset_codes c set consumed_at = clock_timestamp() where c.id = v_row.id;
   update public.password_reset_codes c
-     set consumed_at = now()
+     set consumed_at = clock_timestamp()
    where c.company_id = v_row.company_id and c.user_id = v_row.user_id
      and c.id <> v_row.id and c.consumed_at is null;
   update public.password_reset_tokens t
-     set used_at = now()
+     set used_at = clock_timestamp()
    where t.company_id = v_row.company_id and t.user_id = v_row.user_id and t.used_at is null;
   return query select 'ok'::text, v_row.user_id,
     public.begin_password_reset_inflight(v_company, v_row.user_id);

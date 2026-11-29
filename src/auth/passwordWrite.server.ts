@@ -30,6 +30,9 @@ export { PASSWORD_WRITE_BUSY };
 /** رمز السجل حين يفشل الإنهاء بعد قبول كلمة المرور (إبطال الروابط والرموز المفتوحة). */
 export const CREDENTIAL_REVOKE_FAILED = "CREDENTIAL_REVOKE_FAILED";
 
+/** رمز السجل حين يبقى وسم التغيير الإجباري لأن الإنهاء وجد الحجز منتهياً. */
+export const FORCED_CHANGE_FLAG_KEPT = "FORCED_CHANGE_FLAG_KEPT";
+
 /** رمز الخطأ الثابت حين يتعذّر إصدار تصريح الكتابة لخطأ في قاعدة البيانات. */
 export const PASSWORD_PERMIT_FAILED = "PASSWORD_PERMIT_FAILED";
 
@@ -51,6 +54,11 @@ export interface PasswordWriteStore {
   release: () => Promise<void>;
   /** يحوّل حجز هذه المحاولة إلى فترة الانتظار؛ false إن لم يعد لها. */
   hold: () => Promise<boolean>;
+  /**
+   * true حين يترك إنهاءٌ لم يعد يملك الحجز عملاً ناقصاً (إزالة وسم التغيير الإجباري
+   * بعد الاستعادة)، فيُبلَّغ كفشل تنظيف لا كنجاح عادي.
+   */
+  finalizeMustOwn?: boolean;
 }
 
 /** نتيجة الكتابة بعد تنفيذ الخطوات اللاحقة. */
@@ -152,7 +160,8 @@ async function issuePermit(
  * link could be reused against a password that did change. One retry covers
  * a transient DB blip; after it only a fixed code is logged and the
  * reservation expires on its own. Only "refused" is a positive signal that a
- * newer attempt owns the user; a failure must not be mistaken for it.
+ * newer attempt owns the user, and only the first call's answer can give it;
+ * a failure must not be mistaken for it.
  */
 async function holdWithRetry(
   store: PasswordWriteStore,
@@ -162,9 +171,13 @@ async function holdWithRetry(
   try {
     held = await store.hold();
   } catch {
+    // The first call may have committed and deleted the reservation before
+    // its answer was lost, so a false retry proves nothing: only an answered
+    // first call can be a refusal.
     const retried = await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
-    if (retried === null) return "failed";
-    held = retried;
+    if (retried) return "held";
+    if (retried === false) logStepFailure(scope, "PASSWORD_HOLD_FAILED");
+    return "failed";
   }
   if (held) return "held";
   logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
@@ -204,7 +217,10 @@ export interface PasswordWriteOptions {
  * refusal keeps GoTrue's message (password policy text the signed-in screens
  * already show); nothing else is passed on. A failed finalize is reported as
  * `revokeFailed`, so the caller audits and answers with a fixed cleanup
- * code; open credentials were already closed when the permit was issued.
+ * code; open credentials were already closed when the permit was issued. So
+ * is a finalize that found its lease expired when the store needed it to
+ * clear the forced-change flag (`finalizeMustOwn`): the password changed but
+ * the flag was kept.
  * An ambiguous answer persists the hold first, then sweeps the sessions only
  * when the hold was accepted: a refused hold means a newer attempt owns the
  * user now, and its sessions were opened after its own write; an unknown
@@ -233,5 +249,7 @@ export async function writePasswordUnderReservation(
   }
   const finalized = await runStep(scope, CREDENTIAL_REVOKE_FAILED, store.finalize);
   if (finalized === false) logStepFailure(scope, "RESERVATION_NOT_OWNED");
-  return { kind: "ok", revokeFailed: finalized === null };
+  const flagKept = finalized === false && store.finalizeMustOwn === true;
+  if (flagKept) logStepFailure(scope, FORCED_CHANGE_FLAG_KEPT);
+  return { kind: "ok", revokeFailed: finalized === null || flagKept };
 }

@@ -318,6 +318,32 @@ async function deliverRealCode(
 }
 
 /**
+ * يحجز الإرسال بالبصمة الجديدة، ويعيد رسالة واتساب المحجوزة إلى شهرها إن لم يُحجز
+ * الإرسال أو رمى الحجز، فلا تُحسب رسالة لم تخرج.
+ *
+ * No message goes out unless the claim is won: another request may have won
+ * it, a password write of the user may be in flight, or the update failed.
+ * The thrown error propagates after the refund. Provider failures happen
+ * after a won claim, outside this function, and are never refunded: the
+ * provider may have delivered.
+ */
+async function claimOrRefund(
+  db: SupabaseClient<Database>,
+  claimNewCode: () => Promise<ResetSendClaim>,
+  quotaMonth: string | null,
+): Promise<ResetSendClaim> {
+  let claim: ResetSendClaim;
+  try {
+    claim = await claimNewCode();
+  } catch (error) {
+    if (quotaMonth) await refundResetWhatsAppQuota(db, quotaMonth);
+    throw error;
+  }
+  if (claim !== "claimed" && quotaMonth) await refundResetWhatsAppQuota(db, quotaMonth);
+  return claim;
+}
+
+/**
  * ينفّذ خطوات التسليم الحقيقي بالترتيب ويعيد رمز فشل ثابتاً أو null عند النجاح.
  *
  * Only the selected channel is resolved. The claim writes the new hash BEFORE
@@ -359,11 +385,12 @@ async function deliverIfAllowed(
   }
 
   const code = generateResetCode();
-  const claim = await claimSend(db, row, channel, hashResetCode(row.id, code));
+  const claim = await claimOrRefund(
+    db,
+    () => claimSend(db, row, channel, hashResetCode(row.id, code)),
+    quotaMonth,
+  );
   if (claim !== "claimed") {
-    // No message goes out on this one: another request won the claim, or a
-    // password write of the user is in flight and no usable code may exist.
-    if (quotaMonth) await refundResetWhatsAppQuota(db, quotaMonth);
     return claim === "lost" ? "SEND_RACE_LOST" : "PASSWORD_WRITE_IN_FLIGHT";
   }
   try {

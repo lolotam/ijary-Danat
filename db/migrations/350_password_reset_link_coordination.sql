@@ -148,11 +148,13 @@ begin
     return;
   end if;
 
+  -- Stamped after the lock, on the clock the 'reset' events use: `now()` is
+  -- the transaction start, before any wait behind a reset.
   update public.password_reset_tokens t
-     set used_at = now()
+     set used_at = clock_timestamp()
    where t.company_id = v_row.company_id and t.user_id = v_row.user_id and t.used_at is null;
   update public.password_reset_codes c
-     set consumed_at = now()
+     set consumed_at = clock_timestamp()
    where c.company_id = v_row.company_id and c.user_id = v_row.user_id and c.consumed_at is null;
   return query select 'ok'::text, v_row.user_id, v_row.id,
     public.begin_password_reset_inflight(v_company, v_row.user_id);
@@ -243,7 +245,7 @@ as $$
    where t.company_id = p_company_id and t.user_id = p_user_id
      and t.used_at is null and t.expires_at > clock_timestamp();
   update public.password_reset_codes c
-     set consumed_at = now()
+     set consumed_at = clock_timestamp()
    where c.company_id = p_company_id and c.user_id = p_user_id and c.consumed_at is null;
 $$;
 
@@ -442,12 +444,15 @@ $$;
  * يخبر هل للمستخدم كتابة كلمة مرور قيد التنفيذ: حجز حيّ في الشركة أو على جانب المنصة.
  *
  * Read by the two guards below only, which run as the table owner: no API
- * role can call it, and it reveals nothing to a caller.
+ * role can call it, and it reveals nothing to a caller. Volatile on purpose:
+ * a stable function reads its caller's snapshot, which a guard took before
+ * its lock, so a permit committed in between would be missed. Volatile, its
+ * query takes a fresh snapshot after the lock.
  */
 create or replace function public.password_write_in_flight(p_user_id uuid)
 returns boolean
 language sql
-stable
+volatile
 security invoker
 set search_path = public
 as $$
@@ -523,8 +528,12 @@ begin
       return new;
     end if;
   end if;
-  if not public.try_lock_password_reset_user(new.user_id)
-     or public.password_write_in_flight(new.user_id) then
+  if not public.try_lock_password_reset_user(new.user_id) then
+    raise exception 'PASSWORD_RESET_WRITE_IN_FLIGHT' using errcode = '55000';
+  end if;
+  -- A separate statement after the lock, so it reads a snapshot taken once
+  -- the lock is held: a permit that committed before then is seen.
+  if public.password_write_in_flight(new.user_id) then
     raise exception 'PASSWORD_RESET_WRITE_IN_FLIGHT' using errcode = '55000';
   end if;
   return new;

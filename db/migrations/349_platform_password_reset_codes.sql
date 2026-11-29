@@ -233,12 +233,15 @@ $$;
  * another company's user), so it can probe no one else's state; its own
  * profile who is also a super admin still reads the platform side, which is
  * what keeps one reservation per GoTrue user. Bounds are judged on
- * `clock_timestamp()`. Executable by `company_service` and `service_role` only.
+ * `clock_timestamp()`, and it is volatile so it reads a snapshot taken after
+ * its caller's user lock, never one from before it (as is
+ * `platform_password_reset_held` below). Executable by `company_service` and
+ * `service_role` only.
  */
 create or replace function public.platform_password_write_busy(p_user_id uuid)
 returns boolean
 language sql
-stable
+volatile
 security definer
 set search_path = public, pg_temp
 as $$
@@ -264,7 +267,7 @@ $$;
 create or replace function public.platform_password_reset_held(p_user_id uuid)
 returns boolean
 language sql
-stable
+volatile
 security invoker
 set search_path = public
 as $$
@@ -336,7 +339,8 @@ $$;
  * يسجل نتيجة غامضة لتحديث كلمة مرور مشرف المنصة فتبدأ فترة الانتظار، فقط إن كان
  * الحجز ما زال لهذه المحاولة. يعيد true إن سُجّل الانتظار.
  *
- * A reservation that already belongs to a newer attempt is left untouched.
+ * A reservation that already belongs to a newer attempt is left untouched;
+ * an expired one the attempt still names is dropped and refused.
  */
 create or replace function public.record_platform_password_reset_ambiguous(
   p_user_id uuid,
@@ -347,11 +351,14 @@ language plpgsql
 security invoker
 set search_path = public
 as $$
+declare
+  v_live boolean;
 begin
   perform public.lock_password_reset_user(p_user_id);
   delete from public.platform_password_reset_inflight i
-   where i.user_id = p_user_id and i.owner_id = p_attempt_id;
-  if not found then
+   where i.user_id = p_user_id and i.owner_id = p_attempt_id
+  returning i.reserved_until > clock_timestamp() into v_live;
+  if not coalesce(v_live, false) then
     return false;
   end if;
   -- Stamped after the lock, on the clock the hold readers use.
@@ -467,9 +474,11 @@ begin
     return;
   end if;
 
-  update public.platform_password_reset_codes c set consumed_at = now() where c.id = v_row.id;
+  -- Stamped after the lock, on the clock the 'reset' events use.
+  update public.platform_password_reset_codes c set consumed_at = clock_timestamp()
+   where c.id = v_row.id;
   update public.platform_password_reset_codes c
-     set consumed_at = now()
+     set consumed_at = clock_timestamp()
    where c.user_id = v_row.user_id and c.id <> v_row.id and c.consumed_at is null;
   return query select 'ok'::text, v_row.user_id,
     public.begin_platform_password_reset_inflight(v_row.user_id);
@@ -543,7 +552,7 @@ security definer
 set search_path = public, pg_temp
 as $$
   update public.platform_password_reset_codes c
-     set consumed_at = now()
+     set consumed_at = clock_timestamp()
    where c.user_id = p_user_id and c.consumed_at is null
      and public.password_reset_caller_owns_user(p_user_id);
 $$;

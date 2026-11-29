@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 
 import { runAsCompanyService } from "@/db/isolation/twoCompanies";
+import { actAs, actAsSuperuser } from "@/db/testDb";
 
 /** نتيجة دوال الاستهلاك الذرّي: الحالة، ومعرّفا المستخدم والمحاولة عند النجاح فقط. */
 export interface ConsumeResult {
@@ -196,5 +197,66 @@ export async function addPlatformAdmin(client: PoolClient, userId: string): Prom
   await client.query(
     `insert into public.platform_admins (user_id, full_name, is_active) values ($1, 'Owner', true)`,
     [userId],
+  );
+}
+
+/**
+ * ينفّذ استعلاماً واحداً بدور `service_role` ويعيد الصف الأول، ثم يعود إلى Superuser.
+ */
+export async function asServiceRole<T>(
+  client: PoolClient,
+  sql: string,
+  params: unknown[],
+): Promise<T> {
+  await actAs(client, "service_role");
+  try {
+    const { rows } = await client.query(sql, params);
+    return rows[0] as T;
+  } finally {
+    await actAsSuperuser(client);
+  }
+}
+
+/**
+ * يحجز كتابة كلمة مرور مشرف المنصة بدور `service_role`، ويعيد المحاولة أو null.
+ */
+export async function reservePlatformAs(
+  client: PoolClient,
+  userId: string,
+): Promise<string | null> {
+  const row = await asServiceRole<{ attempt: string | null }>(
+    client,
+    `select public.reserve_platform_password_write($1) as attempt`,
+    [userId],
+  );
+  return row.attempt;
+}
+
+/**
+ * ينشئ رمز استعادة على جانب المنصة بصفة Superuser ويعيد معرّفه.
+ */
+export async function insertPlatformCode(client: PoolClient, userId: string): Promise<string> {
+  const { rows } = await client.query<{ id: string }>(
+    `insert into public.platform_password_reset_codes
+       (user_id, identifier_hash, code_hash, expires_at)
+     values ($1, 'ih', 'good-hash', now() + interval '10 minutes') returning id`,
+    [userId],
+  );
+  return rows[0].id;
+}
+
+/**
+ * يستهلك رمز المنصة بدور `service_role` ويعيد الحالة ومعرّف المحاولة.
+ */
+export async function consumePlatformAs(
+  client: PoolClient,
+  id: string,
+  hash: string,
+  clientIp: string | null = null,
+): Promise<{ status: string; attempt_id: string | null }> {
+  return asServiceRole(
+    client,
+    `select * from public.consume_platform_password_reset_code($1, $2, $3)`,
+    [id, hash, clientIp],
   );
 }

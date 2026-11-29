@@ -115,7 +115,9 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.delete.confirm": "حذف نهائياً",
 
   "platformCompaniesUi.users.title": "حسابات الشركة",
+  "platformCompaniesUi.users.refresh": "تحديث",
   "platformCompaniesUi.users.create": "حساب جديد",
+  "platformCompaniesUi.users.primaryOwner": "المالك الأساسي",
   "platformCompaniesUi.users.role": "الدور",
   "platformCompaniesUi.users.active": "نشط",
   "platformCompaniesUi.users.inactive": "موقوف",
@@ -146,4 +148,16 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.users.role.accountant": "محاسب",
   "platformCompaniesUi.users.role.collector": "محصّل",
   "platformCompaniesUi.users.role.readonly": "اطّلاع فقط",
+  "platformCompaniesUi.users.makeOwner": "جعله المالك الأساسي",
+  "platformCompaniesUi.users.makeOwner.title": "تعيين المالك الأساسي للشركة",
+  "platformCompaniesUi.users.makeOwner.body":
+    "سيتم نقل صفة المالك الأساسي إلى هذا الحساب، ولن يتمكن أي مستخدم داخل الشركة من حذفه أو إيقافه أو تغيير دوره.",
+  "platformCompaniesUi.users.delete": "حذف",
+  "platformCompaniesUi.users.delete.title": "حذف حساب المستخدم",
+  "platformCompaniesUi.users.delete.body":
+    "سيُحذف هذا الحساب نهائياً من النظام ولن يتمكن من تسجيل الدخول.",
+  "platformCompaniesUi.users.delete.ownerBody":
+    "تحذير: هذا الحساب هو المالك الأساسي للشركة. عند حذفه لن يكون للشركة مالك أساسي حتى يتم تعيين مالك أساسي جديد.",
+  "platformCompaniesUi.users.loadMore": "تحميل المزيد",
+  "platformCompaniesUi.users.loadingMore": "جارٍ التحميل…",
 };

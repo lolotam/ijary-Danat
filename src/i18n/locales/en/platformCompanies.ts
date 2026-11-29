@@ -46,4 +46,14 @@ export const platformCompanies: Record<string, string> = {
     "Write a reason for archiving of up to 500 characters.",
   "platformCompanies.error.PLATFORM_ACTOR_REQUIRED":
     "This action requires an active platform administrator account.",
+  "platformCompanies.error.OWNER_MUST_BE_ADMIN":
+    "The account must hold the admin role in this company before becoming primary owner.",
+  "platformCompanies.error.OWNER_MUST_BE_ACTIVE":
+    "The account must be active before becoming the company's primary owner.",
+  "platformCompanies.error.OWNER_MUST_NOT_BE_PLATFORM_ADMIN":
+    "A platform administrator account cannot be set as a company's primary owner.",
+  "platformCompanies.error.COMPANY_OWNER_PROTECTED":
+    "This is the company's primary owner account and can only be deleted, deactivated, or have its role changed from the platform panel.",
+  "platformCompanies.error.PLATFORM_ADMIN_PROTECTED":
+    "A platform administrator account cannot be deleted from the company accounts list.",
 };

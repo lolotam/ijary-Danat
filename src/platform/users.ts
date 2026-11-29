@@ -59,6 +59,7 @@ export interface PlatformUserSummary {
   email: string | null;
   phone: string | null;
   isActive: boolean;
+  isCompanyOwner: boolean;
   mustChangePassword: boolean;
   roles: AppRole[];
   createdAt: string;
@@ -158,13 +159,15 @@ export async function platformListUsers(input: {
   } = await supabaseAdmin
     .from("profiles")
     .select(
-      "id, display_name, username, email, phone, is_active, must_change_password, created_at",
+      "id, display_name, username, email, phone, is_active, is_company_owner, must_change_password, created_at",
       {
         count: "exact",
       },
     )
     .eq("company_id", listing.companyId)
+    .order("is_company_owner", { ascending: false })
     .order("created_at", { ascending: false })
+    .order("id", { ascending: true })
     .range(listing.offset ?? 0, (listing.offset ?? 0) + (listing.limit ?? DEFAULT_PAGE_SIZE) - 1);
 
   if (error) {
@@ -185,6 +188,7 @@ export async function platformListUsers(input: {
       email: row.email,
       phone: row.phone,
       isActive: row.is_active,
+      isCompanyOwner: row.is_company_owner,
       mustChangePassword: row.must_change_password,
       roles: rolesByUser.get(row.id) ?? [],
       createdAt: row.created_at,

@@ -6,7 +6,11 @@ import type { CompanyStatus, Database } from "@/integrations/supabase/database.t
 import { parseServerInput } from "@/lib/parseServerInput";
 import { writePlatformAudit } from "@/platform/audit";
 import { deleteAuthUser } from "@/platform/authAdmin.server";
-import { COMPANY_NOT_FOUND, createPlatformStaffAccount } from "@/platform/companyStaffAccount";
+import {
+  COMPANY_NOT_FOUND,
+  createPlatformStaffAccount,
+  releaseOwnerFlagForRollback,
+} from "@/platform/companyStaffAccount";
 import { COMPANY_UPDATE_CONFLICT } from "@/platform/companyUpdateConflict";
 import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
 import { assertSlugAvailable, assertValidCompanySlug, SLUG_IMMUTABLE } from "@/platform/slug";
@@ -157,6 +161,10 @@ async function unwindFailedCreation(
   const problems: string[] = [];
 
   if (userId) {
+    const cleared = await releaseOwnerFlagForRollback(userId);
+    if (cleared.error) {
+      problems.push(`the primary owner flag could not be cleared: ${cleared.error.message}`);
+    }
     const deleted = await deleteAuthUser(userId);
     if (deleted.error) {
       problems.push(`the administrator account could not be deleted: ${deleted.error.message}`);
@@ -274,6 +282,8 @@ export async function platformCreateCompany(input: {
       email: creation.firstAdmin.email,
       phone: creation.firstAdmin.phone,
       role: "admin",
+      isCompanyOwner: true,
+      actorId: admin.userId,
     });
     adminUserId = account.userId;
 

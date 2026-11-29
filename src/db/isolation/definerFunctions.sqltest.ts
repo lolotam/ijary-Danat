@@ -79,6 +79,9 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // A name or contact edit of one named company, version-checked and audited
   // in the same transaction; executable by service_role only (migration 346).
   "platform_update_company",
+  // Atomic single-user deletion inside a company (including primary owner),
+  // audited in the same transaction; executable by service_role only (migration 356).
+  "platform_delete_company_user",
   // Platform-wide integration visibility switch: global flag read by
   // authenticated/company_service (integration_visible, integration_visibility)
   // and mutated by service_role only (platform_set_integration_visibility);

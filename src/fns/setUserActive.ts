@@ -5,6 +5,7 @@ import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { authErrorMessage } from "@/lib/authErrorMessage";
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { updateAuthUserById } from "@/platform/authAdmin.server";
 import { requirePermission } from "@/fns/requirePermission";
@@ -61,9 +62,16 @@ export const setUserActive = createServerFn({ method: "POST" })
     // Read the row before touching it: the audit `before` must carry the
     // value actually stored, not `!isActive` inferred from the request. The
     // old browser hook guessed, and guessed wrong for every repeat toggle.
-    const prior = await db.from("profiles").select("is_active").eq("id", data.userId).single();
+    const prior = await db
+      .from("profiles")
+      .select("is_active, is_company_owner")
+      .eq("id", data.userId)
+      .single();
     if (prior.error || !prior.data) {
       return { ok: false as const, error: prior.error?.message ?? "Profile not found." };
+    }
+    if (!data.isActive && prior.data.is_company_owner) {
+      return { ok: false as const, error: COMPANY_OWNER_PROTECTED };
     }
 
     if (data.isActive) {

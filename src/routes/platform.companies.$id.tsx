@@ -575,7 +575,7 @@ export function PlatformCompanyDetailPage() {
       <LimitsPanel companyId={companyId} />
       <ModuleSwitches companyId={companyId} />
       <DomainsPanel companyId={companyId} />
-      <CompanyUsersPanel companyId={companyId} />
+      <CompanyUsersPanel key={companyId} companyId={companyId} />
       <SupportSessionPanel companyId={companyId} />
       <CompanyDangerZone
         companyId={companyId}

@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
     platformCreateUser: vi.fn(),
     platformSetUserActive: vi.fn(),
     platformResetPassword: vi.fn(),
+    platformSetCompanyOwner: vi.fn(),
+    platformDeleteUser: vi.fn(),
   },
 }));
 
@@ -72,13 +74,21 @@ vi.mock("@/platform/users", async (original) => ({
   platformResetPassword: mocks.operations.platformResetPassword,
 }));
 
+vi.mock("@/platform/companyOwner", async (original) => ({
+  ...(await original<typeof import("@/platform/companyOwner")>()),
+  platformSetCompanyOwner: mocks.operations.platformSetCompanyOwner,
+  platformDeleteUser: mocks.operations.platformDeleteUser,
+}));
+
 import {
   createPlatformCompany,
   createPlatformCompanyUser,
+  deletePlatformCompanyUser,
   fetchPlatformCompanies,
   fetchPlatformCompany,
   fetchPlatformCompanyUsers,
   resetPlatformCompanyUserPassword,
+  setPlatformCompanyOwner,
   setPlatformCompanyStatus,
   setPlatformCompanyUserActive,
   updatePlatformCompany,
@@ -195,6 +205,18 @@ describe("the platform server-function wrappers", () => {
       "resets the password of an account",
       () => resetPlatformCompanyUserPassword({ companyId: COMPANY_ID, userId: USER_ID }),
       "platformResetPassword",
+      { companyId: COMPANY_ID, userId: USER_ID },
+    ],
+    [
+      "transfers the company primary owner flag",
+      () => setPlatformCompanyOwner({ companyId: COMPANY_ID, userId: USER_ID }),
+      "platformSetCompanyOwner",
+      { companyId: COMPANY_ID, userId: USER_ID },
+    ],
+    [
+      "deletes a company user account",
+      () => deletePlatformCompanyUser({ companyId: COMPANY_ID, userId: USER_ID }),
+      "platformDeleteUser",
       { companyId: COMPANY_ID, userId: USER_ID },
     ],
   ])("%s and hands the input to its operation", async (_label, call, operation, expected) => {

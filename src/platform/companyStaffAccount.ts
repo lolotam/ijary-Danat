@@ -26,8 +26,17 @@ export const USERNAME_TAKEN = "USERNAME_TAKEN";
 /** رفض: البريد الإلكتروني محجوز لحساب آخر داخل الشركة نفسها. */
 export const EMAIL_TAKEN = "EMAIL_TAKEN";
 
-/** بيانات حساب موظف داخل شركة. */
-export interface PlatformStaffAccount {
+/** رفض: يجب أن يحمل المالك الأساسي دور مدير داخل الشركة. */
+export const OWNER_MUST_BE_ADMIN = "OWNER_MUST_BE_ADMIN";
+
+/** رفض: يجب أن يكون المالك الأساسي نشطاً. */
+export const OWNER_MUST_BE_ACTIVE = "OWNER_MUST_BE_ACTIVE";
+
+/** رفض: لا يمكن تعيين حساب مشرف منصة مالكاً أساسياً للشركة. */
+export const OWNER_MUST_NOT_BE_PLATFORM_ADMIN = "OWNER_MUST_NOT_BE_PLATFORM_ADMIN";
+
+/** الحقول المشتركة لحساب موظف داخل شركة. */
+interface PlatformStaffAccountBase {
   /** معرّف مشرف المنصة الذي ينشئ الحساب؛ يُكتب في `user_roles.granted_by`. */
   grantedBy: string;
   /** الشركة التي ينتمي إليها الحساب. */
@@ -43,6 +52,23 @@ export interface PlatformStaffAccount {
   /** الدور داخل الشركة. */
   role: "admin" | "accountant" | "collector" | "readonly";
 }
+
+/** بيانات حساب موظف داخل شركة؛ يتطلّب `actorId` عند تعيينه مالكاً أساسياً. */
+export type PlatformStaffAccount = PlatformStaffAccountBase &
+  (
+    | {
+        /** هل هذا الحساب هو المالك الأساسي للشركة. */
+        isCompanyOwner: true;
+        /** معرّف مشرف المنصة الذي يُسجَّل في تدقيق نقل الملكية. */
+        actorId: string;
+      }
+    | {
+        /** هل هذا الحساب هو المالك الأساسي للشركة (اختياري). */
+        isCompanyOwner?: false;
+        /** معرّف مشرف المنصة (اختياري عند عدم تعيين المالك). */
+        actorId?: string;
+      }
+  );
 
 /**
  * يولّد كلمة مرور مؤقتة تُعاد مرة واحدة إلى مشرف المنصة.
@@ -133,13 +159,32 @@ async function assertEmailAvailable(
 }
 
 /**
+ * يزيل علامة المالك الأساسي عن الحساب قبل حذفه في مسارات التراجع.
+ *
+ * The DELETE trigger on `profiles` blocks cascading `auth.users` deletes
+ * while `is_company_owner` is true, so rollbacks clear it first under
+ * `service_role`.
+ */
+export async function releaseOwnerFlagForRollback(
+  userId: string,
+): Promise<{ error: { message: string } | null }> {
+  const { error } = await supabaseAdmin
+    .from("profiles")
+    .update({ is_company_owner: false })
+    .eq("id", userId);
+  return { error };
+}
+
+/**
  * ينشئ حساب موظف داخل شركة: مستخدم GoTrue، ثم ملف شخصي، ثم دور.
  *
  * The three writes are not one transaction — GoTrue and Postgres are separate
  * stores — so they are ordered so that any partial failure lands on "no
  * account", never on "an account nobody can use": the GoTrue user is deleted
  * when the profile or the role cannot be written, and deleting it cascades to
- * both rows.
+ * both rows. `is_company_owner` is written last (only after the admin role is
+ * in place) so a failed role insert never leaves a profile marked owner, and
+ * every rollback clears the flag first so the DELETE trigger allows cleanup.
  *
  * The account is created with `must_change_password`, so the temporary
  * password is worthless after the first sign-in.
@@ -178,6 +223,7 @@ export async function createPlatformStaffAccount(
       email: account.email ?? null,
       phone: account.phone ?? null,
       is_active: true,
+      is_company_owner: false,
       must_change_password: true,
     })
     .select("id")
@@ -204,6 +250,33 @@ export async function createPlatformStaffAccount(
   if (role.error) {
     await deleteAuthUser(userId);
     throw new Error(`user_roles insert failed: ${role.error.message}`);
+  }
+
+  if (account.isCompanyOwner) {
+    const ownerResult = await supabaseAdmin.rpc("platform_set_company_owner", {
+      p_company_id: account.companyId,
+      p_user_id: userId,
+      p_actor_id: account.actorId,
+      p_only_if_unowned: true,
+    });
+
+    if (ownerResult.error) {
+      const cleanupProblems: string[] = [];
+      const released = await releaseOwnerFlagForRollback(userId);
+      if (released.error) {
+        cleanupProblems.push(
+          `the primary owner flag could not be cleared: ${released.error.message}`,
+        );
+      }
+      const deleted = await deleteAuthUser(userId);
+      if (deleted.error) {
+        cleanupProblems.push(
+          `the administrator account could not be deleted: ${deleted.error.message}`,
+        );
+      }
+      const suffix = cleanupProblems.length > 0 ? ` (${cleanupProblems.join("; ")})` : "";
+      throw new Error(`platform_set_company_owner failed: ${ownerResult.error.message}${suffix}`);
+    }
   }
 
   return { userId, tempPassword };

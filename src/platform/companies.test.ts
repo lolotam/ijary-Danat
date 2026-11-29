@@ -250,6 +250,12 @@ describe("the platform company operations", () => {
         role: "admin",
         granted_by: ADMIN_ID,
       });
+      expect(mocks.rpc).toHaveBeenCalledWith("platform_set_company_owner", {
+        p_company_id: COMPANY_ID,
+        p_user_id: expect.any(String),
+        p_actor_id: ADMIN_ID,
+        p_only_if_unowned: true,
+      });
     });
 
     it("writes one audit row and keeps the temporary password out of it", async () => {
@@ -349,6 +355,100 @@ describe("the platform company operations", () => {
       );
 
       expect(mocks.deleteUser).toHaveBeenCalledTimes(1);
+      expect(writeTo(writes, "companies", "update")?.payload).toMatchObject({
+        status: "suspended",
+        suspended_reason: "creation failed",
+      });
+    });
+
+    it("clears the owner flag before deleting the auth user when the company audit write fails", async () => {
+      const events: string[] = [];
+      const { writes } = installFakeDatabase({
+        "companies:insert": { data: { id: COMPANY_ID } },
+        "platform_audit_log:insert": { error: { message: "audit down" } },
+      });
+
+      const origFrom = mocks.from.getMockImplementation();
+      mocks.from.mockImplementation((table: string) => {
+        const chain = origFrom!(table);
+        if (table === "profiles") {
+          const origUpdate = chain.update as Mock;
+          chain.update = vi.fn((payload: unknown) => {
+            events.push(`profiles:update:${JSON.stringify(payload)}`);
+            return origUpdate(payload);
+          });
+        }
+        return chain;
+      });
+      mocks.deleteUser.mockImplementation(async () => {
+        events.push("deleteAuthUser");
+        return { data: null, error: null };
+      });
+
+      await expect(platformCreateCompany(CREATION)).rejects.toThrow(
+        /company creation failed: Platform audit write failed: audit down/,
+      );
+
+      const clearIdx = events.indexOf('profiles:update:{"is_company_owner":false}');
+      const deleteIdx = events.indexOf("deleteAuthUser");
+      expect(clearIdx).toBeGreaterThan(-1);
+      expect(deleteIdx).toBeGreaterThan(clearIdx);
+      expect(writeTo(writes, "companies", "update")?.payload).toMatchObject({
+        status: "suspended",
+        suspended_reason: "creation failed",
+      });
+    });
+
+    it("never marks the profile as owner when the role insert fails", async () => {
+      const { writes } = installFakeDatabase({
+        "companies:insert": { data: { id: COMPANY_ID } },
+        "user_roles:insert": { error: { message: "role insert failed" } },
+      });
+
+      await expect(platformCreateCompany(CREATION)).rejects.toThrow(
+        /company creation failed: user_roles insert failed: role insert failed/,
+      );
+
+      expect(writeTo(writes, "profiles", "upsert")?.payload).toMatchObject({
+        is_company_owner: false,
+      });
+      expect(mocks.rpc).not.toHaveBeenCalledWith("platform_set_company_owner", expect.anything());
+      expect(mocks.deleteUser).toHaveBeenCalledTimes(1);
+    });
+
+    it("clears the owner flag before deleting the auth user when platform_set_company_owner fails, and surfaces cleanup errors", async () => {
+      const events: string[] = [];
+      const { writes } = installFakeDatabase({
+        "companies:insert": { data: { id: COMPANY_ID } },
+        platform_set_company_owner: { error: { message: "owner rpc failed" } },
+        "profiles:update": { error: { message: "release failed" } },
+      });
+
+      const origFrom = mocks.from.getMockImplementation();
+      mocks.from.mockImplementation((table: string) => {
+        const chain = origFrom!(table);
+        if (table === "profiles") {
+          const origUpdate = chain.update as Mock;
+          chain.update = vi.fn((payload: unknown) => {
+            events.push(`profiles:update:${JSON.stringify(payload)}`);
+            return origUpdate(payload);
+          });
+        }
+        return chain;
+      });
+      mocks.deleteUser.mockImplementation(async () => {
+        events.push("deleteAuthUser");
+        return { data: null, error: { message: "delete failed" } };
+      });
+
+      await expect(platformCreateCompany(CREATION)).rejects.toThrow(
+        /platform_set_company_owner failed: owner rpc failed \(the primary owner flag could not be cleared: release failed; the administrator account could not be deleted: delete failed\)/,
+      );
+
+      const clearIdx = events.indexOf('profiles:update:{"is_company_owner":false}');
+      const deleteIdx = events.indexOf("deleteAuthUser");
+      expect(clearIdx).toBeGreaterThan(-1);
+      expect(deleteIdx).toBeGreaterThan(clearIdx);
       expect(writeTo(writes, "companies", "update")?.payload).toMatchObject({
         status: "suspended",
         suspended_reason: "creation failed",

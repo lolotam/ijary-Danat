@@ -1,48 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
+import {
+  CompanyUserDialogs,
+  EMPTY_PLATFORM_USER_FORM,
+  type PlatformUserForm,
+} from "@/components/platform/CompanyUserDialogs";
+import { CompanyUsersTable } from "@/components/platform/CompanyUsersTable";
+import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/provider";
 import {
   createPlatformCompanyUser,
+  deletePlatformCompanyUser,
   fetchPlatformCompanyUsers,
   platformErrorMessage,
   resetPlatformCompanyUserPassword,
+  setPlatformCompanyOwner,
   setPlatformCompanyUserActive,
 } from "@/platform/platformFns";
 import type { PlatformStaffRole, PlatformUserSummary } from "@/platform/users";
@@ -52,34 +25,12 @@ export interface CompanyUsersPanelProps {
   companyId: string;
 }
 
-/** الأدوار التي يمنحها المشرف العام، مع مفتاح ترجمة كل منها. */
-const STAFF_ROLES: ReadonlyArray<{ role: PlatformStaffRole; labelKey: string }> = [
-  { role: "admin", labelKey: "platformCompaniesUi.users.role.admin" },
-  { role: "accountant", labelKey: "platformCompaniesUi.users.role.accountant" },
-  { role: "collector", labelKey: "platformCompaniesUi.users.role.collector" },
-  { role: "readonly", labelKey: "platformCompaniesUi.users.role.readonly" },
-];
-
-/** حقول نموذج إنشاء حساب. */
-interface UserForm {
-  fullName: string;
-  username: string;
-  email: string;
-  phone: string;
-  role: PlatformStaffRole;
-}
-
-/** نموذج فارغ، حتى لا تتسرّب قيمة حقل إلى الحساب التالي. */
-const EMPTY_FORM: UserForm = {
-  fullName: "",
-  username: "",
-  email: "",
-  phone: "",
-  role: "readonly",
-};
+/** حجم الصفحة الواحدة عند سرد حسابات الشركة. */
+const PAGE_SIZE = 50;
 
 /**
- * لوحة حسابات الشركة: إنشاء حساب، وإيقافه أو تفعيله، وإعادة تعيين كلمة مروره.
+ * لوحة حسابات الشركة: عرض كل الحسابات، وإنشاؤها، وتعيين المالك الأساسي،
+ * وإيقافها أو تفعيلها، وإعادة تعيين كلمة مرورها، وحذفها.
  *
  * The temporary password is shown once, in this panel, and cleared when the
  * panel is left: it is never written to a row, so there is nowhere else to
@@ -88,32 +39,70 @@ const EMPTY_FORM: UserForm = {
 export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
   const { t } = useI18n();
   const [rows, setRows] = useState<PlatformUserSummary[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<PlatformUserSummary | null>(null);
+  const [ownerTarget, setOwnerTarget] = useState<PlatformUserSummary | null>(null);
+  const [ownerError, setOwnerError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PlatformUserSummary | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [tempPassword, setTempPassword] = useState<string | null>(null);
   // Set when the reset went through but a cleanup step after it failed.
   const [cleanupWarning, setCleanupWarning] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState<UserForm>(EMPTY_FORM);
+  const [form, setForm] = useState<PlatformUserForm>(EMPTY_PLATFORM_USER_FORM);
+  const listGenerationRef = useRef(0);
 
-  /** يقرأ حسابات الشركة ويعرضها. */
+  /** يقرأ الصفحة الأولى من حسابات الشركة ويعرضها. */
   const loadUsers = useCallback(async () => {
+    const generation = ++listGenerationRef.current;
     setLoading(true);
+    setLoadingMore(false);
     try {
-      const result = await fetchPlatformCompanyUsers({ companyId });
+      const result = await fetchPlatformCompanyUsers({ companyId, limit: PAGE_SIZE, offset: 0 });
+      if (generation !== listGenerationRef.current) return;
       setRows(result.rows);
+      setTotal(result.count);
       setError(null);
     } catch (cause) {
+      if (generation !== listGenerationRef.current) return;
       setError(platformErrorMessage(t, cause));
     } finally {
-      setLoading(false);
+      if (generation === listGenerationRef.current) {
+        setLoading(false);
+      }
     }
   }, [companyId, t]);
+
+  /** يقرأ الصفحة التالية من حسابات الشركة ويلحقها بالقائمة المعروضة. */
+  async function loadMore() {
+    const generation = listGenerationRef.current;
+    setActionError(null);
+    setLoadingMore(true);
+    try {
+      const result = await fetchPlatformCompanyUsers({
+        companyId,
+        limit: PAGE_SIZE,
+        offset: rows.length,
+      });
+      if (generation !== listGenerationRef.current) return;
+      setRows((current) => [...current, ...result.rows]);
+      setTotal(result.count);
+    } catch (cause) {
+      if (generation !== listGenerationRef.current) return;
+      setActionError(platformErrorMessage(t, cause));
+    } finally {
+      if (generation === listGenerationRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }
 
   useEffect(() => {
     void loadUsers();
@@ -161,7 +150,7 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
       setTempPassword(result.tempPassword);
       setCleanupWarning(false);
       setCopied(false);
-      setForm(EMPTY_FORM);
+      setForm(EMPTY_PLATFORM_USER_FORM);
       setCreateOpen(false);
       await loadUsers();
     } catch (cause) {
@@ -193,9 +182,47 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
     }
   }
 
-  /**
-   * ينسخ كلمة المرور المؤقتة إلى حافظة المتصفح.
-   */
+  /** ينقل علامة المالك الأساسي للشركة إلى الحساب المحدد. */
+  async function confirmMakeOwner() {
+    if (!ownerTarget) return;
+    setOwnerError(null);
+    setBusy(true);
+    try {
+      await setPlatformCompanyOwner({
+        companyId,
+        userId: ownerTarget.id,
+      });
+      setOwnerTarget(null);
+      setOwnerError(null);
+      await loadUsers();
+    } catch (cause) {
+      setOwnerError(platformErrorMessage(t, cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** يحذف حساب المستخدم المحدد من الشركة نهائياً. */
+  async function confirmDeleteUser() {
+    if (!deleteTarget) return;
+    setDeleteError(null);
+    setBusy(true);
+    try {
+      await deletePlatformCompanyUser({
+        companyId,
+        userId: deleteTarget.id,
+      });
+      setDeleteTarget(null);
+      setDeleteError(null);
+      await loadUsers();
+    } catch (cause) {
+      setDeleteError(platformErrorMessage(t, cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** ينسخ كلمة المرور المؤقتة إلى حافظة المتصفح. */
   async function copyTempPassword(password: string) {
     try {
       await navigator.clipboard.writeText(password);
@@ -209,9 +236,14 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
     <section className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">{t("platformCompaniesUi.users.title")}</h2>
-        <Button type="button" variant="outline" onClick={() => setCreateOpen(true)}>
-          {t("platformCompaniesUi.users.create")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="ghost" disabled={loading} onClick={() => void loadUsers()}>
+            {t("platformCompaniesUi.users.refresh")}
+          </Button>
+          <Button type="button" variant="outline" onClick={() => setCreateOpen(true)}>
+            {t("platformCompaniesUi.users.create")}
+          </Button>
+        </div>
       </header>
 
       {tempPassword ? (
@@ -266,205 +298,71 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
           {t("platformCompaniesUi.users.empty")}
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-border bg-card">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t("common.name")}</TableHead>
-                <TableHead>{t("platformCompaniesUi.users.role")}</TableHead>
-                <TableHead>{t("common.status")}</TableHead>
-                <TableHead>{t("platformCompaniesUi.column.created")}</TableHead>
-                <TableHead>{t("common.actions")}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell>
-                    <span className="block font-medium">
-                      {row.displayName ?? row.username ?? "—"}
-                    </span>
-                    {row.mustChangePassword ? (
-                      <span className="block text-xs text-muted-foreground">
-                        {t("platformCompaniesUi.users.mustChange")}
-                      </span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {row.roles
-                      .map((role) => t(`platformCompaniesUi.users.role.${role}`))
-                      .join("، ")}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={row.isActive ? "success" : "warning"}>
-                      {row.isActive
-                        ? t("platformCompaniesUi.users.active")
-                        : t("platformCompaniesUi.users.inactive")}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-xs tabular-nums">
-                    <time dateTime={row.createdAt}>{row.createdAt.slice(0, 10)}</time>
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void toggleActive(row)}
-                      >
-                        {row.isActive
-                          ? t("platformCompaniesUi.users.deactivate")
-                          : t("platformCompaniesUi.users.activate")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setResetTarget(row)}
-                      >
-                        {t("platformCompaniesUi.users.resetPassword")}
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+        <>
+          <CompanyUsersTable
+            rows={rows}
+            busy={busy}
+            onToggleActive={(user) => void toggleActive(user)}
+            onRequestResetPassword={setResetTarget}
+            onRequestMakeOwner={(user) => {
+              setOwnerError(null);
+              setOwnerTarget(user);
+            }}
+            onRequestDelete={(user) => {
+              setDeleteError(null);
+              setDeleteTarget(user);
+            }}
+          />
+          {rows.length < total ? (
+            <div className="flex justify-center">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loadingMore || busy}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore
+                  ? t("platformCompaniesUi.users.loadingMore")
+                  : t("platformCompaniesUi.users.loadMore")}
+              </Button>
+            </div>
+          ) : null}
+        </>
       )}
 
-      <Dialog
-        open={createOpen}
-        onOpenChange={(next) => {
+      <CompanyUserDialogs
+        createOpen={createOpen}
+        onCreateOpenChange={(next) => {
           setCreateOpen(next);
           if (!next) {
             setCreateError(null);
-            setForm(EMPTY_FORM);
+            setForm(EMPTY_PLATFORM_USER_FORM);
           }
         }}
-      >
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{t("platformCompaniesUi.users.create.title")}</DialogTitle>
-            <DialogDescription>
-              {t("platformCompaniesUi.users.tempPasswordWarning")}
-            </DialogDescription>
-          </DialogHeader>
-          <form className="grid gap-4" onSubmit={handleCreate}>
-            <div className="grid gap-1.5">
-              <Label htmlFor="platform-user-full-name" required>
-                {t("platformCompaniesUi.users.create.fullName")}
-              </Label>
-              <Input
-                id="platform-user-full-name"
-                value={form.fullName}
-                onChange={(event) => setTextField("fullName", event.target.value)}
-              />
-            </div>
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div className="grid gap-1.5">
-                <Label htmlFor="platform-user-username">
-                  {t("platformCompaniesUi.users.create.username")}
-                </Label>
-                <Input
-                  id="platform-user-username"
-                  dir="ltr"
-                  value={form.username}
-                  onChange={(event) => setTextField("username", event.target.value)}
-                />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="platform-user-email">
-                  {t("platformCompaniesUi.users.create.email")}
-                </Label>
-                <Input
-                  id="platform-user-email"
-                  type="email"
-                  value={form.email}
-                  onChange={(event) => setTextField("email", event.target.value)}
-                />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="platform-user-phone">
-                  {t("platformCompaniesUi.users.create.phone")}
-                </Label>
-                <Input
-                  id="platform-user-phone"
-                  type="tel"
-                  value={form.phone}
-                  onChange={(event) => setTextField("phone", event.target.value)}
-                />
-              </div>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="platform-user-role" required>
-                {t("platformCompaniesUi.users.create.role")}
-              </Label>
-              <Select
-                value={form.role}
-                onValueChange={(value) => {
-                  const match = STAFF_ROLES.find((entry) => entry.role === value);
-                  if (match) setRole(match.role);
-                }}
-              >
-                <SelectTrigger id="platform-user-role">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {STAFF_ROLES.map((entry) => (
-                    <SelectItem key={entry.role} value={entry.role}>
-                      {t(entry.labelKey)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {createError ? (
-              <p className="text-sm text-destructive" role="alert">
-                {createError}
-              </p>
-            ) : null}
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button type="submit" disabled={busy}>
-                {busy
-                  ? t("platformCompaniesUi.users.create.submitting")
-                  : t("platformCompaniesUi.users.create.submit")}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      <AlertDialog
-        open={resetTarget !== null}
-        onOpenChange={(next) => {
-          if (!next) setResetTarget(null);
+        form={form}
+        onSetTextField={setTextField}
+        onSetRole={setRole}
+        onCreateSubmit={handleCreate}
+        createError={createError}
+        resetTarget={resetTarget}
+        onCloseReset={() => setResetTarget(null)}
+        onConfirmReset={() => void confirmResetPassword()}
+        ownerTarget={ownerTarget}
+        onCloseOwner={() => {
+          setOwnerTarget(null);
+          setOwnerError(null);
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("platformCompaniesUi.users.password.title")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("platformCompaniesUi.users.password.body")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel asChild>
-              <Button variant="outline">{t("common.cancel")}</Button>
-            </AlertDialogCancel>
-            <Button
-              onClick={() => void confirmResetPassword()}
-              disabled={busy || resetTarget === null}
-            >
-              {t("common.confirm")}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onConfirmOwner={() => void confirmMakeOwner()}
+        ownerError={ownerError}
+        deleteTarget={deleteTarget}
+        onCloseDelete={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onConfirmDelete={() => void confirmDeleteUser()}
+        deleteError={deleteError}
+        busy={busy}
+      />
     </section>
   );
 }

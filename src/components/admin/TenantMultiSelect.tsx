@@ -10,6 +10,8 @@ import { useI18n } from "@/i18n/provider";
 import { isContractEnded, tenantDisplayName } from "@/lib/tenantDisplayName";
 
 /**
+ * قائمة مربعات اختيار قابلة للبحث لاختيار المستأجرين، وتقتصر افتراضيًا على العقود النشطة.
+ *
  * Searchable checkbox list of tenants, by default only those whose lifecycle is
  * `active`.
  *
@@ -20,12 +22,15 @@ export function TenantMultiSelect({
   selected,
   onChange,
   enabled = true,
+  disabled = false,
   includeInactive = false,
 }: {
   selected: string[];
   onChange: (tenantIds: string[]) => void;
   /** Skips the query while the containing dialog is closed. */
   enabled?: boolean;
+  /** يعطّل التفاعل مع محدد المستأجرين عند قفل بيانات المالك عن بقية المديرين. */
+  disabled?: boolean;
   /**
    * Drops the `active` filter.
    *
@@ -63,6 +68,7 @@ export function TenantMultiSelect({
           value={search}
           placeholder={t("users.assignTenantsSearch")}
           onChange={(event) => setSearch(event.target.value)}
+          disabled={disabled}
         />
         <Badge variant="secondary" className="shrink-0">
           {selected.length}
@@ -74,15 +80,26 @@ export function TenantMultiSelect({
           type="button"
           size="sm"
           variant="outline"
+          disabled={disabled}
           // Select-all applies to the current filter, so a search narrows what
           // gets added rather than silently selecting rows the user can't see.
-          onClick={() =>
-            onChange([...new Set([...selected, ...visibleTenants.map((tenant) => tenant.id)])])
-          }
+          onClick={() => {
+            if (disabled) return;
+            onChange([...new Set([...selected, ...visibleTenants.map((tenant) => tenant.id)])]);
+          }}
         >
           {t("users.selectAll")}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={() => onChange([])}>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={disabled}
+          onClick={() => {
+            if (disabled) return;
+            onChange([]);
+          }}
+        >
           {t("users.clearAll")}
         </Button>
       </div>
@@ -100,13 +117,15 @@ export function TenantMultiSelect({
             >
               <Checkbox
                 checked={selected.includes(tenant.id)}
-                onCheckedChange={(checked) =>
+                disabled={disabled}
+                onCheckedChange={(checked) => {
+                  if (disabled) return;
                   onChange(
                     checked === true
                       ? [...selected, tenant.id]
                       : selected.filter((id) => id !== tenant.id),
-                  )
-                }
+                  );
+                }}
               />
               <span className="min-w-0 flex-1">
                 <TenantOptionLabel index={index} ended={isContractEnded(tenant)}>

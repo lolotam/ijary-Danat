@@ -39,11 +39,14 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { Pager } from "@/components/admin/Phase2Ui";
 import { useUserTenants } from "@/hooks/useUserTenants";
 import { useI18n } from "@/i18n/provider";
+import { useAuth } from "@/auth/AuthProvider";
 import type { AppRole } from "@/integrations/supabase/database.types";
 import { createAppUser } from "@/fns/createAppUser";
 import { deleteAppUser } from "@/fns/deleteAppUser";
 import { updateAppUser } from "@/fns/updateAppUser";
 import { PERMISSIONS } from "@/lib/permissions";
+import { extractErrorMessage } from "@/lib/extractErrorMessage";
+import { describeUserError } from "@/lib/userConflicts";
 import { useQueryClient } from "@tanstack/react-query";
 import { APP_ROLES, type RevokeTarget } from "@/components/admin/users/userRoles";
 import { CreateUserDialog } from "@/components/admin/users/CreateUserDialog";
@@ -63,6 +66,7 @@ export const Route = createFileRoute("/admin/settings/users")({ component: Users
  */
 function UsersPage() {
   const { t } = useI18n();
+  const { user: signedInUser } = useAuth();
   const permissions = usePermissions();
   const canRead = permissions.can(PERMISSIONS.USERS_READ);
   const canGrant = permissions.canAny([PERMISSIONS.USERS_CREATE, PERMISSIONS.USERS_UPDATE]);
@@ -243,7 +247,7 @@ function UsersPage() {
       setRevokeTarget(null);
     } catch (error) {
       toast.error(t("users.actionError"), {
-        description: error instanceof Error ? error.message : undefined,
+        description: describeUserError(extractErrorMessage(error), t),
       });
     }
   }
@@ -253,7 +257,7 @@ function UsersPage() {
       toast.success(t("users.statusUpdated"));
     } catch (error) {
       toast.error(t("users.actionError"), {
-        description: error instanceof Error ? error.message : undefined,
+        description: describeUserError(extractErrorMessage(error), t),
       });
     }
   }
@@ -274,7 +278,7 @@ function UsersPage() {
       await refetchUsers();
     } catch (error) {
       toast.error(t("users.actionError"), {
-        description: error instanceof Error ? error.message : undefined,
+        description: describeUserError(extractErrorMessage(error), t),
       });
     } finally {
       setDeletePending(false);
@@ -455,6 +459,7 @@ function UsersPage() {
       <AssignTenantsDialog target={assignTarget} close={() => setAssignTarget(null)} />
       <EditUserDialog
         user={editTarget}
+        signedInUserId={signedInUser?.id ?? null}
         // `undefined` here means "not loaded yet / query errored"; `[]` means
         // "loaded, and this user genuinely has no links" — and the two must
         // stay distinguishable (see EditUserDialog's assignedTenantIds prop).

@@ -21,11 +21,13 @@ import { I18nProvider } from "@/i18n/provider";
 
 const mocks = vi.hoisted(() => ({
   deleteUser: vi.fn(),
+  updateUser: vi.fn(),
   refetch: vi.fn(),
   can: vi.fn(),
   roles: [] as string[],
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  userTenantsData: new Map<string, string[]>(),
   tenantUsers: [] as Array<{
     id: string;
     username: string;
@@ -51,6 +53,7 @@ const mocks = vi.hoisted(() => ({
     is_active: true,
     tenant_id: null,
     roles: ["accountant"],
+    is_company_owner: false,
   },
 }));
 
@@ -76,7 +79,10 @@ vi.mock("@tanstack/react-query", async (original) => ({
 }));
 vi.mock("@/fns/deleteAppUser", () => ({ deleteAppUser: mocks.deleteUser }));
 vi.mock("@/fns/createAppUser", () => ({ createAppUser: vi.fn() }));
-vi.mock("@/fns/updateAppUser", () => ({ updateAppUser: vi.fn() }));
+vi.mock("@/fns/updateAppUser", () => ({ updateAppUser: mocks.updateUser }));
+vi.mock("@/auth/AuthProvider", () => ({
+  useAuth: () => ({ user: { id: "admin-1" } }),
+}));
 vi.mock("@/hooks/usePermissions", () => ({
   usePermissions: () => ({
     can: mocks.can,
@@ -91,7 +97,7 @@ vi.mock("@/hooks/useTenants", () => ({
   useTenants: () => ({ data: { items: mocks.tenantList } }),
 }));
 vi.mock("@/hooks/useUserTenants", () => ({
-  useUserTenants: () => ({ data: new Map(), refetch: vi.fn() }),
+  useUserTenants: () => ({ data: mocks.userTenantsData, refetch: vi.fn() }),
   useSetUserTenants: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 vi.mock("@/hooks/useUsers", () => ({
@@ -115,7 +121,31 @@ vi.mock("@/hooks/useUsers", () => ({
   useSetUserTenant: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 vi.mock("@/components/admin/AssignTenantsDialog", () => ({ AssignTenantsDialog: () => null }));
-vi.mock("@/components/admin/TenantMultiSelect", () => ({ TenantMultiSelect: () => null }));
+vi.mock("@/components/admin/TenantMultiSelect", async () => {
+  const React = await import("react");
+  return {
+    TenantMultiSelect: ({
+      disabled,
+      onChange,
+    }: {
+      disabled?: boolean;
+      onChange: (ids: string[]) => void;
+    }) =>
+      React.createElement(
+        "div",
+        { "data-testid": "tenant-multi-select", "data-disabled": String(Boolean(disabled)) },
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            disabled: Boolean(disabled),
+            onClick: () => onChange(["tenant-99"]),
+          },
+          "select-tenant",
+        ),
+      ),
+  };
+});
 vi.mock("@/components/admin/TenantPicker", () => ({ TenantPicker: () => null }));
 vi.mock("@/components/ui/sonner", () => ({ Toaster: () => null }));
 vi.mock("sonner", () => ({
@@ -172,11 +202,24 @@ beforeEach(() => {
   mocks.can.mockReset().mockReturnValue(true);
   mocks.roles = ["admin"];
   mocks.deleteUser.mockReset();
+  mocks.updateUser.mockReset();
   mocks.refetch.mockReset().mockResolvedValue(undefined);
   mocks.toastSuccess.mockReset();
   mocks.toastError.mockReset();
+  mocks.userTenantsData = new Map();
   mocks.tenantUsers = [];
   mocks.tenantList = [];
+  mocks.user = {
+    id: "user-1",
+    username: "sara",
+    display_name: "Sara Accountant",
+    email: "sara@example.com",
+    phone: "",
+    is_active: true,
+    tenant_id: null,
+    roles: ["accountant"],
+    is_company_owner: false,
+  };
 });
 
 afterEach(() => {
@@ -205,6 +248,54 @@ describe("users settings screen", () => {
       (input) => (input as HTMLInputElement).value,
     );
     expect(values).toEqual(expect.arrayContaining(["sara", "Sara Accountant", "sara@example.com"]));
+  });
+
+  it("disables tenant assignment and omits tenantIds when another admin edits the primary owner", async () => {
+    mocks.user = {
+      id: "owner-1",
+      username: "owner",
+      display_name: "Company Owner",
+      email: "owner@example.com",
+      phone: "",
+      is_active: true,
+      tenant_id: null,
+      roles: ["admin"],
+      is_company_owner: true,
+    };
+    mocks.userTenantsData = new Map([["owner-1", ["tenant-1"]]]);
+    mocks.updateUser.mockResolvedValue({ updated: true });
+
+    mount();
+    await settle();
+
+    await clickLabel(en["common.edit"]);
+
+    const selector = document.querySelector('[data-testid="tenant-multi-select"]');
+    expect(selector?.getAttribute("data-disabled")).toBe("true");
+    const selectorButton = selector?.querySelector("button") as HTMLButtonElement | null;
+    expect(selectorButton?.disabled).toBe(true);
+
+    const inputs = [...document.querySelectorAll('[role="dialog"] input')] as HTMLInputElement[];
+    const displayNameInput = inputs.find((input) => input.value === "Company Owner");
+    if (!displayNameInput) throw new Error("displayName input not found");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(displayNameInput, "Updated Owner");
+      displayNameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+
+    await act(async () => lastButton(en["common.save"]).click());
+    await settle();
+
+    expect(mocks.updateUser).toHaveBeenCalledTimes(1);
+    const payload = mocks.updateUser.mock.calls[0]?.[0] as { data: Record<string, unknown> };
+    expect(payload.data).toEqual({
+      userId: "owner-1",
+      displayName: "Updated Owner",
+    });
+    expect("tenantIds" in payload.data).toBe(false);
+    expect("tenantId" in payload.data).toBe(false);
   });
 
   it("opens the create form for the managerial tab", async () => {

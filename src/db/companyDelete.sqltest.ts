@@ -147,6 +147,10 @@ describe("two-phase company deletion (migrations 346, 347)", () => {
   test("deletes an empty suspended company, its users and rows; keeps audit history and company B", async () => {
     await withRollback(async (client) => {
       const { A, B } = await seedTwoCompanies(client, { statusA: "suspended" });
+      await client.query(
+        `update public.profiles set is_company_owner = true where id = $1 and company_id = $2`,
+        [A.users.admin.id, A.id],
+      );
       const { name_en } = await companyNames(client, A.id);
       // D8: the subscription immutability trigger must yield to the delete.
       await client.query(

@@ -8,6 +8,7 @@ import { requireRequestCompany } from "@/company/requestCompany.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { authErrorMessage } from "@/lib/authErrorMessage";
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { normalisePhoneForSave } from "@/lib/phoneConflicts.server";
 import { signOutAuthUser, updateAuthUserById } from "@/platform/authAdmin.server";
@@ -111,6 +112,75 @@ async function writeAuthWithPassword(
   return { cleanupFailed: written.revokeFailed };
 }
 
+/** يطبّع البريد الإلكتروني للمقارنة بين القيمة المرسلة والمخزّنة. */
+function normalizeEmail(value: string | null | undefined): string | null {
+  return value?.trim().toLowerCase() || null;
+}
+
+/** يطبّع رقم الهاتف للمقارنة بين القيمة المرسلة والمخزّنة. */
+function normalizePhone(value: string | null | undefined): string | null {
+  return value?.trim() || null;
+}
+
+/**
+ * يتحقق مما إذا كان الطلب يحاول تغيير أي من بيانات دخول المستخدم (كلمة المرور أو
+ * اسم المستخدم أو البريد أو الجوال) مقارنةً بالقيم المخزّنة حاليًا.
+ */
+function ownerCredentialChangeRequested(
+  data: {
+    password?: string;
+    username?: string;
+    email?: string | null;
+    phone?: string | null;
+  },
+  current: {
+    username: string | null;
+    email: string | null;
+    phone: string | null;
+  },
+): boolean {
+  if (data.password !== undefined) return true;
+  if (data.username !== undefined && data.username !== current.username) return true;
+  if (data.email !== undefined && normalizeEmail(data.email) !== normalizeEmail(current.email)) {
+    return true;
+  }
+  if (data.phone !== undefined && normalizePhone(data.phone) !== normalizePhone(current.phone)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * يزيل حقول الدخول غير المتغيّرة (اسم المستخدم والبريد والجوال) عند تعديل غير
+ * المالك لملف المالك الأساسي، حتى لا يعيد حفظ النموذج كتابتها في GoTrue أو الملف الشخصي.
+ */
+function stripUnchangedOwnerCredentials<
+  T extends {
+    username?: string;
+    email?: string | null;
+    phone?: string | null;
+  },
+>(
+  data: T,
+  current: {
+    username: string | null;
+    email: string | null;
+    phone: string | null;
+  },
+): T {
+  const next = { ...data };
+  if (next.username !== undefined && next.username === current.username) {
+    delete next.username;
+  }
+  if (next.email !== undefined && normalizeEmail(next.email) === normalizeEmail(current.email)) {
+    delete next.email;
+  }
+  if (next.phone !== undefined && normalizePhone(next.phone) === normalizePhone(current.phone)) {
+    delete next.phone;
+  }
+  return next;
+}
+
 export const updateAppUser = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) => parseServerInput(schema, data))
@@ -124,20 +194,37 @@ export const updateAppUser = createServerFn({ method: "POST" })
     const company = requireRequestCompany();
     const db = companyClient(company.id);
 
-    // The profile's current tenant link is read once, before any durable
-    // write: it decides both which tenant the phone-conflict check excludes
-    // and which tenant the contact sync targets when this request does not
-    // move the link itself. Skipped when neither needs it.
-    let currentTenantId: string | null = null;
-    if (data.phone !== undefined || data.tenantId === undefined) {
-      const currentProfile = await db
-        .from("profiles")
-        .select("tenant_id")
-        .eq("id", data.userId)
-        .single();
-      if (currentProfile.error) throw new Error(currentProfile.error.message);
-      currentTenantId = currentProfile.data.tenant_id;
+    // The profile's current state is read once, before any durable write: it
+    // enforces primary-owner protection, decides which tenant the
+    // phone-conflict check excludes, and supplies the contact-sync target when
+    // this request does not move the portal link itself.
+    let updateData = data;
+    const needsRoleChangeCheck = data.role != null && data.role !== "admin";
+    const currentProfile = await db
+      .from("profiles")
+      .select("tenant_id, is_company_owner, username, email, phone")
+      .eq("id", data.userId)
+      .single();
+    if (currentProfile.error) throw new Error(currentProfile.error.message);
+    if (currentProfile.data.is_company_owner) {
+      if (needsRoleChangeCheck) {
+        throw new Error(COMPANY_OWNER_PROTECTED);
+      }
+      if (context.userId !== data.userId) {
+        const tenantIdChanged =
+          data.tenantId !== undefined && data.tenantId !== currentProfile.data.tenant_id;
+        const tenantIdsSent = data.tenantIds !== undefined;
+        if (
+          tenantIdChanged ||
+          tenantIdsSent ||
+          ownerCredentialChangeRequested(data, currentProfile.data)
+        ) {
+          throw new Error(COMPANY_OWNER_PROTECTED);
+        }
+        updateData = stripUnchangedOwnerCredentials(data, currentProfile.data);
+      }
     }
+    const currentTenantId = currentProfile.data.tenant_id;
 
     // `undefined` means "the form did not send this field"; an empty string
     // means "the admin cleared it". Only the second should null the column.
@@ -151,9 +238,10 @@ export const updateAppUser = createServerFn({ method: "POST" })
     // and only falls back to the profile's current tenant_id when tenantId
     // was not part of this request at all.
     let phone: string | null | undefined;
-    if (data.phone !== undefined) {
-      const excludeTenantId = data.tenantId !== undefined ? data.tenantId : currentTenantId;
-      phone = await normalisePhoneForSave(data.phone, data.userId, excludeTenantId);
+    if (updateData.phone !== undefined) {
+      const excludeTenantId =
+        updateData.tenantId !== undefined ? updateData.tenantId : currentTenantId;
+      phone = await normalisePhoneForSave(updateData.phone, updateData.userId, excludeTenantId);
     }
 
     /*
@@ -162,17 +250,18 @@ export const updateAppUser = createServerFn({ method: "POST" })
      * helper below derives from the user id — a sent email only signals that
      * the account's address changed, and is what the helper replaces.
      */
-    const realEmail = data.email && data.email.length ? data.email.toLowerCase() : null;
+    const realEmail =
+      updateData.email && updateData.email.length ? updateData.email.toLowerCase() : null;
 
     // Before any auth write: a re-link refused by migration 224 after the email
     // or password had already changed would fail the save yet keep the new
     // credentials. The unique index still catches a concurrent re-link.
-    if (data.tenantId) {
+    if (updateData.tenantId) {
       const linked = await db
         .from("profiles")
         .select("id")
-        .eq("tenant_id", data.tenantId)
-        .neq("id", data.userId)
+        .eq("tenant_id", updateData.tenantId)
+        .neq("id", updateData.userId)
         .limit(1);
       if (linked.error) throw new Error(linked.error.message);
       if (linked.data?.length) throw new Error(TENANT_ALREADY_HAS_ACCOUNT);
@@ -180,41 +269,49 @@ export const updateAppUser = createServerFn({ method: "POST" })
 
     // Same reason: a taken username used to be refused by the profile write
     // below, after the login's email and password had already been changed.
-    if (data.username) await assertUsernameAvailable(data.username, data.userId);
+    if (updateData.username) await assertUsernameAvailable(updateData.username, updateData.userId);
 
     const authUpdates: { email?: string; password?: string; user_metadata?: object } = {};
     // The real address goes in here only as the change signal; the helper
     // converts it into the account's synthetic address before GoTrue sees it,
     // so no admin edit can leave a real deliverable address as a login.
     if (realEmail) authUpdates.email = realEmail;
-    if (data.password) authUpdates.password = data.password;
-    if (data.username || data.displayName) {
+    if (updateData.password) authUpdates.password = updateData.password;
+    if (updateData.username || updateData.displayName) {
       authUpdates.user_metadata = {
-        ...(data.username ? { username: data.username } : {}),
-        ...(data.displayName ? { display_name: data.displayName } : {}),
+        ...(updateData.username ? { username: updateData.username } : {}),
+        ...(updateData.displayName ? { display_name: updateData.displayName } : {}),
       };
     }
     let cleanupFailed = false;
-    if (data.password) {
-      ({ cleanupFailed } = await writeAuthWithPassword(db, data.userId, authUpdates, realEmail));
+    if (updateData.password) {
+      ({ cleanupFailed } = await writeAuthWithPassword(
+        db,
+        updateData.userId,
+        authUpdates,
+        realEmail,
+      ));
     } else if (Object.keys(authUpdates).length) {
-      const authRes = await updateAuthUserById(data.userId, authUpdates);
+      const authRes = await updateAuthUserById(updateData.userId, authUpdates);
       if (authRes.error) await throwAuthUpdateError(authRes.error, realEmail);
     }
 
     const profileUpdates: TablesUpdate<"profiles"> = {};
-    if (data.username) profileUpdates.username = data.username;
-    if (data.displayName) profileUpdates.display_name = data.displayName;
+    if (updateData.username) profileUpdates.username = updateData.username;
+    if (updateData.displayName) profileUpdates.display_name = updateData.displayName;
     if (realEmail) profileUpdates.email = realEmail;
     if (phone !== undefined) profileUpdates.phone = phone;
     // `undefined` means the form did not send the field; `null` means the admin
     // cleared the portal link, and only the second should write.
-    if (data.tenantId !== undefined) profileUpdates.tenant_id = data.tenantId;
+    if (updateData.tenantId !== undefined) profileUpdates.tenant_id = updateData.tenantId;
     if (Object.keys(profileUpdates).length) {
-      const profileRes = await db.from("profiles").update(profileUpdates).eq("id", data.userId);
+      const profileRes = await db
+        .from("profiles")
+        .update(profileUpdates)
+        .eq("id", updateData.userId);
       if (profileRes.error) {
         if (isUsernameConflict(profileRes.error)) {
-          throw usernameTakenError(data.username!);
+          throw usernameTakenError(updateData.username!);
         }
         // A duplicate real address inside the company is refused by
         // `profiles_company_email_lower_idx`; explained rather than raw.
@@ -305,15 +402,15 @@ export const updateAppUser = createServerFn({ method: "POST" })
       p_entity_id: data.userId,
       p_before: null,
       p_after: {
-        username: data.username ?? null,
-        display_name: data.displayName ?? null,
+        username: updateData.username ?? null,
+        display_name: updateData.displayName ?? null,
         email: realEmail ?? null,
         phone: phone ?? null,
-        password_changed: Boolean(data.password),
+        password_changed: Boolean(updateData.password),
         ...(cleanupFailed ? { cleanup_failed: true } : {}),
-        role: data.role ?? null,
-        tenant_id: data.tenantId ?? null,
-        tenant_ids: data.tenantIds ?? null,
+        role: updateData.role ?? null,
+        tenant_id: updateData.tenantId ?? null,
+        tenant_ids: updateData.tenantIds ?? null,
       },
       p_result: "success",
       p_error_code: null,
@@ -326,11 +423,12 @@ export const updateAppUser = createServerFn({ method: "POST" })
     // the portal flag above, this runs after the save has landed, so a failure
     // is returned as `tenantContactSynced: false` for the UI to warn about
     // rather than failing a call whose writes all succeeded.
-    const effectiveTenantId = data.tenantId !== undefined ? data.tenantId : currentTenantId;
+    const effectiveTenantId =
+      updateData.tenantId !== undefined ? updateData.tenantId : currentTenantId;
     let tenantContactSynced = true;
     if (effectiveTenantId) {
       const contactSync = await syncTenantContact(effectiveTenantId, {
-        email: data.email ? data.email.toLowerCase() : undefined,
+        email: updateData.email ? updateData.email.toLowerCase() : undefined,
         phone: phone ?? undefined,
       });
       if (!contactSync.synced) {

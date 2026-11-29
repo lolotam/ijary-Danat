@@ -328,11 +328,11 @@ $$;
  * Under the user lock: the attempt's own reservation (and its write permit)
  * is dropped and replaced by the 2-minute hold. When the reservation already
  * belongs to a newer attempt, nothing is touched, so this caller never
- * deletes a newer lease or puts an unrelated hold on it. An expired lease the
- * attempt still names is dropped and records no hold, as in finalize (350).
- * It answers false (skip the session sweep) only when a newer write holds a
- * live lease on the platform side; otherwise true, so the caller still signs
- * out sessions that may sit on a password GoTrue did change (fail closed).
+ * deletes a newer lease or puts an unrelated hold on it. A lease the attempt
+ * still names gets the hold even when it already expired: a GoTrue request
+ * the app stopped waiting for may still land, and nothing replaced it, so the
+ * hold is the only fence against it. The answer is informational only: the
+ * caller signs out sessions after every ambiguous write (fail closed).
  */
 create or replace function public.record_password_reset_ambiguous(
   p_user_id uuid,
@@ -346,20 +346,15 @@ set search_path = public
 as $$
 declare
   v_company uuid := public.password_reset_scope_company(p_company_id);
-  v_live boolean;
 begin
   if v_company is null then
     return false;
   end if;
   perform public.lock_password_reset_user(p_user_id);
   delete from public.password_reset_inflight i
-   where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id
-  returning i.reserved_until > clock_timestamp() into v_live;
-  if v_live is null then
+   where i.company_id = v_company and i.user_id = p_user_id and i.owner_id = p_attempt_id;
+  if not found then
     return false;
-  end if;
-  if not v_live then
-    return not public.platform_password_write_busy(p_user_id);
   end if;
   -- Stamped after the lock, on the clock the hold readers use: the default
   -- `now()` is the transaction start, which may be before the lock wait.

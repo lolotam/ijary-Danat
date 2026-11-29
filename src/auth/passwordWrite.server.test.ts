@@ -169,37 +169,37 @@ describe("writePasswordUnderReservation", () => {
       label: "refused",
       hold: false as StepAnswer | StepAnswer[],
       logged: "PASSWORD_HOLD_REFUSED",
-      sweeps: 0,
     },
     {
       label: "failed twice",
       hold: [new Error("connection reset"), new Error("connection reset")],
       logged: "PASSWORD_HOLD_FAILED",
-      sweeps: 1,
     },
     {
       // The first call may have committed before its answer was lost.
       label: "lost and then answered false on the retry",
       hold: [new Error("connection reset"), false],
       logged: "PASSWORD_HOLD_FAILED",
-      sweeps: 1,
     },
-  ])("sweeps $sweeps time(s) when the hold was $label", async ({ hold, logged, sweeps }) => {
-    const { store } = fakeStore({ hold });
-    const signOutOnAmbiguous = vi.fn(async () => ({ error: null }));
+  ])(
+    "still sweeps the sessions and logs $logged when the hold was $label",
+    async ({ hold, logged }) => {
+      const { store } = fakeStore({ hold });
+      const signOutOnAmbiguous = vi.fn(async () => ({ error: null }));
 
-    await expect(
-      writePasswordUnderReservation(
-        store,
-        async () => {
-          throw new Error("fetch failed");
-        },
-        { scope: "t", signOutOnAmbiguous },
-      ),
-    ).resolves.toEqual({ kind: "ambiguous" });
-    expect(signOutOnAmbiguous).toHaveBeenCalledTimes(sweeps);
-    expect(loggedLines()).toContain(`[t] ${logged}`);
-  });
+      await expect(
+        writePasswordUnderReservation(
+          store,
+          async () => {
+            throw new Error("fetch failed");
+          },
+          { scope: "t", signOutOnAmbiguous },
+        ),
+      ).resolves.toEqual({ kind: "ambiguous" });
+      expect(signOutOnAmbiguous).toHaveBeenCalledTimes(1);
+      expect(loggedLines()).toContain(`[t] ${logged}`);
+    },
+  );
 
   it("keeps the ambiguous answer and logs SESSION_REVOKE_FAILED when the sweep fails", async () => {
     const { store } = fakeStore();

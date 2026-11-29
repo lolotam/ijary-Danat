@@ -20,6 +20,7 @@ import {
 const mocks = vi.hoisted(() => ({
   sendResetCodeEmail: vi.fn(),
   sendResetCodeWhatsApp: vi.fn(),
+  prepareResetCodeWhatsApp: vi.fn(),
   updateAuthUserById: vi.fn(),
   cleanUpAfterReset: vi.fn(),
   auditAmbiguousReset: vi.fn(),
@@ -50,7 +51,12 @@ vi.mock("@/fns/passwordResetSenders.server", () => ({
     await db.rpc("refund_whatsapp_quota", { p_month: month });
   },
   sendResetCodeEmail: mocks.sendResetCodeEmail,
-  sendResetCodeWhatsApp: mocks.sendResetCodeWhatsApp,
+  // The prepared sender forwards to the mock with the same arguments, so the
+  // assertions read as before the message was prepared ahead of the quota.
+  prepareResetCodeWhatsApp: (route: unknown, delivery: unknown) => {
+    mocks.prepareResetCodeWhatsApp(route, delivery);
+    return () => mocks.sendResetCodeWhatsApp(route, delivery);
+  },
 }));
 vi.mock("@/fns/passwordResetAccount.server", () => ({
   cleanUpAfterReset: mocks.cleanUpAfterReset,
@@ -219,6 +225,21 @@ describe("sendResetCode WhatsApp quota", () => {
 
     expect(codeState.whatsappRefundMonths).toEqual([]);
     expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "DELIVERY_FAILED" });
+  });
+
+  it("charges no quota when the WhatsApp message cannot be prepared", async () => {
+    mocks.prepareResetCodeWhatsApp.mockImplementationOnce(() => {
+      throw new Error("template binding missing");
+    });
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+
+    await sendResetCode(contextFor(), { requestId: started.requestId, channel: "whatsapp" });
+
+    expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
+    expect(codeState.whatsappReserved).toBe(0);
+    expect(codeState.whatsappRefundMonths).toEqual([]);
+    expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "SEND_STEP_FAILED" });
   });
 });
 

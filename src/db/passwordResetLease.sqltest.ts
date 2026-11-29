@@ -18,7 +18,7 @@ import {
 import { closePool, withRollback } from "@/db/testDb";
 
 /**
- * الانتظار لا يُسجَّل إلا لحجز حيّ، واستهلاك ينتظر خلف 'reset' يُختم بعده فتبقى إعادة فتحه
+ * الانتظار يُسجَّل لحجز المحاولة نفسها حتى بعد انتهائه، واستهلاك ينتظر خلف 'reset' يُختم بعده فتبقى إعادة فتحه
  * ممكنة، والدوال التي تقرأ الحجوزات بعد القفل متقلّبة فتقرأ لقطة ما بعده (migrations 348-350).
  */
 
@@ -77,59 +77,60 @@ async function recordPlatformAmbiguous(
   return row.held;
 }
 
-describe("an ambiguous hold needs a live lease (348, 349)", () => {
-  test("an expired company lease with no newer write starts no hold but still asks for the sweep", async () => {
-    await withRollback(async (client) => {
-      const { A } = await seedTwoCompanies(client);
-      const user = A.users.admin.id;
-      const attempt = await reserveWriteAs(client, A.id, user);
-      await expireLease(client, "password_reset_inflight", user);
+/** جانب واحد من الحجز: كيف يُحجز وكيف تُسجَّل نتيجته الغامضة. */
+interface LeaseScope {
+  side: string;
+  table: "password_reset_inflight" | "platform_password_reset_inflight";
+  reserve: (client: PoolClient, companyId: string, userId: string) => Promise<string | null>;
+  ambiguous: (
+    client: PoolClient,
+    companyId: string,
+    userId: string,
+    attempt: string | null,
+  ) => Promise<boolean>;
+}
 
-      expect(await recordAmbiguousAs(client, A.id, user, attempt)).toBe(true);
-      expect(await leaseState(client, user)).toEqual({ company: 0, platform: 0, holds: 0 });
-    });
-  });
+const COMPANY_SIDE: LeaseScope = {
+  side: "company",
+  table: "password_reset_inflight",
+  reserve: reserveWriteAs,
+  ambiguous: recordAmbiguousAs,
+};
 
-  test("an expired platform lease with no newer write starts no hold but still asks for the sweep", async () => {
-    await withRollback(async (client) => {
-      const { A } = await seedTwoCompanies(client);
-      const user = A.users.admin.id;
-      await addPlatformAdmin(client, user);
-      const attempt = await reservePlatformAs(client, user);
-      await expireLease(client, "platform_password_reset_inflight", user);
+const PLATFORM_SIDE: LeaseScope = {
+  side: "platform",
+  table: "platform_password_reset_inflight",
+  reserve: (client, _companyId, userId) => reservePlatformAs(client, userId),
+  ambiguous: (client, _companyId, userId, attempt) =>
+    recordPlatformAmbiguous(client, userId, attempt),
+};
 
-      expect(await recordPlatformAmbiguous(client, user, attempt)).toBe(true);
-      expect(await leaseState(client, user)).toEqual({ company: 0, platform: 0, holds: 0 });
-    });
-  });
+describe("an ambiguous answer fences the attempt's own lease, live or expired (348, 349)", () => {
+  test.each([
+    { own: COMPANY_SIDE, other: null },
+    { own: PLATFORM_SIDE, other: null },
+    { own: COMPANY_SIDE, other: PLATFORM_SIDE },
+    { own: PLATFORM_SIDE, other: COMPANY_SIDE },
+  ])(
+    "an expired $own.side lease still starts the hold (newer write on the other side: $other.side)",
+    async ({ own, other }) => {
+      await withRollback(async (client) => {
+        const { A } = await seedTwoCompanies(client);
+        const user = A.users.admin.id;
+        await addPlatformAdmin(client, user);
+        const attempt = await own.reserve(client, A.id, user);
+        await expireLease(client, own.table, user);
+        if (other) expect(await other.reserve(client, A.id, user)).not.toBeNull();
 
-  test("a newer platform write makes an older company attempt's hold refuse", async () => {
-    await withRollback(async (client) => {
-      const { A } = await seedTwoCompanies(client);
-      const user = A.users.admin.id;
-      await addPlatformAdmin(client, user);
-      const older = await reserveWriteAs(client, A.id, user);
-      await expireLease(client, "password_reset_inflight", user);
-      expect(await reservePlatformAs(client, user)).not.toBeNull();
-
-      expect(await recordAmbiguousAs(client, A.id, user, older)).toBe(false);
-      expect(await leaseState(client, user)).toEqual({ company: 0, platform: 1, holds: 0 });
-    });
-  });
-
-  test("a newer company write makes an older platform attempt's hold refuse", async () => {
-    await withRollback(async (client) => {
-      const { A } = await seedTwoCompanies(client);
-      const user = A.users.admin.id;
-      await addPlatformAdmin(client, user);
-      const older = await reservePlatformAs(client, user);
-      await expireLease(client, "platform_password_reset_inflight", user);
-      expect(await reserveWriteAs(client, A.id, user)).not.toBeNull();
-
-      expect(await recordPlatformAmbiguous(client, user, older)).toBe(false);
-      expect(await leaseState(client, user)).toEqual({ company: 1, platform: 0, holds: 0 });
-    });
-  });
+        expect(await own.ambiguous(client, A.id, user, attempt)).toBe(true);
+        expect(await leaseState(client, user)).toEqual({
+          company: other === COMPANY_SIDE ? 1 : 0,
+          platform: other === PLATFORM_SIDE ? 1 : 0,
+          holds: 1,
+        });
+      });
+    },
+  );
 });
 
 /** طريقة استهلاك واحدة وإعادة فتحها، لكل نوع من بيانات الاستعادة. */

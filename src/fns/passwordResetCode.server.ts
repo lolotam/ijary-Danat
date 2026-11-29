@@ -32,7 +32,7 @@ import {
   refundResetWhatsAppQuota,
   reserveResetWhatsAppQuota,
   sendResetCodeEmail,
-  sendResetCodeWhatsApp,
+  prepareResetCodeWhatsApp,
 } from "@/fns/passwordResetSenders.server";
 import { companyPasswordWriteStore } from "@/fns/passwordWriteStore.server";
 import { brandNameFor } from "@/fns/publicBranding";
@@ -354,6 +354,8 @@ async function claimOrRefund(
  * is reserved before the claim for that reason, and handed back to the month
  * it was charged to when the claim is lost to a concurrent request or refused
  * because a password write of the user is in flight (nothing is sent then).
+ * The WhatsApp message (branding, template binding) is prepared before the
+ * quota is reserved, so a failure there charges nothing.
  */
 async function deliverIfAllowed(
   db: SupabaseClient<Database>,
@@ -377,14 +379,22 @@ async function deliverIfAllowed(
     return profile ? "CHANNEL_UNAVAILABLE" : "ACCOUNT_UNAVAILABLE";
   }
 
-  const usesQuota = channel === "whatsapp" && Boolean(channels.whatsapp);
-  const quotaMonth = usesQuota ? await reserveResetWhatsAppQuota(db) : null;
-  if (usesQuota && !quotaMonth) {
+  const code = generateResetCode();
+  const sendWhatsApp =
+    channel === "whatsapp" && channels.whatsapp
+      ? prepareResetCodeWhatsApp(channels.whatsapp, {
+          to: destination.address,
+          locale: profile.locale,
+          code,
+          senderName: brandNameFor(await readPublicBranding(), profile.locale),
+        })
+      : null;
+  const quotaMonth = sendWhatsApp ? await reserveResetWhatsAppQuota(db) : null;
+  if (sendWhatsApp && !quotaMonth) {
     await claimSkippedSend(db, row, channel);
     return "WHATSAPP_QUOTA_REACHED";
   }
 
-  const code = generateResetCode();
   const claim = await claimOrRefund(
     db,
     () => claimSend(db, row, channel, hashResetCode(row.id, code)),
@@ -400,14 +410,8 @@ async function deliverIfAllowed(
         locale: profile.locale,
         code,
       });
-    } else if (channels.whatsapp) {
-      const branding = await readPublicBranding();
-      await sendResetCodeWhatsApp(channels.whatsapp, {
-        to: destination.address,
-        locale: profile.locale,
-        code,
-        senderName: brandNameFor(branding, profile.locale),
-      });
+    } else if (sendWhatsApp) {
+      await sendWhatsApp();
     }
     return null;
   } catch (error) {

@@ -22,7 +22,7 @@ const {
   refundResetWhatsAppQuota,
   reserveResetWhatsAppQuota,
   sendResetCodeEmail,
-  sendResetCodeWhatsApp,
+  prepareResetCodeWhatsApp,
 } = await import("@/fns/passwordResetSenders.server");
 const { buildIngestRow } = await import("@/fns/evolutionIngestRow");
 const { RESET_CODE_REDACTED_BODY } = await import("@/lib/passwordResetCodeTemplates");
@@ -90,7 +90,7 @@ describe("sendResetCodeEmail", () => {
   });
 });
 
-describe("sendResetCodeWhatsApp", () => {
+describe("prepareResetCodeWhatsApp", () => {
   const evolution = {
     provider: "evolution_api" as const,
     config: {},
@@ -100,7 +100,7 @@ describe("sendResetCodeWhatsApp", () => {
   const whatsapp = { ...DELIVERY, to: "51234567", senderName: "دانات" };
 
   it("sends the spec text through the connected Evolution session", async () => {
-    await sendResetCodeWhatsApp(evolution, whatsapp);
+    await prepareResetCodeWhatsApp(evolution, whatsapp)();
 
     expect(mocks.sendWithEvolution).toHaveBeenCalledWith(
       {
@@ -124,7 +124,7 @@ describe("sendResetCodeWhatsApp", () => {
       });
     });
 
-    await sendResetCodeWhatsApp(evolution, whatsapp);
+    await prepareResetCodeWhatsApp(evolution, whatsapp)();
 
     expect(echoRow).toMatchObject({ body: RESET_CODE_REDACTED_BODY, from_me: true });
     expect(JSON.stringify(echoRow)).not.toContain(DELIVERY.code);
@@ -133,7 +133,28 @@ describe("sendResetCodeWhatsApp", () => {
   it("scrubs the code from a provider error", async () => {
     mocks.sendWithEvolution.mockRejectedValue(new Error("bad body 042913"));
 
-    await expect(sendResetCodeWhatsApp(evolution, whatsapp)).rejects.toThrow("bad body [code]");
+    await expect(prepareResetCodeWhatsApp(evolution, whatsapp)()).rejects.toThrow(
+      "bad body [code]",
+    );
+  });
+
+  it("refuses an unmapped Cloud template before any provider call", () => {
+    const cloud = {
+      provider: "whatsapp_cloud_api" as const,
+      config: {},
+      from: null,
+      mapping: {
+        allow_freeform: null,
+        provider_language_code: null,
+        provider_param_keys: null,
+        provider_template_name: null,
+        twilio_content_sid: null,
+        twilio_variable_keys: null,
+      },
+    };
+
+    expect(() => prepareResetCodeWhatsApp(cloud, whatsapp)).toThrow(/No approved Meta template/);
+    expect(mocks.sendWithWhatsApp).not.toHaveBeenCalled();
   });
 });
 

@@ -136,46 +136,57 @@ export async function refundResetWhatsAppQuota(
 }
 
 /**
- * يرسل رمز الاستعادة على واتساب عبر مزوّد الشركة المفعّل.
+ * يجهّز رسالة رمز الاستعادة على واتساب لمزوّد الشركة المفعّل، ويعيد دالة ترسلها.
  *
- * The month's quota is reserved by the caller first
- * (`reserveResetWhatsAppQuota`), before the claim writes the new hash.
+ * Everything that can fail before the provider is contacted (an invalid
+ * Cloud template binding) fails here, so the caller prepares the message
+ * before it reserves the month's quota (`reserveResetWhatsAppQuota`) and a
+ * message that never left costs nothing. Errors from either step have the
+ * code scrubbed.
  */
-export async function sendResetCodeWhatsApp(
+export function prepareResetCodeWhatsApp(
   route: WhatsAppResetRoute,
   delivery: ResetCodeDelivery & { senderName: string },
-): Promise<void> {
+): () => Promise<void> {
   const locale = delivery.locale === "en" ? "en" : "ar";
-  try {
-    if (route.provider === "evolution_api") {
-      const body = passwordResetCodeWhatsApp({
-        locale,
-        senderName: delivery.senderName,
-        code: delivery.code,
-      });
-      await sendWithEvolution(
+  if (route.provider === "evolution_api") {
+    const body = passwordResetCodeWhatsApp({
+      locale,
+      senderName: delivery.senderName,
+      code: delivery.code,
+    });
+    return scrubbing(delivery.code, () =>
+      sendWithEvolution(
         { config: route.config, from: route.from, body, to: delivery.to },
         route.instanceName,
-      );
-      return;
-    }
-    const binding = resolveMetaBinding(
-      route.mapping,
-      {
-        code: delivery.code,
-        company_name: delivery.senderName,
-        minutes: String(RESET_CODE_TTL_MINUTES),
-      },
-      locale,
+      ),
     );
-    if (!binding.ok) throw new Error(binding.reason);
-    await sendWithWhatsApp({
-      config: route.config,
-      from: route.from,
-      template: binding.value,
-      to: delivery.to,
-    });
-  } catch (error) {
-    throw scrubbed(error, delivery.code);
   }
+  const binding = resolveMetaBinding(
+    route.mapping,
+    {
+      code: delivery.code,
+      company_name: delivery.senderName,
+      minutes: String(RESET_CODE_TTL_MINUTES),
+    },
+    locale,
+  );
+  if (!binding.ok) throw scrubbed(new Error(binding.reason), delivery.code);
+  const template = binding.value;
+  return scrubbing(delivery.code, () =>
+    sendWithWhatsApp({ config: route.config, from: route.from, template, to: delivery.to }),
+  );
+}
+
+/**
+ * يغلّف إرسالاً بحيث يُعاد رمي خطئه بعد حجب الرمز من رسالته.
+ */
+function scrubbing(code: string, send: () => Promise<unknown>): () => Promise<void> {
+  return async () => {
+    try {
+      await send();
+    } catch (error) {
+      throw scrubbed(error, code);
+    }
+  };
 }

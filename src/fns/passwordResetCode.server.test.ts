@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   loadResetAccountById: vi.fn(),
   sendResetCodeEmail: vi.fn(),
   sendResetCodeWhatsApp: vi.fn(),
+  prepareResetCodeWhatsApp: vi.fn(),
   updateAuthUserById: vi.fn(),
   cleanUpAfterReset: vi.fn(),
   auditAmbiguousReset: vi.fn(),
@@ -48,7 +49,12 @@ vi.mock("@/fns/passwordResetSenders.server", () => ({
     await db.rpc("refund_whatsapp_quota", { p_month: month });
   },
   sendResetCodeEmail: mocks.sendResetCodeEmail,
-  sendResetCodeWhatsApp: mocks.sendResetCodeWhatsApp,
+  // The prepared sender forwards to the mock with the same arguments, so the
+  // assertions read as before the message was prepared ahead of the quota.
+  prepareResetCodeWhatsApp: (route: unknown, delivery: unknown) => {
+    mocks.prepareResetCodeWhatsApp(route, delivery);
+    return () => mocks.sendResetCodeWhatsApp(route, delivery);
+  },
 }));
 vi.mock("@/fns/passwordResetAccount.server", () => ({
   cleanUpAfterReset: mocks.cleanUpAfterReset,

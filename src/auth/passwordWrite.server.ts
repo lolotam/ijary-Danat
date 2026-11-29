@@ -153,35 +153,27 @@ async function issuePermit(
 }
 
 /**
- * يحوّل الحجز إلى فترة الانتظار، ويعيد المحاولة مرة واحدة إن رمى الاستدعاء الأول، ويعيد
- * نتيجته: قُبل، أو رفضته القاعدة (المحاولة لم تعد تملك الحجز)، أو فشل.
+ * يحوّل الحجز إلى فترة الانتظار، ويعيد المحاولة مرة واحدة إن رمى الاستدعاء الأول، ويسجّل
+ * رفض القاعدة أو الفشل برمز ثابت دون أن يرمي.
  *
  * Without the hold a lost answer leaves no ambiguous event, so the code or
  * link could be reused against a password that did change. One retry covers
  * a transient DB blip; after it only a fixed code is logged and the
- * reservation expires on its own. Only "refused" is a positive signal that a
- * newer attempt owns the user, and only the first call's answer can give it;
- * a failure must not be mistaken for it.
+ * reservation expires on its own. A refusal (the reservation already belongs
+ * to a newer attempt) is logged only: the first call may have committed and
+ * deleted the reservation before its answer was lost, so a false retry is
+ * logged as a failure, not a refusal.
  */
-async function holdWithRetry(
-  store: PasswordWriteStore,
-  scope: string,
-): Promise<"held" | "refused" | "failed"> {
+async function holdWithRetry(store: PasswordWriteStore, scope: string): Promise<void> {
   let held: boolean;
   try {
     held = await store.hold();
   } catch {
-    // The first call may have committed and deleted the reservation before
-    // its answer was lost, so a false retry proves nothing: only an answered
-    // first call can be a refusal.
     const retried = await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
-    if (retried) return "held";
     if (retried === false) logStepFailure(scope, "PASSWORD_HOLD_FAILED");
-    return "failed";
+    return;
   }
-  if (held) return "held";
-  logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
-  return "refused";
+  if (!held) logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
 }
 
 /**
@@ -221,10 +213,10 @@ export interface PasswordWriteOptions {
  * is a finalize that found its lease expired when the store needed it to
  * clear the forced-change flag (`finalizeMustOwn`): the password changed but
  * the flag was kept.
- * An ambiguous answer persists the hold first, then sweeps the sessions only
- * when the hold was accepted: a refused hold means a newer attempt owns the
- * user now, and its sessions were opened after its own write; an unknown
- * outcome (the hold threw twice) cannot prove ownership either.
+ * An ambiguous answer persists the hold first, then always sweeps the
+ * sessions, whatever the hold answered: a newer reservation proves only that
+ * another attempt started, not that it wrote or revoked anything, so it can
+ * never stand in for this sweep (fail closed).
  */
 export async function writePasswordUnderReservation(
   store: PasswordWriteStore,
@@ -235,11 +227,8 @@ export async function writePasswordUnderReservation(
   await issuePermit(store, scope, onRejected);
   const outcome = await updatePasswordWithOutcome(run);
   if (outcome.kind === "ambiguous") {
-    const hold = await holdWithRetry(store, scope);
-    // Fail closed: sweep unless the DB said a newer attempt owns the user.
-    if (hold !== "refused" && signOutOnAmbiguous) {
-      await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
-    }
+    await holdWithRetry(store, scope);
+    if (signOutOnAmbiguous) await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
     logStepFailure(scope, "PASSWORD_UPDATE_AMBIGUOUS");
     return { kind: "ambiguous" };
   }

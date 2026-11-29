@@ -14,7 +14,7 @@ const sentryPlugins = process.env.SENTRY_AUTH_TOKEN
   ? [
       sentryTanstackStart({
         org: "lolotam",
-        project: "danat-future",
+        project: "ijary",
         authToken: process.env.SENTRY_AUTH_TOKEN,
         telemetry: false,
       }),

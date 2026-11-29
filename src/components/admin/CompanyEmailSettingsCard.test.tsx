@@ -309,6 +309,64 @@ describe("CompanyEmailSettingsCard", () => {
         expectedRevision: { option: "smtp", resend: 3, smtp: 1 },
       });
     });
+
+    /** يرسم البطاقة بعد حفظ رُفض بتعارض، فيظهر زرّ إعادة التحميل. */
+    async function mountAfterConflict(onReload: CardProps["onReload"]): Promise<void> {
+      mocks.saveCompanyEmailSettings.mockRejectedValueOnce(new Error("EMAIL_SETTINGS_CONFLICT"));
+      mount(RESEND_STATUS, { onReload });
+      await settle();
+      await click(buttonByText("emailSender.saveButton"));
+    }
+
+    it("locks the fields, Save and Test while a reload runs, so no save can start", async () => {
+      let finishReload: (status: EmailSenderStatus) => void = () => undefined;
+      await mountAfterConflict(
+        () =>
+          new Promise((resolve) => {
+            finishReload = resolve;
+          }),
+      );
+      mocks.saveCompanyEmailSettings.mockClear();
+
+      await click(buttonByText("emailSender.reloadSettings"));
+
+      expect(inputById("email-resend-from").disabled).toBe(true);
+      expect(inputById("company-email-test-to").disabled).toBe(true);
+      expect(buttonByText("emailSender.saveButton").disabled).toBe(true);
+      expect(buttonByText("emailSender.reloadSettings").disabled).toBe(true);
+      await act(async () => {
+        container.querySelector("form")?.requestSubmit();
+      });
+      await settle();
+      expect(mocks.saveCompanyEmailSettings).not.toHaveBeenCalled();
+
+      await act(async () => finishReload(RESEND_STATUS));
+      await settle();
+      expect(inputById("email-resend-from").disabled).toBe(false);
+    });
+
+    it("keeps the form and the reload action after a failed reload, with an inline error", async () => {
+      const onReload = vi.fn().mockRejectedValue(new Error("network down"));
+      await mountAfterConflict(onReload);
+
+      await click(buttonByText("emailSender.reloadSettings"));
+      // The route reports the failed refetch while its cached status is kept.
+      render({ status: RESEND_STATUS, failed: true, onReload });
+      await settle();
+
+      expect(inputById("email-resend-from")).not.toBeNull();
+      expect(container.textContent).toContain(dictionaries.ar["emailSender.reloadError"]);
+      expect(container.textContent).not.toContain(dictionaries.ar["emailSender.loadError"]);
+      expect(buttonByText("emailSender.reloadSettings").disabled).toBe(false);
+    });
+  });
+
+  it("shows the full-card load error only when no status was ever loaded", async () => {
+    mount(undefined as unknown as EmailSenderStatus, { failed: true });
+    await settle();
+
+    expect(container.textContent).toContain(dictionaries.ar["emailSender.loadError"]);
+    expect(container.querySelector("form")).toBeNull();
   });
 
   it.each([

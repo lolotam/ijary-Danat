@@ -44,6 +44,7 @@ export const emailSender: Record<string, string> = {
   "emailSender.error.settingsConflict":
     "تغيّرت إعدادات البريد بعد فتح الصفحة (ربما حفظها مشرف آخر). أعد تحميل الإعدادات ثم أدخل تعديلاتك من جديد.",
   "emailSender.reloadSettings": "إعادة تحميل الإعدادات",
+  "emailSender.reloadError": "تعذّرت إعادة تحميل إعدادات البريد. حاول مرة أخرى.",
   "emailSender.error.rateLimited":
     "تم تجاوز الحد الأقصى لرسائل الاختبار (5 رسائل في الساعة). حاول لاحقاً.",
   "emailSender.error.invalidEmail": "يرجى إدخال بريد إلكتروني صحيح.",

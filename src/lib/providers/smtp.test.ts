@@ -78,6 +78,9 @@ describe("sendWithSmtp port", () => {
   it.each([
     ["a fractional port", "587.5"],
     ["a JSON port that overflowed to Infinity", Infinity],
+    ["a boolean port", true],
+    ["an object port", {}],
+    ["an array port", []],
   ])("refuses %s instead of guessing one", async (_label, port) => {
     await expect(
       sendWithSmtp({

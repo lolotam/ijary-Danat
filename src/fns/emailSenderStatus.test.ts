@@ -533,10 +533,28 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     ["smtp.bayt.test", "0587", true],
     ["smtp.bayt.test", "587.5", false],
     ["smtp.bayt.test", "9".repeat(400), false],
+    // Present but of no port type: invalid, never the 587 default.
+    ["smtp.bayt.test", true, false],
+    ["smtp.bayt.test", {}, false],
+    ["smtp.bayt.test", [], false],
+    ["smtp.bayt.test", null, true],
   ])("treats an own SMTP row on host %j port %j as usable=%s", async (host, port, usable) => {
     seedOwnSmtp(host, port);
     const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
     expect(resolved.mode).toBe(usable ? "own" : "none");
+  });
+
+  it.each([
+    ["a boolean", true],
+    ["an object", {}],
+    ["an array", []],
+  ])("previews a stored %s port as missing, not 587", async (_label, port) => {
+    seedOwnSmtp("smtp.bayt.test", port);
+
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+
+    expect(status.configured).toBe(false);
+    expect(status.smtp?.port).toBeNull();
   });
 
   it("rejects a stored port that overflowed JSON instead of defaulting it to 587", async () => {

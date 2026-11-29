@@ -177,8 +177,10 @@ create trigger provider_configs_guard_email_rows
 -- zeros are stripped. The digits stay text and are compared to the
 -- transport's allowlist (`ALLOWED_SMTP_PORTS` in
 -- `src/lib/providers/smtpPorts.ts`) as text, so an oversized value is never
--- cast and cannot abort the migration. An absent port falls back to 587, as
--- the transport does. A row whose port exists only as a nonblank `port_env`
+-- cast and cannot abort the migration. An absent port (a missing key, JSON
+-- null or a blank string) falls back to 587, as the transport does; a port
+-- of any other JSON type (boolean, object, array) is present but invalid, so
+-- the row is never selected. A row whose port exists only as a nonblank `port_env`
 -- is never selected: company sends drop every `*_env` key and SQL cannot read
 -- the environment, so no port the transport would really use can be checked.
 --
@@ -255,6 +257,9 @@ own_row as (
              regexp_replace(pc.config->>'host', '^[' || b.ws || ']+|[' || b.ws || ']+$', '', 'g')
            ) as host_typed,
          -- Digits as text with leading zeros stripped; never cast to a number.
+         -- Absent means a missing key, JSON null or a blank string (587, or
+         -- the port_env rule); a boolean, object or array is present but
+         -- unreadable, so it is null like any other invalid port.
          regexp_replace(
            case
              when jsonb_typeof(pc.config->'port') = 'number'
@@ -264,6 +269,8 @@ own_row as (
                       pc.config->>'port'
                       from '^[' || b.ws || ']*([0-9]+)(?:\.0+)?[' || b.ws || ']*$'
                     )
+             when jsonb_typeof(pc.config->'port') in ('boolean', 'object', 'array')
+               then null
              when jsonb_typeof(pc.config->'port_env') = 'string'
                   and (pc.config->>'port_env') ~ ('[^' || b.ws || ']')
                then null

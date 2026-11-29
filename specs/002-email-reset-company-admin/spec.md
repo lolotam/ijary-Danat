@@ -382,9 +382,11 @@ tests assert that this function is the only `public` function that deletes from
   its own credential, a nonblank From, and for SMTP a typed host the send
   guard does not refuse (a forbidden IP literal, or a host containing `:` that
   is not a valid IP literal) and a port that `parseSmtpPort` reads onto the
-  transport's allowlist. A stored port that is present but invalid (including
-  a JSON number too long for a double) is invalid, never the 587 default.
-  Everything else stays `platform`.
+  transport's allowlist. A port is absent only when the key is missing, JSON
+  null or a blank string (then 587, or the `port_env` rule). Any other stored
+  port is read, and one that does not parse is invalid, never the 587
+  default: a JSON number too long for a double, a boolean, an object or an
+  array. Everything else stays `platform`.
 - **D12 (A3).** Saving is atomic: the server encrypts in the app, then one SQL
   function (`save_company_email_settings`, security invoker, runs as
   `company_service`) writes the new secrets version, **copies forward every
@@ -398,7 +400,11 @@ tests assert that this function is the only `public` function that deletes from
   under a lock on the company row and on both provider rows, taken in a fixed
   order (resend, then smtp). On a conflict the card offers "Reload settings",
   which refetches the status and resets the form values and the revision
-  together, dropping unsaved edits. A failed settings read fails with
+  together, dropping unsaved edits. Save and reload never overlap: while
+  either runs, the fields, Save, Test and Reload are locked, and only the
+  latest operation's response is applied. A failed reload keeps the form and
+  the Reload action with an inline error; the full-card load error shows only
+  when no status was ever loaded. A failed settings read fails with
   `EMAIL_SETTINGS_READ_FAILED` and logs only `{ companyId, code }`.
 - **D13 (A3).** `resendMailboxSend.ts` sends only when the option is `resend`,
   using the resolver's decrypted key; under `platform` / `smtp` it refuses with

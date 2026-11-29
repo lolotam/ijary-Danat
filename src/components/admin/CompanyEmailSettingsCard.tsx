@@ -181,6 +181,12 @@ export function CompanyEmailSettingsCard({
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [reloading, setReloading] = useState(false);
+  // Save and reload both replace the form baseline and the revision, so only
+  // one runs at a time: `busyRef` refuses a second start before React has
+  // re-rendered the disabled buttons, and a response is applied only while
+  // its token is still the latest one.
+  const busyRef = useRef(false);
+  const operationRef = useRef(0);
 
   const form = useForm<EmailSettingsFormValues>({
     resolver: zodResolver(emailSettingsFormSchema),
@@ -210,22 +216,45 @@ export function CompanyEmailSettingsCard({
 
   const selectedOption = form.watch("option");
   const platformUnavailable = status ? !status.platformAvailable : false;
-  // Every input is locked while a save runs: the reset after it makes the
-  // submitted values the baseline, and an option picked mid-save would be lost.
-  const locked = !canSave || saving;
+  // Every input is locked while a save or a reload runs: both reset the form
+  // when they finish, so an edit or an option picked meanwhile would be lost.
+  const busy = saving || reloading;
+  const locked = !canSave || busy;
+  // The full-card error is for a first load that failed. A failed refetch
+  // with a status already shown keeps the form, so a conflict can still be
+  // retried from it.
+  const loadFailed = failed && !status;
+
+  /**
+   * يبدأ عملية حفظ أو إعادة تحميل إن لم تكن أخرى جارية، ويعيد رمزها أو null.
+   */
+  function beginOperation(): number | null {
+    if (busyRef.current) return null;
+    busyRef.current = true;
+    operationRef.current += 1;
+    return operationRef.current;
+  }
+
+  /** ينهي العملية ذات الرمز المعطى إن كانت ما تزال الأحدث. */
+  function endOperation(operation: number) {
+    if (operation === operationRef.current) busyRef.current = false;
+  }
 
   /** يحفظ الخيار وبيانات الاعتماد عبر دالة الخادم ويعيد تصفير حقول الأسرار. */
   async function handleSave(values: EmailSettingsFormValues) {
-    setSaveError(null);
     if (values.option === "platform" && platformUnavailable) {
       setSaveError(t("emailSender.option.platformUnavailable"));
       return;
     }
+    const operation = beginOperation();
+    if (operation === null) return;
+    setSaveError(null);
     setSaving(true);
     try {
       const saved = await saveCompanyEmailSettings({
         data: buildSavePayload(values, revisionRef.current),
       });
+      if (operation !== operationRef.current) return;
       // The settings are now at the option this save chose and, for an own
       // option, the row version it wrote; edits typed before the refetch lands
       // are made against that.
@@ -240,9 +269,11 @@ export function CompanyEmailSettingsCard({
       toast.success(t("emailSender.saved"));
       onSaved?.();
     } catch (error) {
+      if (operation !== operationRef.current) return;
       setSaveError(mapSaveError(error, t));
       setConflict(error instanceof Error && error.message.includes("EMAIL_SETTINGS_CONFLICT"));
     } finally {
+      endOperation(operation);
       setSaving(false);
     }
   }
@@ -253,20 +284,30 @@ export function CompanyEmailSettingsCard({
    * Values and revision are replaced together: keeping the old edits with the
    * new revision would let the next save overwrite the other admin's change
    * without a conflict, which is the very thing the revision guards against.
+   * A failed reload keeps the form, the conflict and this action, with an
+   * inline error, so the admin can retry.
    */
   async function handleReload() {
     if (!onReload) return;
+    const operation = beginOperation();
+    if (operation === null) return;
     setReloading(true);
     try {
       const fresh = await onReload();
-      if (!fresh) return;
+      if (operation !== operationRef.current) return;
+      if (!fresh) {
+        setSaveError(t("emailSender.reloadError"));
+        return;
+      }
       revisionRef.current = fresh.revision;
       form.reset(formValuesFromStatus(fresh));
       setConflict(false);
       setSaveError(null);
     } catch {
-      setSaveError(t("emailSender.loadError"));
+      if (operation !== operationRef.current) return;
+      setSaveError(t("emailSender.reloadError"));
     } finally {
+      endOperation(operation);
       setReloading(false);
     }
   }
@@ -279,7 +320,7 @@ export function CompanyEmailSettingsCard({
             <CardTitle className="text-base">{t("emailSender.title")}</CardTitle>
             <CardDescription>{t("emailSender.subtitle")}</CardDescription>
           </div>
-          {!loading && !failed && status ? (
+          {!loading && !loadFailed && status ? (
             <Badge variant={status.configured ? "default" : "secondary"}>
               {status.configured
                 ? t("emailSender.configuredBadge")
@@ -292,7 +333,7 @@ export function CompanyEmailSettingsCard({
       <CardContent className="space-y-4 p-4 text-sm">
         {loading ? (
           <p className="text-muted-foreground">{t("common.loading")}</p>
-        ) : failed ? (
+        ) : loadFailed ? (
           <p className="text-destructive">{t("emailSender.loadError")}</p>
         ) : (
           <>
@@ -409,7 +450,7 @@ export function CompanyEmailSettingsCard({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={reloading}
+                  disabled={busy}
                   onClick={() => void handleReload()}
                 >
                   <RefreshCw className="size-4" />
@@ -432,7 +473,7 @@ export function CompanyEmailSettingsCard({
             </form>
 
             {/* The server requires the same two permissions as Save. */}
-            {canSave ? <CompanyEmailTestForm /> : null}
+            {canSave ? <CompanyEmailTestForm disabled={busy} /> : null}
 
             {/* Passed only to a user who may update the company row (company.update). */}
             {onSaveEmailLogo ? (

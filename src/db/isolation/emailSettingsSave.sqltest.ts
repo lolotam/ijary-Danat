@@ -76,6 +76,12 @@ describe("migration 344 SMTP backfill uses the resolver's typed-value rule", () 
     ["a refused JSON number port", { host: "smtp.bayt.test", port: 6379 }, "platform"],
     ["an allowed JSON number port", { host: "smtp.bayt.test", port: 2525 }, "smtp"],
     ["a port that is not digits", { host: "smtp.bayt.test", port: "587abc" }, "platform"],
+    // Present but of no port type: invalid, never the 587 default.
+    ["a boolean port", { host: "smtp.bayt.test", port: true }, "platform"],
+    ["an object port", { host: "smtp.bayt.test", port: {} }, "platform"],
+    ["an array port", { host: "smtp.bayt.test", port: [] }, "platform"],
+    // JSON null counts as absent, like a missing key: the transport's 587.
+    ["a JSON null port", { host: "smtp.bayt.test", port: null }, "smtp"],
     // `parseSmtpPort`: leading zeros and a zero fraction are the same port.
     ["a port with a leading zero", { host: "smtp.bayt.test", port: "0587" }, "smtp"],
     ["a port with a zero fraction", { host: "smtp.bayt.test", port: "587.0" }, "smtp"],

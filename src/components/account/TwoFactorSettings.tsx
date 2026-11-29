@@ -20,8 +20,19 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { FormattedDate } from "@/components/ui/formatted-date";
 import { useI18n } from "@/i18n/provider";
 
-/** ما يعيده الخادم بعد إنشاء مجموعة جديدة من رموز الاستعادة. */
-export type RegenerateRecoveryCodes = () => Promise<{ codes: string[] }>;
+/**
+ * ما يعيده الخادم بعد إنشاء مجموعة جديدة من رموز الاستعادة.
+ *
+ * A refusal is part of the shape, not an exception: the super admin's server
+ * function mints codes only for a session that proved it still holds the
+ * authenticator app, and answers `reverify_required` to the one that did not.
+ */
+export type RegenerateRecoveryCodesResult =
+  | { codes: string[] }
+  | { ok: false; reason: "reverify_required" };
+
+/** ينشئ رموز استعادة جديدة ويعيد ما قرّره الخادم. */
+export type RegenerateRecoveryCodes = () => Promise<RegenerateRecoveryCodesResult>;
 
 export interface TwoFactorSettingsProps {
   /**
@@ -98,13 +109,19 @@ export function TwoFactorSettings({ mandatory, regenerateRecoveryCodes }: TwoFac
    * ينشئ رموزاً جديدة ويعرضها، أو يوضح أن الإنشاء لم يتم.
    *
    * Regenerating wipes the previous set, so a failed call must never leave the
-   * dialog open with codes that are no longer valid.
+   * dialog open with codes that are no longer valid. A refusal from the server
+   * — the session did not prove it still holds the authenticator app — is a
+   * failure too: no codes were minted, so none are shown.
    */
   const openNewCodes = useCallback(async () => {
     setCodesError(null);
     try {
-      const { codes: newCodes } = await regenerateRecoveryCodes();
-      setCodes(newCodes);
+      const result = await regenerateRecoveryCodes();
+      if (!("codes" in result)) {
+        setCodesError(t("account.2fa.recoveryFailed"));
+        return;
+      }
+      setCodes(result.codes);
     } catch (cause) {
       console.warn("[account/2fa] generating recovery codes failed", cause);
       setCodesError(t("account.2fa.recoveryFailed"));

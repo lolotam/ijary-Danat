@@ -143,6 +143,14 @@ async function runSeedCompanyGraph(
     [cid],
   );
 
+  // One recovery code per company, so the isolation matrix has a row of its
+  // own to aim at. The stored hash is a placeholder: the suite never redeems a
+  // code, and a real hash would need the server-only pepper.
+  const mfaRecoveryCodeId = await insertRow(client, colMap, "mfa_recovery_codes", cid, {
+    user_id: adminId,
+    code_hash: `placeholder-hash-${tag}`,
+  });
+
   // 2. Lists & categories
   const optionListId = await insertRow(client, colMap, "option_lists", cid, {
     code: `ol-${tag}`,
@@ -339,6 +347,7 @@ async function runSeedCompanyGraph(
     concessionId,
     tenantDocId,
     domainId: domainRow.id,
+    mfaRecoveryCodeId,
     ...ops,
   };
 

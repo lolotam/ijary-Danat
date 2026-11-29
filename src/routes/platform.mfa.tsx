@@ -25,9 +25,9 @@ export const Route = createFileRoute("/platform/mfa")({
  * missing verified factor starts enrolment again.
  *
  * A fresh enrolment also mints recovery codes. The super admin's factor is
- * mandatory, so the account would otherwise have no way back in if the phone
- * is lost — and the codes are issued only once, which is why the screen waits
- * for the confirmation before it opens the panel.
+ * mandatory while `mfa_enabled` is true, so the account would otherwise have
+ * no way back in if the phone is lost — and the codes are issued only once,
+ * which is why the screen waits for the confirmation before it opens the panel.
  */
 export function PlatformMfaPage() {
   const { user, loading, signOut } = useAuth();

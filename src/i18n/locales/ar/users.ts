@@ -68,6 +68,8 @@ export const users: Record<string, string> = {
   "users.deleted": "تم حذف المستخدم.",
   "users.primaryOwner": "المالك الأساسي",
   "users.ownerRoleLocked": "لا يمكن تغيير دور المالك الأساسي من داخل الشركة.",
+  "users.ownerCredentialsLocked":
+    "لا يمكن تغيير بيانات دخول المالك الأساسي إلا منه هو أو من إدارة المنصة.",
   "users.companyOwnerProtected":
     "هذا حساب المالك الأساسي للشركة ولا يمكن حذفه أو إيقافه أو تغيير دوره إلا من إدارة المنصة.",
   "users.deleteNotConfirmed":

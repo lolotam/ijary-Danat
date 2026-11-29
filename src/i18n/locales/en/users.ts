@@ -73,6 +73,8 @@ export const users: Record<string, string> = {
   "users.deleted": "User deleted.",
   "users.primaryOwner": "Primary owner",
   "users.ownerRoleLocked": "The primary owner's role cannot be changed from inside the company.",
+  "users.ownerCredentialsLocked":
+    "Only the primary owner or the platform panel can change the primary owner's sign-in details.",
   "users.companyOwnerProtected":
     "This is the company's primary owner account and can only be deleted, deactivated, or have its role changed from the platform panel.",
   "users.deleteNotConfirmed":

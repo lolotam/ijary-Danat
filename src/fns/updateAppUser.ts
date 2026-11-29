@@ -112,6 +112,36 @@ async function writeAuthWithPassword(
   return { cleanupFailed: written.revokeFailed };
 }
 
+/**
+ * يتحقق مما إذا كان الطلب يحاول تغيير أي من بيانات دخول المستخدم (كلمة المرور أو
+ * اسم المستخدم أو البريد أو الجوال) مقارنةً بالقيم المخزّنة حاليًا.
+ */
+function ownerCredentialChangeRequested(
+  data: {
+    password?: string;
+    username?: string;
+    email?: string | null;
+    phone?: string | null;
+  },
+  current: {
+    username: string | null;
+    email: string | null;
+    phone: string | null;
+  },
+): boolean {
+  if (data.password !== undefined) return true;
+  if (data.username !== undefined && data.username !== current.username) return true;
+  const normalizeEmail = (value: string | null | undefined) => value?.trim().toLowerCase() || null;
+  if (data.email !== undefined && normalizeEmail(data.email) !== normalizeEmail(current.email)) {
+    return true;
+  }
+  const normalizePhone = (value: string | null | undefined) => value?.trim() || null;
+  if (data.phone !== undefined && normalizePhone(data.phone) !== normalizePhone(current.phone)) {
+    return true;
+  }
+  return false;
+}
+
 export const updateAppUser = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) => parseServerInput(schema, data))
@@ -131,15 +161,28 @@ export const updateAppUser = createServerFn({ method: "POST" })
     // move the link itself. Skipped when neither needs it.
     let currentTenantId: string | null = null;
     const needsRoleChangeCheck = data.role != null && data.role !== "admin";
-    if (data.phone !== undefined || data.tenantId === undefined || needsRoleChangeCheck) {
+    const hasCredentialField =
+      data.password !== undefined ||
+      data.username !== undefined ||
+      data.email !== undefined ||
+      data.phone !== undefined;
+    if (data.tenantId === undefined || needsRoleChangeCheck || hasCredentialField) {
       const currentProfile = await db
         .from("profiles")
-        .select("tenant_id, is_company_owner")
+        .select("tenant_id, is_company_owner, username, email, phone")
         .eq("id", data.userId)
         .single();
       if (currentProfile.error) throw new Error(currentProfile.error.message);
-      if (needsRoleChangeCheck && currentProfile.data.is_company_owner) {
-        throw new Error(COMPANY_OWNER_PROTECTED);
+      if (currentProfile.data.is_company_owner) {
+        if (needsRoleChangeCheck) {
+          throw new Error(COMPANY_OWNER_PROTECTED);
+        }
+        if (
+          context.userId !== data.userId &&
+          ownerCredentialChangeRequested(data, currentProfile.data)
+        ) {
+          throw new Error(COMPANY_OWNER_PROTECTED);
+        }
       }
       currentTenantId = currentProfile.data.tenant_id;
     }

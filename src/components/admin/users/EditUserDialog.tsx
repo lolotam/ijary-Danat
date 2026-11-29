@@ -29,6 +29,7 @@ import { useI18n } from "@/i18n/provider";
 import type { AppRole } from "@/integrations/supabase/database.types";
 import { PASSWORD_WRITE_BUSY } from "@/auth/passwordWriteCodes";
 import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
+import { useAuth } from "@/auth/AuthProvider";
 import { updateAppUser } from "@/fns/updateAppUser";
 import { extractErrorMessage } from "@/lib/extractErrorMessage";
 import { describeUserError } from "@/lib/userConflicts";
@@ -79,6 +80,7 @@ export function EditUserDialog({
   refresh: () => void;
 }) {
   const { t } = useI18n();
+  const { user: signedInUser } = useAuth();
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
@@ -105,6 +107,7 @@ export function EditUserDialog({
   );
   const hasMultipleManagerialRoles = managerialRoles.length > 1;
   const isCompanyOwner = Boolean(user?.is_company_owner);
+  const ownerCredentialsLocked = isCompanyOwner && signedInUser?.id !== user?.id;
 
   // A stable primitive standing in for "assignedTenantIds has arrived", so the
   // sync effect below can react to the load *finishing* without reacting to
@@ -152,11 +155,11 @@ export function EditUserDialog({
   /** يحفظ تعديلات الحساب ودوره وروابط مستأجريه. */
   async function submit() {
     if (!user) return;
-    if (!username || !displayName) {
+    if (!displayName || (!ownerCredentialsLocked && !username)) {
       toast.error(t("users.fillRequired"));
       return;
     }
-    if (password && password.length < 8) {
+    if (!ownerCredentialsLocked && password && password.length < 8) {
       toast.error(t("users.passwordRequirements"));
       return;
     }
@@ -176,13 +179,17 @@ export function EditUserDialog({
       const result = await updateUser({
         data: {
           userId: user.id,
-          username,
           displayName,
-          email: email || undefined,
-          // "" clears the column; undefined would leave it untouched, and the
-          // admin who emptied the box means the first.
-          phone,
-          password: password || undefined,
+          ...(ownerCredentialsLocked
+            ? {}
+            : {
+                username,
+                email: email || undefined,
+                // "" clears the column; undefined would leave it untouched, and the
+                // admin who emptied the box means the first.
+                phone,
+                password: password || undefined,
+              }),
           // A tenant account's role is not editable here; changing it belongs
           // to the role badges, which know about the tenant links. Neither is
           // an account holding several managerial roles at once — the select
@@ -244,7 +251,11 @@ export function EditUserDialog({
         <div className="grid gap-3">
           <div className="grid gap-1.5">
             <Label required>{t("users.username")}</Label>
-            <Input value={username} onChange={(e) => setUsername(e.target.value)} />
+            <Input
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              disabled={ownerCredentialsLocked}
+            />
           </div>
           <div className="grid gap-1.5">
             <Label required>{t("users.displayName")}</Label>
@@ -252,7 +263,12 @@ export function EditUserDialog({
           </div>
           <div className="grid gap-1.5">
             <Label>{t("users.email")}</Label>
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              disabled={ownerCredentialsLocked}
+            />
           </div>
           <div className="grid gap-1.5">
             <Label>{t("users.mobile")}</Label>
@@ -263,13 +279,20 @@ export function EditUserDialog({
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="+965 5123 4567"
+              disabled={ownerCredentialsLocked}
             />
             <p className="text-xs text-muted-foreground">{t("users.mobileHint")}</p>
           </div>
           <div className="grid gap-1.5">
             <Label className="flex items-center justify-between">
               <span>{t("users.newPassword")}</span>
-              <Button size="sm" variant="ghost" type="button" onClick={genPassword}>
+              <Button
+                size="sm"
+                variant="ghost"
+                type="button"
+                onClick={genPassword}
+                disabled={ownerCredentialsLocked}
+              >
                 <KeyRound className="me-1 size-3" />
                 {t("users.generate")}
               </Button>
@@ -280,8 +303,12 @@ export function EditUserDialog({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={t("users.passwordKeepHint")}
+              disabled={ownerCredentialsLocked}
             />
           </div>
+          {ownerCredentialsLocked && (
+            <p className="text-xs text-muted-foreground">{t("users.ownerCredentialsLocked")}</p>
+          )}
 
           {!isTenant && (
             <div className="grid gap-1.5">

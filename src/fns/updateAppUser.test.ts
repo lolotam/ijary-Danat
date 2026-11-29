@@ -100,11 +100,11 @@ function trackUserRoles(existingRoles: string[]) {
   return { deletedRoleLists, inserted };
 }
 
-function callUpdate(data: Record<string, unknown>, isAdmin = true) {
+function callUpdate(data: Record<string, unknown>, isAdmin = true, callerId = ADMIN) {
   const fn = updateAppUser as unknown as typeof mocks.serverFunction;
   fn.context = {
     supabase: { rpc: vi.fn().mockResolvedValue({ data: isAdmin, error: null }) },
-    userId: ADMIN,
+    userId: callerId,
   };
   return fn({ userId: USER, ...data });
 }
@@ -490,6 +490,10 @@ describe("updateAppUser re-link to a tenant that already has an account", () => 
     mocks.from.mockImplementation(() => ({
       select: () => ({
         eq: () => ({
+          single: async () => ({
+            data: { tenant_id: null, is_company_owner: false },
+            error: null,
+          }),
           neq: () => ({
             limit: async () => ({ data: [{ id: "other-account" }], error: null }),
           }),
@@ -617,6 +621,86 @@ describe("updateAppUser company primary owner", () => {
     expect(mocks.updateUserById).toHaveBeenCalledWith(
       USER,
       expect.objectContaining({ user_metadata: { display_name: "New Name" } }),
+    );
+  });
+
+  /**
+   * يزرع «profiles» لحساب المالك الأساسي مع بيانات دخوله الحالية.
+   */
+  function stubCompanyOwnerProfile(profileUpdates?: Array<Record<string, unknown>>) {
+    mocks.from.mockImplementation((table: string) => {
+      if (table !== "profiles") return {};
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: {
+                tenant_id: null,
+                is_company_owner: true,
+                username: "owner.user",
+                email: "owner@example.com",
+                phone: "+965 5123 4567",
+              },
+              error: null,
+            }),
+          }),
+        }),
+        update: (payload: Record<string, unknown>) => {
+          profileUpdates?.push(payload);
+          return { eq: async () => ({ error: null }) };
+        },
+      };
+    });
+  }
+
+  it.each([
+    { field: "password", payload: { password: "new-password-123" } },
+    { field: "username", payload: { username: "hijacked.owner" } },
+    { field: "email", payload: { email: "attacker@example.com" } },
+    { field: "phone", payload: { phone: "+965 5999 8888" } },
+  ])(
+    "refuses another admin changing the company primary owner's $field before any GoTrue write",
+    async ({ payload }) => {
+      stubCompanyOwnerProfile();
+
+      await expect(callUpdate(payload)).rejects.toThrow(COMPANY_OWNER_PROTECTED);
+      expect(mocks.updateUserById).not.toHaveBeenCalled();
+    },
+  );
+
+  it("allows the company primary owner to edit their own password", async () => {
+    stubCompanyOwnerProfile();
+    mocks.rpc.mockImplementation(async (fn: string) => {
+      if (fn === "reserve_password_write") return { data: "attempt-1", error: null };
+      if (fn === "issue_password_write_permit") return { data: true, error: null };
+      if (fn === "finalize_password_reset") return { data: true, error: null };
+      return { data: null, error: null };
+    });
+
+    await expect(callUpdate({ password: "new-password-123" }, true, USER)).resolves.toEqual({
+      updated: true,
+      userId: USER,
+      tenantContactSynced: true,
+    });
+    expect(mocks.updateUserById).toHaveBeenCalledWith(
+      USER,
+      expect.objectContaining({ password: "new-password-123" }),
+    );
+  });
+
+  it("allows another admin to change only the company primary owner's displayName", async () => {
+    const profileUpdates: Array<Record<string, unknown>> = [];
+    stubCompanyOwnerProfile(profileUpdates);
+
+    await expect(callUpdate({ displayName: "Updated Owner Name" })).resolves.toEqual({
+      updated: true,
+      userId: USER,
+      tenantContactSynced: true,
+    });
+    expect(profileUpdates).toEqual([{ display_name: "Updated Owner Name" }]);
+    expect(mocks.updateUserById).toHaveBeenCalledWith(
+      USER,
+      expect.objectContaining({ user_metadata: { display_name: "Updated Owner Name" } }),
     );
   });
 });

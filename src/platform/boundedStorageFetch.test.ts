@@ -21,16 +21,27 @@ describe("createBoundedStorageFetch", () => {
     vi.useRealTimers();
   });
 
-  it("counts an error response as answered", async () => {
-    const base = vi.fn(async () => new Response("denied", { status: 403 }));
-    const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
+  it.each<{ status: number; headers: Record<string, string>; answered: boolean }>([
+    { status: 200, headers: {}, answered: true },
+    { status: 403, headers: {}, answered: true },
+    { status: 504, headers: {}, answered: false },
+    { status: 502, headers: {}, answered: false },
+    { status: 503, headers: {}, answered: false },
+    { status: 429, headers: {}, answered: false },
+    { status: 401, headers: { "X-Kong-Response-Latency": "0" }, answered: false },
+  ])(
+    "counts a $status response (gateway marker: $headers) as answered: $answered",
+    async ({ status, headers, answered }) => {
+      const base = vi.fn(async () => new Response(null, { status, headers }));
+      const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
 
-    const response = await requests.fetch(URL);
-    requests.close();
+      const response = await requests.fetch(URL);
+      requests.close();
 
-    expect(response.status).toBe(403);
-    expect(requests.allRequestsAnswered()).toBe(true);
-  });
+      expect(response.status).toBe(status);
+      expect(requests.allRequestsAnswered()).toBe(answered);
+    },
+  );
 
   it("aborts a request still open at the deadline and counts it unanswered", async () => {
     vi.useFakeTimers();

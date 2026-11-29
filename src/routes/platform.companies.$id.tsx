@@ -10,6 +10,8 @@ import {
   formFromCompany,
   mergeLoadedCompany,
   patchFromEditedFields,
+  storedFields,
+  withStoredFields,
 } from "@/components/platform/companyEditDraft";
 import { CompanyStatusControl } from "@/components/platform/CompanyStatusControl";
 import { CompanyUsersPanel } from "@/components/platform/CompanyUsersPanel";
@@ -74,12 +76,18 @@ export function PlatformCompanyDetailPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  // `loadSequence` numbers every load started; `settledLoad` is the number of
+  // the latest one whose answer the page has taken in.
   const loadSequence = useRef(0);
+  const settledLoad = useRef(0);
   const routeCompanyId = useRef(companyId);
   routeCompanyId.current = companyId;
   // The draft's owner, and each unsaved field with the number of its last
   // edit, so a save clears only the fields it sent and nobody edited since.
   const draftCompanyId = useRef<string | null>(null);
+  // Bumped whenever the draft is rebuilt for another company, so a save
+  // started for an earlier draft (A, then B, then A again) cannot touch it.
+  const draftGeneration = useRef(0);
   const editedFields = useRef(new Map<CompanyFormField, number>());
   const editCount = useRef(0);
 
@@ -110,6 +118,7 @@ export function PlatformCompanyDetailPage() {
           draftCompanyId.current !== null && sameCompanyId(draftCompanyId.current, loaded.id);
         if (!draftIsOwn) {
           draftCompanyId.current = loaded.id;
+          draftGeneration.current += 1;
           editedFields.current.clear();
         }
         const edited = new Set(editedFields.current.keys());
@@ -122,7 +131,10 @@ export function PlatformCompanyDetailPage() {
       } catch (cause) {
         if (isCurrent()) setError(platformErrorMessage(t, cause));
       } finally {
-        if (isCurrent()) setLoading(false);
+        if (isCurrent()) {
+          settledLoad.current = sequence;
+          setLoading(false);
+        }
       }
     },
     [t, isRouteCompany],
@@ -159,13 +171,22 @@ export function PlatformCompanyDetailPage() {
    * The form holds the loaded company's values; saving them under another
    * route id would write one company's details onto another. The answer is
    * applied only while the route still names the company it was sent for.
-   * Only edited fields are sent; the saved row then refreshes the others.
+   * Only edited fields are sent, and the answer is applied to those fields
+   * only. If a load was in flight when the save started, or started since,
+   * the page may already hold newer values than the saved row, so the
+   * company is read again instead; that read supersedes every load started
+   * before the save completed, so none of them can bring back an older value.
+   * The answer is dropped, and the company read again, when the draft was
+   * rebuilt since the save started (the route left the company and came back).
    */
   async function handleSave(event: React.FormEvent) {
     event.preventDefault();
     if (!form || !company || !isRouteCompany(company.id) || company.deletionStartedAt) return;
     const startedFor = companyId;
     const sent = new Map(editedFields.current);
+    const loadAtStart = loadSequence.current;
+    const pageWasSettled = settledLoad.current === loadAtStart;
+    const generationAtStart = draftGeneration.current;
 
     setSaveError(null);
     if (!form.nameAr.trim() || !form.nameEn.trim()) {
@@ -180,12 +201,23 @@ export function PlatformCompanyDetailPage() {
         ...patchFromEditedFields(form, new Set(sent.keys())),
       });
       if (!isRouteCompany(startedFor)) return;
+      if (draftGeneration.current !== generationAtStart) {
+        void load(startedFor);
+        return;
+      }
       for (const [field, edit] of sent) {
         if (editedFields.current.get(field) === edit) editedFields.current.delete(field);
       }
-      const stillEdited = new Set(editedFields.current.keys());
-      setCompany((current) => (current ? { ...current, ...updated } : current));
-      setForm((draft) => (draft ? mergeLoadedCompany(draft, updated, stillEdited) : draft));
+      if (pageWasSettled && loadSequence.current === loadAtStart) {
+        const savedFields = new Set(sent.keys());
+        const settledFields = [...savedFields].filter((field) => !editedFields.current.has(field));
+        setCompany((current) =>
+          current ? { ...current, ...storedFields(updated, savedFields) } : current,
+        );
+        setForm((draft) => (draft ? withStoredFields(draft, updated, settledFields) : draft));
+      } else {
+        void load(startedFor);
+      }
       setSaved(true);
     } catch (cause) {
       if (isRouteCompany(startedFor)) setSaveError(platformErrorMessage(t, cause));

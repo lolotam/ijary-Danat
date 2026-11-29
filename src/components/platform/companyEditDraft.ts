@@ -74,6 +74,40 @@ export function mergeLoadedCompany(
 }
 
 /**
+ * يأخذ من صف الشركة المحفوظ قيم الحقول المذكورة فقط.
+ *
+ * A save answers with the whole row, but only the fields it sent are known
+ * to be newer than what the page shows; the rest may be older than a refresh
+ * that landed meanwhile.
+ */
+export function storedFields(
+  company: StoredCompanyFields,
+  fields: ReadonlySet<CompanyFormField>,
+): Partial<StoredCompanyFields> {
+  const picked: Partial<StoredCompanyFields> = {};
+  for (const field of fields) {
+    Object.assign(picked, { [field]: company[field] });
+  }
+  return picked;
+}
+
+/**
+ * يضع في النموذج القيم المحفوظة للحقول المذكورة فقط، ويترك الباقي كما هو.
+ */
+export function withStoredFields(
+  form: CompanyForm,
+  company: StoredCompanyFields,
+  fields: Iterable<CompanyFormField>,
+): CompanyForm {
+  const stored = formFromCompany(company);
+  const next = { ...form };
+  for (const field of fields) {
+    next[field] = stored[field];
+  }
+  return next;
+}
+
+/**
  * يبني طلب التحديث من الحقول التي عدّلها المشرف فقط.
  *
  * A field the admin did not touch is left out, so saving cannot write back a

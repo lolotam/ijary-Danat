@@ -226,11 +226,14 @@ export async function platformRestoreCompany(input: {
  *    failure stops with `COMPANY_STORAGE_CLEANUP_FAILED`, a spent budget
  *    with `COMPANY_DELETION_ATTEMPT_EXPIRED`; the marker stays, so the super
  *    admin can retry or cancel. Some public files may already be gone.
- * 3. `platform_delete_empty_company` requires the marker and this attempt's
- *    token, re-checks everything under its locks, then purges, reserves the
- *    slug and audits in one transaction.
- * 4. Whatever happened, the attempt is ended, but only when every storage
- *    request got an answer from the server (see `endDeletionAttempt`).
+ * 3. The budget is checked again once cleanup returns; past it the attempt
+ *    stops with `COMPANY_DELETION_ATTEMPT_EXPIRED` and nothing is deleted.
+ *    Then `platform_delete_empty_company` requires the marker and this
+ *    attempt's token, re-checks everything under its locks, then purges,
+ *    reserves the slug and audits in one transaction.
+ * 4. If the delete did not finish, the attempt is ended, but only when every
+ *    storage request got a definitive answer from Storage (see
+ *    `endDeletionAttempt`). After a finished delete there is no row left.
  * 5. Remove the private-bucket files, best-effort.
  *
  * The typed name is passed as typed: only the database compares it.
@@ -257,11 +260,17 @@ export async function platformDeleteEmptyCompany(input: {
   }
 
   const requests = createBoundedStorageFetch(deadline);
+  let deleted = false;
   try {
     await removePublicCompanyStorage(deletion.companyId, {
       storage: createServiceStorageClient(requests.fetch),
       deadline,
     });
+    // Cleanup may finish just past the budget; the final delete must not
+    // start then, since the lease it relies on is measured from begin.
+    if (Date.now() >= deadline) {
+      throw new Error(COMPANY_DELETION_ATTEMPT_EXPIRED);
+    }
     const { error } = await supabaseAdmin.rpc("platform_delete_empty_company", {
       p_company_id: deletion.companyId,
       p_confirm_name: deletion.confirmName,
@@ -271,9 +280,11 @@ export async function platformDeleteEmptyCompany(input: {
     if (error) {
       throw new Error(lifecycleErrorCode(error.message));
     }
+    deleted = true;
   } finally {
     requests.close();
-    if (requests.allRequestsAnswered()) {
+    // After a finished delete the row is gone and there is no attempt to end.
+    if (!deleted && requests.allRequestsAnswered()) {
       await endDeletionAttempt(deletion.companyId, attemptAt);
     }
   }
@@ -286,15 +297,15 @@ export async function platformDeleteEmptyCompany(input: {
 const COMPANY_DELETION_ATTEMPT_END_FAILED = "COMPANY_DELETION_ATTEMPT_END_FAILED";
 
 /**
- * يغلق محاولة حذف في قاعدة البيانات بعد أن أجاب خادم التخزين عن كل طلباتها، فيصبح الإلغاء أو محاولة جديدة ممكنين.
+ * يغلق محاولة حذف لم تنتهِ بالحذف في قاعدة البيانات بعد أن ردّت خدمة التخزين رداً حاسماً على كل طلباتها، فيصبح الإلغاء أو محاولة جديدة ممكنين.
  *
- * Called only when every storage request got an answer: an attempt whose
- * requests were cut off stays open, and begin and cancel wait for it to go
- * stale (24 hours), because a client abort does not prove the storage backend
- * stopped. A failure here is logged, not thrown: it runs in a `finally`, and
- * throwing would hide the attempt's own outcome (or turn a finished delete
- * into an error); the attempt then stays open until it is stale, as above.
- * After a finished delete the company is gone and this changes nothing.
+ * Called only when the delete did not finish and every storage request got
+ * a definitive answer from Storage: an attempt whose requests were cut off or
+ * answered by a gateway stays open, and begin and cancel wait for it to go
+ * stale (24 hours), because neither proves the storage backend stopped. A
+ * failure here is logged, not thrown: it runs in a `finally`, and throwing
+ * would hide the attempt's own outcome; the attempt then stays open until it
+ * is stale, as above.
  */
 async function endDeletionAttempt(companyId: string, attemptAt: string): Promise<void> {
   const { error } = await supabaseAdmin.rpc("platform_end_company_deletion_attempt", {

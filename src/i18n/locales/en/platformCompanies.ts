@@ -37,7 +37,7 @@ export const platformCompanies: Record<string, string> = {
   "platformCompanies.error.COMPANY_DELETION_BUSY":
     "A deletion attempt for this company is still open and may still be removing its files, so the deletion cannot be cancelled or retried now. Try again once the attempt ends, or after 24 hours if it does not.",
   "platformCompanies.error.COMPANY_DELETION_ATTEMPT_EXPIRED":
-    "The deletion attempt took longer than allowed and stopped. The company was not deleted and its deletion is still in progress: retry the deletion.",
+    "The deletion stopped because the attempt took longer than allowed, and the company was not deleted. Retrying or cancelling the deletion may stay unavailable until the previous attempt finishes (up to 24 hours).",
   "platformCompanies.error.ARCHIVE_REASON_INVALID":
     "Write a reason for archiving of up to 500 characters.",
   "platformCompanies.error.PLATFORM_ACTOR_REQUIRED":

@@ -341,6 +341,86 @@ describe("the platform company page", () => {
     expect(phone.value).toBe("+96550000000");
   });
 
+  it("keeps a refresh that landed while a save was pending over the save's older row", async () => {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    const refreshed = { ...companyA, phone: "+96550000000", status: "active" as const };
+    state.fetchPlatformCompany.mockResolvedValueOnce(companyA).mockResolvedValue(refreshed);
+    state.deletePlatformCompany.mockRejectedValue(new Error("COMPANY_STORAGE_CLEANUP_FAILED"));
+    const pendingSave = deferred<typeof companyA>();
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+    showRoute(COMPANY_A);
+    await settle();
+
+    typeInto("#platform-company-name-en", "Acme Holding");
+    await act(async () => button("common.save").click());
+    // While the save's audit write is pending, a failed delete reloads the company.
+    await act(async () => button("platformCompaniesUi.delete.button").click());
+    await settle();
+    typeInto("#platform-company-delete-name", "Acme");
+    await act(async () => button("platformCompaniesUi.delete.confirm").click());
+    await settle();
+    await act(async () => pendingSave.resolve({ ...companyA, nameEn: "Acme Holding" }));
+    await settle();
+
+    const phone = document.querySelector("#platform-company-phone") as HTMLInputElement;
+    expect(phone.value).toBe("+96550000000");
+    expect(document.body.textContent).toContain("platformCompaniesUi.status.active");
+    expect(state.fetchPlatformCompany).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the saved name when a reload started before the save returns the old one", async () => {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    const savedA = { ...companyA, nameEn: "Acme Holding" };
+    const staleReload = deferred<typeof companyA>();
+    state.fetchPlatformCompany
+      .mockResolvedValueOnce(companyA)
+      .mockReturnValueOnce(staleReload.promise)
+      .mockResolvedValue(savedA);
+    state.deletePlatformCompany.mockRejectedValue(new Error("COMPANY_STORAGE_CLEANUP_FAILED"));
+    state.updatePlatformCompany.mockResolvedValue(savedA);
+    showRoute(COMPANY_A);
+    await settle();
+
+    // A failed delete starts a reload that stays pending.
+    await act(async () => button("platformCompaniesUi.delete.button").click());
+    await settle();
+    typeInto("#platform-company-delete-name", "Acme");
+    await act(async () => button("platformCompaniesUi.delete.confirm").click());
+    await settle();
+    typeInto("#platform-company-name-en", "Acme Holding");
+    await act(async () => button("common.save").click());
+    await settle();
+    await act(async () => staleReload.resolve(companyA));
+    await settle();
+
+    const nameEn = document.querySelector("#platform-company-name-en") as HTMLInputElement;
+    expect(nameEn.value).toBe("Acme Holding");
+  });
+
+  it("drops a save for A that returns after the route went to B and back to A", async () => {
+    const { companyA } = await showCompanyA();
+    const pendingSave = deferred<typeof companyA>();
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+
+    typeInto("#platform-company-name-en", "Acme Holding");
+    await act(async () => button("common.save").click());
+    showRoute(COMPANY_B);
+    await settle();
+    typeInto("#platform-company-phone", "+96551111111");
+    showRoute(COMPANY_A);
+    await settle();
+    const readsBefore = state.fetchPlatformCompany.mock.calls.length;
+    await act(async () => pendingSave.resolve({ ...companyA, nameEn: "Acme Holding" }));
+    await settle();
+
+    const nameEn = document.querySelector("#platform-company-name-en") as HTMLInputElement;
+    const phone = document.querySelector("#platform-company-phone") as HTMLInputElement;
+    expect(nameEn.value).toBe(companyA.nameEn);
+    expect(phone.value).toBe("");
+    expect(state.fetchPlatformCompany.mock.calls.length).toBe(readsBefore + 1);
+    expect(document.body.textContent).not.toContain("common.saved");
+  });
+
   it("disables saving while the company's deletion is in progress", async () => {
     state.fetchPlatformCompany.mockResolvedValue({
       ...suspendedCompany(COMPANY_A, "Acme"),

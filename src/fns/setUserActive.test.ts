@@ -48,6 +48,7 @@ vi.mock("@/company/requestCompany.server", () => ({
   }),
 }));
 
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { setUserActive } from "./setUserActive";
 
 const USER = "11111111-1111-1111-1111-111111111111";
@@ -251,5 +252,26 @@ describe("setUserActive reactivation", () => {
       p_before: { is_active: false },
       p_after: { is_active: true },
     });
+  });
+
+  it("refuses deactivating the company primary owner before banning in GoTrue", async () => {
+    mocks.from.mockImplementation((table: string) => {
+      if (table !== "profiles") return {};
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: { is_active: true, is_company_owner: true },
+              error: null,
+            }),
+          }),
+        }),
+      };
+    });
+
+    const result = await callSetActive(false);
+
+    expect(result).toEqual({ ok: false, error: COMPANY_OWNER_PROTECTED });
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
   });
 });

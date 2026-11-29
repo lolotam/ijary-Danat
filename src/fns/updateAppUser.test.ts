@@ -53,6 +53,7 @@ vi.mock("@/company/requestCompany.server", () => ({
 }));
 
 import { updateAppUser } from "./updateAppUser";
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { parseUserConflict } from "@/lib/userConflicts";
 
 const USER = "11111111-1111-1111-1111-111111111111";
@@ -656,5 +657,58 @@ describe("updateAppUser email handling", () => {
       value: "new@example.com",
       owner: "Faisal",
     });
+  });
+
+  it("refuses changing the company primary owner's role away from admin before any GoTrue write", async () => {
+    mocks.from.mockImplementation((table: string) => {
+      if (table !== "profiles") return {};
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: { tenant_id: null, is_company_owner: true },
+              error: null,
+            }),
+          }),
+        }),
+      };
+    });
+
+    await expect(callUpdate({ displayName: "New Name", role: "accountant" })).rejects.toThrow(
+      COMPANY_OWNER_PROTECTED,
+    );
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
+  });
+
+  it("allows editing the company primary owner when role is null (no role change)", async () => {
+    const profileUpdates: Array<Record<string, unknown>> = [];
+    mocks.from.mockImplementation((table: string) => {
+      if (table !== "profiles") return {};
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: { tenant_id: null, is_company_owner: true },
+              error: null,
+            }),
+          }),
+        }),
+        update: (payload: Record<string, unknown>) => {
+          profileUpdates.push(payload);
+          return { eq: async () => ({ error: null }) };
+        },
+      };
+    });
+
+    await expect(callUpdate({ displayName: "New Name", role: null })).resolves.toEqual({
+      updated: true,
+      userId: USER,
+      tenantContactSynced: true,
+    });
+    expect(profileUpdates).toEqual([{ display_name: "New Name" }]);
+    expect(mocks.updateUserById).toHaveBeenCalledWith(
+      USER,
+      expect.objectContaining({ user_metadata: { display_name: "New Name" } }),
+    );
   });
 });

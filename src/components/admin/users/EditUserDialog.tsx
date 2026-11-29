@@ -102,6 +102,7 @@ export function EditUserDialog({
     [user],
   );
   const hasMultipleManagerialRoles = managerialRoles.length > 1;
+  const isCompanyOwner = Boolean(user?.is_company_owner);
 
   // A stable primitive standing in for "assignedTenantIds has arrived", so the
   // sync effect below can react to the load *finishing* without reacting to
@@ -185,7 +186,7 @@ export function EditUserDialog({
           // an account holding several managerial roles at once — the select
           // can only ever show one of them, so sending it would silently
           // drop whichever role the form never displayed.
-          ...(isTenant || hasMultipleManagerialRoles ? {} : { role }),
+          ...(isTenant || hasMultipleManagerialRoles || isCompanyOwner ? {} : { role }),
           ...(isTenant
             ? { tenantId: tenantIds[0] }
             : canAssignTenants && tenantIdsChanged
@@ -279,7 +280,7 @@ export function EditUserDialog({
               <Select
                 value={role}
                 onValueChange={(v) => setRole(v as any)}
-                disabled={hasMultipleManagerialRoles}
+                disabled={hasMultipleManagerialRoles || isCompanyOwner}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -293,12 +294,14 @@ export function EditUserDialog({
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                {hasMultipleManagerialRoles
-                  ? t("users.multipleManagerialRoles").replace(
-                      "{roles}",
-                      managerialRoles.map((r) => t(`roles.${r}`)).join(", "),
-                    )
-                  : t("users.roleEditHint")}
+                {isCompanyOwner
+                  ? t("users.ownerRoleLocked")
+                  : hasMultipleManagerialRoles
+                    ? t("users.multipleManagerialRoles").replace(
+                        "{roles}",
+                        managerialRoles.map((r) => t(`roles.${r}`)).join(", "),
+                      )
+                    : t("users.roleEditHint")}
               </p>
             </div>
           )}

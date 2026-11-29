@@ -26,6 +26,12 @@ export const USERNAME_TAKEN = "USERNAME_TAKEN";
 /** رفض: البريد الإلكتروني محجوز لحساب آخر داخل الشركة نفسها. */
 export const EMAIL_TAKEN = "EMAIL_TAKEN";
 
+/** رفض: يجب أن يحمل المالك الأساسي دور مدير داخل الشركة. */
+export const OWNER_MUST_BE_ADMIN = "OWNER_MUST_BE_ADMIN";
+
+/** رفض: يجب أن يكون المالك الأساسي نشطاً. */
+export const OWNER_MUST_BE_ACTIVE = "OWNER_MUST_BE_ACTIVE";
+
 /** بيانات حساب موظف داخل شركة. */
 export interface PlatformStaffAccount {
   /** معرّف مشرف المنصة الذي ينشئ الحساب؛ يُكتب في `user_roles.granted_by`. */
@@ -42,6 +48,8 @@ export interface PlatformStaffAccount {
   phone?: string | null;
   /** الدور داخل الشركة. */
   role: "admin" | "accountant" | "collector" | "readonly";
+  /** هل هذا الحساب هو المالك الأساسي للشركة (اختياري). */
+  isCompanyOwner?: boolean;
 }
 
 /**
@@ -178,6 +186,7 @@ export async function createPlatformStaffAccount(
       email: account.email ?? null,
       phone: account.phone ?? null,
       is_active: true,
+      is_company_owner: account.isCompanyOwner ?? false,
       must_change_password: true,
     })
     .select("id")

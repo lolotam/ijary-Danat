@@ -33,6 +33,7 @@ import {
   platformSetUserActive,
   type PlatformStaffRole,
 } from "@/platform/users";
+import { platformDeleteUser, platformSetCompanyOwner } from "@/platform/companyOwner";
 
 /**
  * أغلفة دوال الخادم لعمليات لوحة المنصة، مع ما يستدعيها منها المتصفح.
@@ -116,6 +117,11 @@ const resetCompanyUserPasswordSchema = z.object({
   userId: z.string().uuid(),
 });
 
+const companyUserTargetSchema = z.object({
+  companyId: z.string().uuid(),
+  userId: z.string().uuid(),
+});
+
 /** مخطط قراءة شركة واحدة. */
 const fetchCompanySchema = z.object({ companyId: z.string().uuid() });
 
@@ -142,6 +148,12 @@ export type SetPlatformCompanyUserActiveInput = z.input<typeof setCompanyUserAct
 
 /** مدخل إعادة تعيين كلمة مرور كما تقبله اللوحة. */
 export type ResetPlatformCompanyUserPasswordInput = z.input<typeof resetCompanyUserPasswordSchema>;
+
+/** مدخل تعيين المالك الأساسي للشركة كما تقبله اللوحة. */
+export type SetPlatformCompanyOwnerInput = z.input<typeof companyUserTargetSchema>;
+
+/** مدخل حذف حساب موظف كما تقبله اللوحة. */
+export type DeletePlatformCompanyUserInput = z.input<typeof companyUserTargetSchema>;
 
 /** مدخل تسجيل اشتراك جديد كما تقبله اللوحة. */
 export type RecordPlatformSubscriptionInput = z.input<typeof recordSubscriptionSchema>;
@@ -217,6 +229,16 @@ const resetPlatformCompanyUserPasswordFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseServerInput(resetCompanyUserPasswordSchema, data))
   .handler(async ({ data }) => platformResetPassword(data));
 
+/** ينقل علامة المالك الأساسي للشركة إلى مدير نشط آخر. */
+const setPlatformCompanyOwnerFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseServerInput(companyUserTargetSchema, data))
+  .handler(async ({ data }) => platformSetCompanyOwner(data));
+
+/** يحذف حساب موظف داخل شركة نهائياً. */
+const deletePlatformCompanyUserFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseServerInput(companyUserTargetSchema, data))
+  .handler(async ({ data }) => platformDeleteUser(data));
+
 /** يسرد سجل اشتراكات شركة واحدة. */
 const listSubscriptionsFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseServerInput(fetchCompanySchema, data))
@@ -285,6 +307,16 @@ export function setPlatformCompanyUserActive(input: SetPlatformCompanyUserActive
 /** يعيد تعيين كلمة مرور حساب موظف من المتصفح. */
 export function resetPlatformCompanyUserPassword(input: ResetPlatformCompanyUserPasswordInput) {
   return callPlatformOperation(resetPlatformCompanyUserPasswordFn, input);
+}
+
+/** ينقل علامة المالك الأساسي للشركة من المتصفح. */
+export function setPlatformCompanyOwner(input: SetPlatformCompanyOwnerInput) {
+  return callPlatformOperation(setPlatformCompanyOwnerFn, input);
+}
+
+/** يحذف حساب موظف داخل شركة من المتصفح. */
+export function deletePlatformCompanyUser(input: DeletePlatformCompanyUserInput) {
+  return callPlatformOperation(deletePlatformCompanyUserFn, input);
 }
 
 /** يقرأ سجل اشتراكات شركة من المتصفح، مع رمز الجلسة. */

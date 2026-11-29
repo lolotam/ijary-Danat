@@ -34,4 +34,12 @@ export const platformCompanies: Record<string, string> = {
     "توقف الحذف لأن المحاولة استغرقت وقتاً أطول من المسموح، والشركة لم تُحذف. قد لا تتمكن من إعادة المحاولة أو إلغاء الحذف حتى تنتهي المحاولة السابقة (حتى 24 ساعة).",
   "platformCompanies.error.ARCHIVE_REASON_INVALID": "اكتب سبباً للأرشفة لا يزيد على 500 محرف.",
   "platformCompanies.error.PLATFORM_ACTOR_REQUIRED": "هذه العملية تتطلب حساب مشرف منصة نشطاً.",
+  "platformCompanies.error.OWNER_MUST_BE_ADMIN":
+    "يجب أن يحمل الحساب دور مدير في الشركة قبل تعيينه مالكاً أساسياً.",
+  "platformCompanies.error.OWNER_MUST_BE_ACTIVE":
+    "يجب أن يكون الحساب نشطاً قبل تعيينه مالكاً أساسياً للشركة.",
+  "platformCompanies.error.COMPANY_OWNER_PROTECTED":
+    "هذا حساب المالك الأساسي للشركة ولا يمكن حذفه أو إيقافه أو تغيير دوره إلا من إدارة المنصة.",
+  "platformCompanies.error.PLATFORM_ADMIN_PROTECTED":
+    "لا يمكن حذف حساب مشرف منصة من قائمة حسابات الشركة.",
 };

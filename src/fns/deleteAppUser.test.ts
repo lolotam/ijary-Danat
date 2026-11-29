@@ -48,6 +48,7 @@ vi.mock("@/company/requestCompany.server", () => ({
   }),
 }));
 
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { deleteAppUser } from "./deleteAppUser";
 
 const TARGET = "11111111-1111-1111-1111-111111111111";
@@ -115,5 +116,11 @@ describe("deleteAppUser", () => {
     profilesReturning([{ username: "bob" }, null]);
     mocks.deleteUser.mockResolvedValue({ error: { message: "boom" } });
     await expect(callDelete(TARGET)).rejects.toThrow("boom");
+  });
+
+  it("refuses deleting the company primary owner before calling GoTrue", async () => {
+    profilesReturning([{ username: "owner", is_company_owner: true }, null]);
+    await expect(callDelete(TARGET)).rejects.toThrow(COMPANY_OWNER_PROTECTED);
+    expect(mocks.deleteUser).not.toHaveBeenCalled();
   });
 });

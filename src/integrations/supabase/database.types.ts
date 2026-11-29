@@ -1926,6 +1926,7 @@ export interface Database {
           email: string | null;
           id: string;
           is_active: boolean;
+          is_company_owner: boolean;
           must_change_password: boolean;
           phone: string | null;
           preferred_locale: LocaleCode;
@@ -1940,6 +1941,7 @@ export interface Database {
           email?: string | null;
           id: string;
           is_active?: boolean;
+          is_company_owner?: boolean;
           must_change_password?: boolean;
           phone?: string | null;
           preferred_locale?: LocaleCode;
@@ -1954,6 +1956,7 @@ export interface Database {
           email?: string | null;
           id?: string;
           is_active?: boolean;
+          is_company_owner?: boolean;
           must_change_password?: boolean;
           phone?: string | null;
           preferred_locale?: LocaleCode;
@@ -2744,6 +2747,11 @@ export interface Database {
       platform_restore_company: {
         Args: { p_company_id: string; p_actor_id: string };
         Returns: { company_id: string; status: CompanyStatus; archived_at: string | null };
+      };
+      /** Migration 356 — ينقل علامة المالك الأساسي للشركة إلى مدير نشط فيها؛ لـ service_role فقط. */
+      platform_set_company_owner: {
+        Args: { p_company_id: string; p_user_id: string };
+        Returns: string | null;
       };
       platform_overview_totals: {
         Args: Record<PropertyKey, never>;

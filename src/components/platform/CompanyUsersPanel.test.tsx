@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => {
     setPlatformCompanyUserActive: vi.fn(),
     createPlatformCompanyUser: vi.fn(),
     resetPlatformCompanyUserPassword: vi.fn(),
+    setPlatformCompanyOwner: vi.fn(),
+    deletePlatformCompanyUser: vi.fn(),
   };
 });
 
@@ -31,6 +33,8 @@ vi.mock("@/platform/platformFns", async (original) => ({
   setPlatformCompanyUserActive: mocks.setPlatformCompanyUserActive,
   createPlatformCompanyUser: mocks.createPlatformCompanyUser,
   resetPlatformCompanyUserPassword: mocks.resetPlatformCompanyUserPassword,
+  setPlatformCompanyOwner: mocks.setPlatformCompanyOwner,
+  deletePlatformCompanyUser: mocks.deletePlatformCompanyUser,
 }));
 
 // The provider is replaced so the rendered text is the translation key itself:
@@ -68,9 +72,39 @@ const USER = {
   email: "sara@acme.test",
   phone: null,
   isActive: false,
+  isCompanyOwner: false,
   mustChangePassword: false,
   roles: ["accountant" as const],
   createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+const OWNER_ID = "44444444-4444-4444-8444-444444444444";
+const SECOND_ADMIN_ID = "55555555-5555-4555-8555-555555555555";
+
+const OWNER = {
+  id: OWNER_ID,
+  displayName: "Owner",
+  username: "owner",
+  email: "owner@acme.test",
+  phone: null,
+  isActive: true,
+  isCompanyOwner: true,
+  mustChangePassword: false,
+  roles: ["admin" as const],
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+const SECOND_ADMIN = {
+  id: SECOND_ADMIN_ID,
+  displayName: "Second Admin",
+  username: "admin2",
+  email: "admin2@acme.test",
+  phone: null,
+  isActive: true,
+  isCompanyOwner: false,
+  mustChangePassword: false,
+  roles: ["admin" as const],
+  createdAt: "2026-01-02T00:00:00.000Z",
 };
 
 let container: HTMLDivElement;
@@ -109,6 +143,11 @@ describe("the company users panel", () => {
       userId: USER_ID,
       tempPassword: "Tmp-S3cret-Pass",
     });
+    mocks.setPlatformCompanyOwner.mockResolvedValue({
+      userId: SECOND_ADMIN_ID,
+      previousOwnerId: OWNER_ID,
+    });
+    mocks.deletePlatformCompanyUser.mockResolvedValue({ deleted: true, userId: USER_ID });
   });
 
   afterEach(() => {
@@ -145,5 +184,37 @@ describe("the company users panel", () => {
       userId: USER_ID,
     });
     expect(document.body.textContent).toContain("Tmp-S3cret-Pass");
+  });
+
+  it("shows the primary owner badge, transfers ownership to an active admin, and deletes a user", async () => {
+    mocks.fetchPlatformCompanyUsers.mockResolvedValue({
+      rows: [OWNER, SECOND_ADMIN],
+      count: 2,
+    });
+    mount();
+    await settle();
+
+    expect(document.body.textContent).toContain("platformCompaniesUi.users.primaryOwner");
+
+    await act(async () => button("platformCompaniesUi.users.makeOwner").click());
+    await settle();
+    await act(async () => button("common.confirm").click());
+    await settle();
+
+    expect(mocks.setPlatformCompanyOwner).toHaveBeenCalledWith({
+      companyId: COMPANY_ID,
+      userId: SECOND_ADMIN_ID,
+    });
+
+    await act(async () => button("platformCompaniesUi.users.delete").click());
+    await settle();
+    expect(document.body.textContent).toContain("platformCompaniesUi.users.delete.ownerBody");
+    await act(async () => button("common.confirm").click());
+    await settle();
+
+    expect(mocks.deletePlatformCompanyUser).toHaveBeenCalledWith({
+      companyId: COMPANY_ID,
+      userId: OWNER_ID,
+    });
   });
 });

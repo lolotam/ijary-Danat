@@ -6,6 +6,7 @@ import { requireRequestCompany } from "@/company/requestCompany.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { authErrorMessage } from "@/lib/authErrorMessage";
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { normalisePhoneForSave } from "@/lib/phoneConflicts.server";
 import { updateAuthUserById } from "@/platform/authAdmin.server";
@@ -70,13 +71,17 @@ export const updateAppUser = createServerFn({ method: "POST" })
     // and which tenant the contact sync targets when this request does not
     // move the link itself. Skipped when neither needs it.
     let currentTenantId: string | null = null;
-    if (data.phone !== undefined || data.tenantId === undefined) {
+    const needsRoleChangeCheck = data.role != null && data.role !== "admin";
+    if (data.phone !== undefined || data.tenantId === undefined || needsRoleChangeCheck) {
       const currentProfile = await db
         .from("profiles")
-        .select("tenant_id")
+        .select("tenant_id, is_company_owner")
         .eq("id", data.userId)
         .single();
       if (currentProfile.error) throw new Error(currentProfile.error.message);
+      if (needsRoleChangeCheck && currentProfile.data.is_company_owner) {
+        throw new Error(COMPANY_OWNER_PROTECTED);
+      }
       currentTenantId = currentProfile.data.tenant_id;
     }
 

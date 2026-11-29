@@ -5,6 +5,7 @@ import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { authErrorMessage } from "@/lib/authErrorMessage";
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { deleteAuthUser } from "@/platform/authAdmin.server";
 import { requireRole } from "@/fns/requirePermission";
@@ -44,12 +45,15 @@ export const deleteAppUser = createServerFn({ method: "POST" })
 
     const profile = await db
       .from("profiles")
-      .select("username, display_name, tenant_id")
+      .select("username, display_name, tenant_id, is_company_owner")
       .eq("id", data.userId)
       .maybeSingle();
     if (profile.error) throw new Error(profile.error.message);
     if (!profile.data) {
       throw new Error("User account was not found in this company.");
+    }
+    if (profile.data.is_company_owner) {
+      throw new Error(COMPANY_OWNER_PROTECTED);
     }
 
     const deleteRes = await deleteAuthUser(data.userId);
@@ -75,7 +79,11 @@ export const deleteAppUser = createServerFn({ method: "POST" })
       p_action: "user.delete",
       p_entity_type: "user",
       p_entity_id: data.userId,
-      p_before: profile.data ?? null,
+      p_before: {
+        username: profile.data.username,
+        display_name: profile.data.display_name,
+        tenant_id: profile.data.tenant_id,
+      },
       p_after: null,
       p_result: "success",
       p_error_code: null,

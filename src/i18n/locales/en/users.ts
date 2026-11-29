@@ -69,6 +69,10 @@ export const users: Record<string, string> = {
     "The account was saved, but the linked tenant record's email or WhatsApp could not be updated.",
   "users.updated": "User updated.",
   "users.deleted": "User deleted.",
+  "users.primaryOwner": "Primary owner",
+  "users.ownerRoleLocked": "The primary owner's role cannot be changed from inside the company.",
+  "users.companyOwnerProtected":
+    "This is the company's primary owner account and can only be deleted, deactivated, or have its role changed from the platform panel.",
   "users.deleteNotConfirmed":
     "The server did not confirm the account was deleted. Refresh and check before trying again.",
   "users.editUser": "Edit user",

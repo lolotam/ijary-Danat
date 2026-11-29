@@ -274,6 +274,7 @@ export async function platformCreateCompany(input: {
       email: creation.firstAdmin.email,
       phone: creation.firstAdmin.phone,
       role: "admin",
+      isCompanyOwner: true,
     });
     adminUserId = account.userId;
 

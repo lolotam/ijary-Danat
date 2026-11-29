@@ -44,6 +44,8 @@ import { createAppUser } from "@/fns/createAppUser";
 import { deleteAppUser } from "@/fns/deleteAppUser";
 import { updateAppUser } from "@/fns/updateAppUser";
 import { PERMISSIONS } from "@/lib/permissions";
+import { extractErrorMessage } from "@/lib/extractErrorMessage";
+import { describeUserError } from "@/lib/userConflicts";
 import { useQueryClient } from "@tanstack/react-query";
 import { APP_ROLES, type RevokeTarget } from "@/components/admin/users/userRoles";
 import { CreateUserDialog } from "@/components/admin/users/CreateUserDialog";
@@ -243,7 +245,7 @@ function UsersPage() {
       setRevokeTarget(null);
     } catch (error) {
       toast.error(t("users.actionError"), {
-        description: error instanceof Error ? error.message : undefined,
+        description: describeUserError(extractErrorMessage(error), t),
       });
     }
   }
@@ -253,7 +255,7 @@ function UsersPage() {
       toast.success(t("users.statusUpdated"));
     } catch (error) {
       toast.error(t("users.actionError"), {
-        description: error instanceof Error ? error.message : undefined,
+        description: describeUserError(extractErrorMessage(error), t),
       });
     }
   }
@@ -274,7 +276,7 @@ function UsersPage() {
       await refetchUsers();
     } catch (error) {
       toast.error(t("users.actionError"), {
-        description: error instanceof Error ? error.message : undefined,
+        description: describeUserError(extractErrorMessage(error), t),
       });
     } finally {
       setDeletePending(false);

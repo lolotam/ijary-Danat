@@ -93,7 +93,14 @@ export function UsersTable({
           {users.map((profile, index) => (
             <TableRow key={profile.id}>
               <TableCell>{index + 1}</TableCell>
-              <TableCell className="font-medium">{profile.username ?? "—"}</TableCell>
+              <TableCell className="font-medium">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>{profile.username ?? "—"}</span>
+                  {profile.is_company_owner && (
+                    <Badge variant="secondary">{t("users.primaryOwner")}</Badge>
+                  )}
+                </div>
+              </TableCell>
               <TableCell>{profile.display_name ?? "—"}</TableCell>
               <TableCell>
                 <LtrText>{profile.email ?? "—"}</LtrText>
@@ -144,7 +151,7 @@ export function UsersTable({
                   {profile.roles.map((role) => (
                     <Badge key={role} variant="secondary" className="gap-1">
                       {t(`roles.${role}`)}
-                      {canRevoke && (
+                      {canRevoke && !(profile.is_company_owner && role === "admin") && (
                         <button
                           type="button"
                           className="rounded px-1 hover:bg-destructive/15 hover:text-destructive"
@@ -168,11 +175,13 @@ export function UsersTable({
               </TableCell>
               <TableCell>
                 <div className="flex items-center gap-2">
-                  <Switch
-                    checked={profile.is_active}
-                    disabled={!canToggleActive || statusPending}
-                    onCheckedChange={(checked) => updateActiveStatus(profile.id, checked)}
-                  />
+                  {!profile.is_company_owner && (
+                    <Switch
+                      checked={profile.is_active}
+                      disabled={!canToggleActive || statusPending}
+                      onCheckedChange={(checked) => updateActiveStatus(profile.id, checked)}
+                    />
+                  )}
                   <span className="text-xs text-muted-foreground">
                     {profile.is_active ? t("users.active") : t("users.inactive")}
                   </span>
@@ -224,18 +233,20 @@ export function UsersTable({
                   >
                     <Pencil className="size-4" />
                   </Button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="text-destructive"
-                    disabled={!canManageAccounts}
-                    title={t("common.delete")}
-                    aria-label={t("common.delete")}
-                    onClick={() => requestDelete(profile)}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
+                  {!profile.is_company_owner && (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="text-destructive"
+                      disabled={!canManageAccounts}
+                      title={t("common.delete")}
+                      aria-label={t("common.delete")}
+                      onClick={() => requestDelete(profile)}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  )}
                 </div>
               </TableCell>
             </TableRow>

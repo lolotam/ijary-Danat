@@ -1,0 +1,391 @@
+import { randomUUID } from "node:crypto";
+
+import type { PoolClient } from "pg";
+import { afterAll, describe, expect, test } from "vitest";
+
+import { runAsCompanyService, runAsUser, seedTwoCompanies } from "@/db/isolation/twoCompanies";
+import { seedPlatformAdmin } from "@/db/platform/platformAdminFixture";
+import { actAs, actAsSuperuser, captureRaise, closePool, withRollback } from "@/db/testDb";
+
+afterAll(closePool);
+
+/**
+ * يعلّم مدير الشركة الموجود في `seedTwoCompanies` كمالكٍ أساسي لها داخل الاختبار.
+ */
+async function markAsOwner(client: PoolClient, companyId: string, userId: string): Promise<void> {
+  await actAsSuperuser(client);
+  await client.query(
+    `update public.profiles set is_company_owner = true where id = $1 and company_id = $2`,
+    [userId, companyId],
+  );
+}
+
+/**
+ * ينشئ مستخدم GoTrue وملفه الشخصي ودوره داخل الشركة لأغراض الاختبار.
+ */
+async function insertStaffUser(
+  client: PoolClient,
+  opts: {
+    companyId: string;
+    role: "admin" | "accountant";
+    grantedBy: string | null;
+    createdAt?: string;
+    isActive?: boolean;
+  },
+): Promise<string> {
+  const userId = randomUUID();
+  await actAsSuperuser(client);
+  await client.query(`insert into auth.users (id, email) values ($1, $2)`, [
+    userId,
+    `${userId}@users.local`,
+  ]);
+  await client.query(
+    `insert into public.profiles (id, company_id, username, display_name, is_active, created_at)
+     values ($1, $2, $3, $4, $5, coalesce($6::timestamptz, now()))
+     on conflict (id) do update
+       set company_id = excluded.company_id,
+           username = excluded.username,
+           display_name = excluded.display_name,
+           is_active = excluded.is_active,
+           created_at = excluded.created_at`,
+    [
+      userId,
+      opts.companyId,
+      `u_${userId.slice(0, 8)}`,
+      "Staff",
+      opts.isActive ?? true,
+      opts.createdAt ?? null,
+    ],
+  );
+  await client.query(
+    `insert into public.user_roles (company_id, user_id, role, granted_by)
+     values ($1, $2, $3, $4)`,
+    [opts.companyId, userId, opts.role, opts.grantedBy],
+  );
+  return userId;
+}
+
+/**
+ * ينفّذ عبارة تعديل داخل نقطة حفظ ويؤكد منعها برفع خطأ (حماية المالك أو RLS/الصلاحيات) أو بتأثّر 0 صف.
+ */
+async function expectBlockedMutation(
+  client: PoolClient,
+  run: () => Promise<{ rowCount: number | null }>,
+): Promise<void> {
+  let rowCount: number | null = null;
+  const err = await captureRaise(client, async () => {
+    const res = await run();
+    rowCount = res.rowCount;
+  });
+  if (err !== null) {
+    expect(err).toMatch(/COMPANY_OWNER_PROTECTED|row-level security|permission denied/i);
+  } else {
+    expect(rowCount).toBe(0);
+  }
+}
+
+describe("356_company_primary_owner: one primary owner per company and protection triggers", () => {
+  test("unique index refuses a second primary owner in the same company", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+
+      const err = await captureRaise(client, () =>
+        client.query(`update public.profiles set is_company_owner = true where id = $1`, [
+          A.users.accountant.id,
+        ]),
+      );
+      expect(err).toMatch(/profiles_one_owner_per_company|duplicate key/i);
+    });
+  });
+
+  test("company_service cannot delete, deactivate, flip owner flag, or strip/change owner admin role", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+
+      await runAsCompanyService(client, A.id, async () => {
+        expect(
+          await captureRaise(client, () =>
+            client.query(`delete from public.profiles where id = $1`, [A.users.admin.id]),
+          ),
+        ).toBe("COMPANY_OWNER_PROTECTED");
+
+        expect(
+          await captureRaise(client, () =>
+            client.query(`update public.profiles set is_active = false where id = $1`, [
+              A.users.admin.id,
+            ]),
+          ),
+        ).toBe("COMPANY_OWNER_PROTECTED");
+
+        expect(
+          await captureRaise(client, () =>
+            client.query(`update public.profiles set is_company_owner = false where id = $1`, [
+              A.users.admin.id,
+            ]),
+          ),
+        ).toBe("COMPANY_OWNER_PROTECTED");
+
+        expect(
+          await captureRaise(client, () =>
+            client.query(
+              `delete from public.user_roles where user_id = $1 and company_id = $2 and role = 'admin'`,
+              [A.users.admin.id, A.id],
+            ),
+          ),
+        ).toBe("COMPANY_OWNER_PROTECTED");
+
+        expect(
+          await captureRaise(client, () =>
+            client.query(
+              `update public.user_roles set role = 'accountant' where user_id = $1 and company_id = $2 and role = 'admin'`,
+              [A.users.admin.id, A.id],
+            ),
+          ),
+        ).toBe("COMPANY_OWNER_PROTECTED");
+      });
+    });
+  });
+
+  test("authenticated admin of the same company cannot delete, deactivate, flip owner flag, or strip owner admin role", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+
+      // RLS or the trigger may be the layer that stops each statement for `authenticated`.
+      await runAsUser(client, A.users.admin, async () => {
+        await expectBlockedMutation(client, () =>
+          client.query(`delete from public.profiles where id = $1`, [A.users.admin.id]),
+        );
+
+        await expectBlockedMutation(client, () =>
+          client.query(`update public.profiles set is_active = false where id = $1`, [
+            A.users.admin.id,
+          ]),
+        );
+
+        await expectBlockedMutation(client, () =>
+          client.query(`update public.profiles set is_company_owner = false where id = $1`, [
+            A.users.admin.id,
+          ]),
+        );
+
+        await expectBlockedMutation(client, () =>
+          client.query(
+            `delete from public.user_roles where user_id = $1 and company_id = $2 and role = 'admin'`,
+            [A.users.admin.id, A.id],
+          ),
+        );
+      });
+
+      await actAsSuperuser(client);
+      const { rows: profileRows } = await client.query<{
+        is_active: boolean;
+        is_company_owner: boolean;
+      }>(`select is_active, is_company_owner from public.profiles where id = $1`, [
+        A.users.admin.id,
+      ]);
+      expect(profileRows).toEqual([{ is_active: true, is_company_owner: true }]);
+
+      const { rows: roleRows } = await client.query<{ role: string }>(
+        `select role from public.user_roles where user_id = $1 and company_id = $2 and role = 'admin'`,
+        [A.users.admin.id, A.id],
+      );
+      expect(roleRows).toHaveLength(1);
+    });
+  });
+
+  test("non-owner staff row can still be deactivated and deleted", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+
+      await runAsCompanyService(client, A.id, async () => {
+        await client.query(`update public.profiles set is_active = false where id = $1`, [
+          A.users.accountant.id,
+        ]);
+        const { rowCount } = await client.query(`delete from public.profiles where id = $1`, [
+          A.users.accountant.id,
+        ]);
+        expect(rowCount).toBe(1);
+      });
+    });
+  });
+
+  test("auth.users cascade delete without clearing owner flag fails, while service_role clear + delete succeeds", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+
+      // Even as superuser (simulating GoTrue cascade), deleting auth.users
+      // while is_company_owner = true is blocked by the DELETE trigger.
+      await actAsSuperuser(client);
+      expect(
+        await captureRaise(client, () =>
+          client.query(`delete from auth.users where id = $1`, [A.users.admin.id]),
+        ),
+      ).toBe("COMPANY_OWNER_PROTECTED");
+
+      // service_role clears the flag first, then deletes the profile/auth user.
+      await actAs(client, "service_role");
+      await client.query(
+        `update public.profiles set is_company_owner = false where id = $1 and company_id = $2`,
+        [A.users.admin.id, A.id],
+      );
+      await actAsSuperuser(client);
+      const { rowCount } = await client.query(`delete from auth.users where id = $1`, [
+        A.users.admin.id,
+      ]);
+      expect(rowCount).toBe(1);
+    });
+  });
+
+  test("platform_set_company_owner moves owner, enforces admin/active/company, and is service_role-only", async () => {
+    await withRollback(async (client) => {
+      const { A, B } = await seedTwoCompanies(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+      const secondAdmin = await insertStaffUser(client, {
+        companyId: A.id,
+        role: "admin",
+        grantedBy: null,
+      });
+
+      // company_service and authenticated cannot execute the RPC.
+      await runAsCompanyService(client, A.id, async () => {
+        expect(
+          await captureRaise(client, () =>
+            client.query(`select public.platform_set_company_owner($1, $2)`, [A.id, secondAdmin]),
+          ),
+        ).toMatch(/permission denied/i);
+      });
+      await runAsUser(client, A.users.admin, async () => {
+        expect(
+          await captureRaise(client, () =>
+            client.query(`select public.platform_set_company_owner($1, $2)`, [A.id, secondAdmin]),
+          ),
+        ).toMatch(/permission denied/i);
+      });
+
+      await actAs(client, "service_role");
+
+      // Refuses non-admin target
+      expect(
+        await captureRaise(client, () =>
+          client.query(`select public.platform_set_company_owner($1, $2)`, [
+            A.id,
+            A.users.accountant.id,
+          ]),
+        ),
+      ).toBe("OWNER_MUST_BE_ADMIN");
+
+      // Refuses target from another company
+      expect(
+        await captureRaise(client, () =>
+          client.query(`select public.platform_set_company_owner($1, $2)`, [
+            A.id,
+            B.users.admin.id,
+          ]),
+        ),
+      ).toBe("USER_NOT_FOUND");
+
+      // Refuses inactive admin
+      await client.query(`update public.profiles set is_active = false where id = $1`, [
+        secondAdmin,
+      ]);
+      expect(
+        await captureRaise(client, () =>
+          client.query(`select public.platform_set_company_owner($1, $2)`, [A.id, secondAdmin]),
+        ),
+      ).toBe("OWNER_MUST_BE_ACTIVE");
+
+      // Reactivate and transfer
+      await client.query(`update public.profiles set is_active = true where id = $1`, [
+        secondAdmin,
+      ]);
+      const { rows } = await client.query<{ prev: string | null }>(
+        `select public.platform_set_company_owner($1, $2) as prev`,
+        [A.id, secondAdmin],
+      );
+      expect(rows[0].prev).toBe(A.users.admin.id);
+
+      await actAsSuperuser(client);
+      const { rows: owners } = await client.query<{ id: string; is_company_owner: boolean }>(
+        `select id, is_company_owner from public.profiles where id = any($1::uuid[]) order by id`,
+        [[A.users.admin.id, secondAdmin]],
+      );
+      expect(owners.find((r) => r.id === A.users.admin.id)?.is_company_owner).toBe(false);
+      expect(owners.find((r) => r.id === secondAdmin)?.is_company_owner).toBe(true);
+    });
+  });
+
+  test("backfill prefers earliest admin granted by a platform admin, with earliest-admin fallback", async () => {
+    await withRollback(async (client) => {
+      const { A, B } = await seedTwoCompanies(client);
+      const platformAdminId = await seedPlatformAdmin(client);
+
+      // Clear any existing owner flags on A and B so we can test the backfill deterministically.
+      await actAsSuperuser(client);
+      await client.query(
+        `update public.profiles set is_company_owner = false where company_id in ($1, $2)`,
+        [A.id, B.id],
+      );
+
+      // In company A: seedTwoCompanies created A.users.admin earlier (granted_by null);
+      // add a platform-granted admin created later and verify backfill picks it.
+      const platformGrantedAdmin = await insertStaffUser(client, {
+        companyId: A.id,
+        role: "admin",
+        grantedBy: platformAdminId,
+        createdAt: "2026-06-01T00:00:00Z",
+      });
+
+      // Run the exact backfill query from migration 356.
+      await client.query(`
+        with ranked_owners as (
+          select distinct on (p.company_id)
+                 p.id,
+                 p.company_id
+            from public.profiles p
+            join public.user_roles ur
+              on ur.user_id = p.id
+             and ur.company_id = p.company_id
+             and ur.role = 'admin'
+            left join public.platform_admins pa_grant
+              on pa_grant.user_id = ur.granted_by
+           where p.company_id is not null
+             and not exists (
+               select 1
+                 from public.platform_admins pa_self
+                where pa_self.user_id = p.id
+             )
+             and not exists (
+               select 1
+                 from public.profiles existing
+                where existing.company_id = p.company_id
+                  and existing.is_company_owner
+             )
+           order by p.company_id, (pa_grant.user_id is not null) desc, p.created_at asc, p.id asc
+        )
+        update public.profiles p
+           set is_company_owner = true
+          from ranked_owners ro
+         where p.id = ro.id
+           and p.company_id = ro.company_id
+      `);
+
+      const { rows: ownerA } = await client.query<{ id: string }>(
+        `select id from public.profiles where company_id = $1 and is_company_owner`,
+        [A.id],
+      );
+      expect(ownerA.map((r) => r.id)).toEqual([platformGrantedAdmin]);
+
+      // Company B has no platform-granted admin, so it falls back to B.users.admin.
+      const { rows: ownerB } = await client.query<{ id: string }>(
+        `select id from public.profiles where company_id = $1 and is_company_owner`,
+        [B.id],
+      );
+      expect(ownerB.map((r) => r.id)).toEqual([B.users.admin.id]);
+    });
+  });
+});

@@ -120,7 +120,9 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.delete.confirm": "Delete permanently",
 
   "platformCompaniesUi.users.title": "Company accounts",
+  "platformCompaniesUi.users.refresh": "Refresh",
   "platformCompaniesUi.users.create": "New account",
+  "platformCompaniesUi.users.primaryOwner": "Primary owner",
   "platformCompaniesUi.users.role": "Role",
   "platformCompaniesUi.users.active": "Active",
   "platformCompaniesUi.users.inactive": "Suspended",
@@ -149,4 +151,14 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.users.role.accountant": "Accountant",
   "platformCompaniesUi.users.role.collector": "Collector",
   "platformCompaniesUi.users.role.readonly": "Read only",
+  "platformCompaniesUi.users.makeOwner": "Make primary owner",
+  "platformCompaniesUi.users.makeOwner.title": "Set company primary owner",
+  "platformCompaniesUi.users.makeOwner.body":
+    "Primary owner status will be transferred to this account. Nobody inside the company will be able to delete, deactivate, or change its role.",
+  "platformCompaniesUi.users.delete": "Delete",
+  "platformCompaniesUi.users.delete.title": "Delete user account",
+  "platformCompaniesUi.users.delete.body":
+    "This account will be permanently deleted and will no longer be able to sign in.",
+  "platformCompaniesUi.users.delete.ownerBody":
+    "Warning: this account is the company's primary owner. Deleting it leaves the company without a primary owner until a new one is set.",
 };

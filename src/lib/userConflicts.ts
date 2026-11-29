@@ -1,3 +1,5 @@
+import { COMPANY_OWNER_PROTECTED } from "./companyOwnerProtection";
+
 /**
  * أنواع التعارض التي تمنع إنشاء حساب مستخدم أو حفظه.
  *
@@ -81,6 +83,9 @@ function conflictTemplate(conflict: UserConflict, t: (key: string) => string): s
  * this module does not know about still reaches the admin as it was thrown.
  */
 export function describeUserError(message: string, t: (key: string) => string): string {
+  if (message === COMPANY_OWNER_PROTECTED) {
+    return t("users.companyOwnerProtected");
+  }
   const conflict = parseUserConflict(message);
   if (!conflict) return message;
   // One pass over the template with a function replacer: inserted text is

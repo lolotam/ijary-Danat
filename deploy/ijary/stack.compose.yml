@@ -1,5 +1,6 @@
 # IJARY full stack for one Dokploy "compose" service: Postgres, GoTrue,
-# PostgREST, Storage, Kong, Redis, the web app and the worker.
+# PostgREST, Storage, Kong, Redis, the Evolution WhatsApp server, the web app
+# and the worker.
 #
 # Dokploy clones the repository on every push to `main` and runs this file, so
 # a merge to `main` redeploys the web app and the worker. The pinned images do
@@ -10,9 +11,10 @@
 # Environment tab in Dokploy, which writes them to `.env` next to this file on
 # every deploy; `docker compose` fills each `${NAME:?}` below from it, so a
 # missing value stops the deploy instead of starting a service without it.
-# The stack needs eight names (see deploy/ijary/README.md, "Secrets"):
+# The stack needs nine names (see deploy/ijary/README.md, "Secrets"):
 # POSTGRES_PASSWORD, JWT_SECRET, ANON_KEY, SERVICE_ROLE_KEY, REDIS_PASSWORD,
-# INTEGRATIONS_MASTER_KEY, MFA_RECOVERY_CODE_PEPPER and CRON_SECRET.
+# INTEGRATIONS_MASTER_KEY, MFA_RECOVERY_CODE_PEPPER, CRON_SECRET and
+# EVOLUTION_API_KEY.
 # Each service receives only the ones it uses, under the names its image
 # reads. The web app and the worker also load the whole `.env`, so a name
 # added in Dokploy reaches the application with a redeploy and no code change.
@@ -180,6 +182,70 @@ services:
       timeout: 5s
       retries: 5
 
+  # One platform Evolution server holds every company's WhatsApp QR session
+  # as its own instance (src/whatsapp/evolutionInstance.ts). Only web and
+  # worker call it, on the stack's private network; it has no public route.
+  # Its events reach the app through APP_BASE_URL, the public address, at
+  # /api/public/webhooks/evolution/<connection id>.
+  #
+  # The `evolution` alias is the address migration 178 seeded into the
+  # evolution_api provider config, so both paths reach this service. The
+  # alias lives on the stack's own network only, never on dokploy-network.
+  #
+  # v2.3.7 is the release Danat ran; Evolution keeps its own Postgres so its
+  # Prisma migrations never touch the IJARY schema.
+  ijary-evolution:
+    image: evoapicloud/evolution-api:v2.3.7
+    restart: unless-stopped
+    depends_on:
+      ijary-evolution-db:
+        condition: service_healthy
+    environment:
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://ijary-evolution:8080
+      DEL_INSTANCE: "false"
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${POSTGRES_PASSWORD:?}@ijary-evolution-db:5432/evolution?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: ijary
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "true"
+      DATABASE_SAVE_DATA_CONTACTS: "true"
+      DATABASE_SAVE_DATA_CHATS: "true"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      CONFIG_SESSION_PHONE_CLIENT: IJARY
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: "30"
+      LANGUAGE: en
+      LOG_LEVEL: ERROR,WARN,INFO
+    volumes:
+      - ijary_evolution_instances:/evolution/instances
+    networks:
+      default:
+        aliases:
+          - evolution
+
+  ijary-evolution-db:
+    image: postgres:16.10-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: evolution
+    volumes:
+      - ijary_evolution_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "evolution", "-d", "evolution"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   ijary-web:
     build:
       context: ../..
@@ -197,6 +263,8 @@ services:
       INTEGRATIONS_MASTER_KEY: ${INTEGRATIONS_MASTER_KEY:?}
       MFA_RECOVERY_CODE_PEPPER: ${MFA_RECOVERY_CODE_PEPPER:?}
       CRON_SECRET: ${CRON_SECRET:?}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?}
+      EVOLUTION_API_URL: http://ijary-evolution:8080
       REDIS_URL: redis://:${REDIS_PASSWORD:?}@ijary-redis:6379
       NODE_ENV: production
       PORT: "3000"
@@ -242,6 +310,8 @@ services:
       INTEGRATIONS_MASTER_KEY: ${INTEGRATIONS_MASTER_KEY:?}
       MFA_RECOVERY_CODE_PEPPER: ${MFA_RECOVERY_CODE_PEPPER:?}
       CRON_SECRET: ${CRON_SECRET:?}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?}
+      EVOLUTION_API_URL: http://ijary-evolution:8080
       REDIS_URL: redis://:${REDIS_PASSWORD:?}@ijary-redis:6379
       NODE_ENV: production
       SUPABASE_URL: https://api.ijary.app
@@ -255,6 +325,8 @@ volumes:
   ijary_db_data:
   ijary_storage_data:
   ijary_redis_data:
+  ijary_evolution_instances:
+  ijary_evolution_db_data:
 
 networks:
   dokploy-network:

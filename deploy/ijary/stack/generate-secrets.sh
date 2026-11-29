@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the IJARY stack's eight secrets to one file on the server, once, for
+# Writes the IJARY stack's nine secrets to one file on the server, once, for
 # pasting into the compose's Environment tab in Dokploy.
 #
 # Run it as root on any host with openssl, before the first deploy. It
@@ -11,7 +11,8 @@
 #
 # Output (mode 600, owner root), one KEY=VALUE per line:
 #   POSTGRES_PASSWORD, JWT_SECRET, ANON_KEY, SERVICE_ROLE_KEY, REDIS_PASSWORD,
-#   INTEGRATIONS_MASTER_KEY, MFA_RECOVERY_CODE_PEPPER, CRON_SECRET
+#   INTEGRATIONS_MASTER_KEY, MFA_RECOVERY_CODE_PEPPER, CRON_SECRET,
+#   EVOLUTION_API_KEY
 # deploy/ijary/stack.compose.yml hands each service the ones it uses.
 # Delete the file once its content is saved in Dokploy.
 set -euo pipefail
@@ -53,7 +54,7 @@ refuse_if_present() {
   fi
 }
 
-# ينشئ الأسرار الثمانية ويكتبها في ملف واحد جاهز للصق في Dokploy.
+# ينشئ الأسرار التسعة ويكتبها في ملف واحد جاهز للصق في Dokploy.
 main() {
   refuse_if_present
 
@@ -61,7 +62,7 @@ main() {
   jwt_secret="$(random_alnum 48)"
 
   printf '%s
-'     "POSTGRES_PASSWORD=$(random_alnum 40)"     "JWT_SECRET=$jwt_secret"     "ANON_KEY=$(sign_role_jwt anon "$jwt_secret")"     "SERVICE_ROLE_KEY=$(sign_role_jwt service_role "$jwt_secret")"     "REDIS_PASSWORD=$(random_alnum 40)"     "INTEGRATIONS_MASTER_KEY=$(openssl rand -base64 32)"     "MFA_RECOVERY_CODE_PEPPER=$(openssl rand -base64 32)"     "CRON_SECRET=$(random_alnum 48)"     > "$OUT_FILE"
+'     "POSTGRES_PASSWORD=$(random_alnum 40)"     "JWT_SECRET=$jwt_secret"     "ANON_KEY=$(sign_role_jwt anon "$jwt_secret")"     "SERVICE_ROLE_KEY=$(sign_role_jwt service_role "$jwt_secret")"     "REDIS_PASSWORD=$(random_alnum 40)"     "INTEGRATIONS_MASTER_KEY=$(openssl rand -base64 32)"     "MFA_RECOVERY_CODE_PEPPER=$(openssl rand -base64 32)"     "CRON_SECRET=$(random_alnum 48)"     "EVOLUTION_API_KEY=$(random_alnum 48)"     > "$OUT_FILE"
   chmod 600 "$OUT_FILE"
   echo "wrote $OUT_FILE"
 }

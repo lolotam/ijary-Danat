@@ -24,4 +24,26 @@ export const platformCompanies: Record<string, string> = {
     "This username is already taken by another account in this company.",
   "platformCompanies.error.EMAIL_TAKEN":
     "This email address is already used by another account in this company.",
+  "platformCompanies.error.COMPANY_NOT_SUSPENDED":
+    "Suspend or archive the company before deleting it permanently.",
+  "platformCompanies.error.COMPANY_NOT_EMPTY":
+    "The company cannot be deleted: it has contracts, invoices, payments, payment requests, expenses, salaries, or renter documents or messages. Archive it instead.",
+  "platformCompanies.error.CONFIRM_NAME_MISMATCH":
+    "The name you typed does not match the company name.",
+  "platformCompanies.error.COMPANY_UPDATE_CONFLICT":
+    "The company changed since this page loaded, so this edit was not saved. The company was reloaded: check the values and save again.",
+  "platformCompanies.error.COMPANY_STORAGE_CLEANUP_FAILED":
+    "Some of the company's public files could not be removed, and other public files may already be gone. The company was not deleted and its deletion is still in progress: retry or cancel the deletion. If an earlier file removal is unconfirmed, retry and cancel may stay unavailable for up to 24 hours.",
+  "platformCompanies.error.COMPANY_DELETION_IN_PROGRESS":
+    "Deleting this company started and did not finish. Retry or cancel the deletion before any other change.",
+  "platformCompanies.error.COMPANY_DELETION_NOT_STARTED":
+    "Deleting this company has not started. Start the deletion again.",
+  "platformCompanies.error.COMPANY_DELETION_BUSY":
+    "A deletion attempt for this company is still open and may still be removing its files, so the deletion cannot be cancelled or retried now. Try again once the attempt ends, or after 24 hours if it does not.",
+  "platformCompanies.error.COMPANY_DELETION_ATTEMPT_EXPIRED":
+    "The deletion stopped because the attempt took longer than allowed, and the company was not deleted. Retrying or cancelling the deletion may stay unavailable until the previous attempt finishes (up to 24 hours).",
+  "platformCompanies.error.ARCHIVE_REASON_INVALID":
+    "Write a reason for archiving of up to 500 characters.",
+  "platformCompanies.error.PLATFORM_ACTOR_REQUIRED":
+    "This action requires an active platform administrator account.",
 };

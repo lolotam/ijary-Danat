@@ -42,6 +42,7 @@ import { Route as PlatformForgotPasswordRouteImport } from './routes/platform.fo
 import { Route as PlatformGatewaysRouteImport } from './routes/platform.gateways'
 import { Route as PlatformLoginRouteImport } from './routes/platform.login'
 import { Route as PlatformMfaRouteImport } from './routes/platform.mfa'
+import { Route as PlatformSettingsRouteImport } from './routes/platform.settings'
 import { Route as PortalIndexRouteImport } from './routes/portal.index'
 import { Route as PortalAccountRouteImport } from './routes/portal.account'
 import { Route as PortalInvoicesRouteImport } from './routes/portal.invoices'
@@ -246,6 +247,11 @@ const PlatformLoginRoute = PlatformLoginRouteImport.update({
 const PlatformMfaRoute = PlatformMfaRouteImport.update({
   id: '/mfa',
   path: '/mfa',
+  getParentRoute: () => PlatformRoute,
+} as any)
+const PlatformSettingsRoute = PlatformSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => PlatformRoute,
 } as any)
 const PortalIndexRoute = PortalIndexRouteImport.update({
@@ -491,6 +497,7 @@ export interface FileRoutesByFullPath {
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
+  '/platform/settings': typeof PlatformSettingsRoute
   '/portal/account': typeof PortalAccountRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
@@ -562,6 +569,7 @@ export interface FileRoutesByTo {
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
+  '/platform/settings': typeof PlatformSettingsRoute
   '/portal/account': typeof PortalAccountRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
@@ -637,6 +645,7 @@ export interface FileRoutesById {
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
+  '/platform/settings': typeof PlatformSettingsRoute
   '/portal/account': typeof PortalAccountRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
@@ -714,6 +723,7 @@ export interface FileRouteTypes {
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
+    | '/platform/settings'
     | '/portal/account'
     | '/portal/invoices'
     | '/portal/lease'
@@ -785,6 +795,7 @@ export interface FileRouteTypes {
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
+    | '/platform/settings'
     | '/portal/account'
     | '/portal/invoices'
     | '/portal/lease'
@@ -859,6 +870,7 @@ export interface FileRouteTypes {
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
+    | '/platform/settings'
     | '/portal/account'
     | '/portal/invoices'
     | '/portal/lease'
@@ -1159,6 +1171,13 @@ declare module '@tanstack/react-router' {
       path: '/mfa'
       fullPath: '/platform/mfa'
       preLoaderRoute: typeof PlatformMfaRouteImport
+      parentRoute: typeof PlatformRoute
+    }
+    '/platform/settings': {
+      id: '/platform/settings'
+      path: '/settings'
+      fullPath: '/platform/settings'
+      preLoaderRoute: typeof PlatformSettingsRouteImport
       parentRoute: typeof PlatformRoute
     }
     '/portal/': {
@@ -1548,6 +1567,7 @@ interface PlatformRouteChildren {
   PlatformGatewaysRoute: typeof PlatformGatewaysRoute
   PlatformLoginRoute: typeof PlatformLoginRoute
   PlatformMfaRoute: typeof PlatformMfaRoute
+  PlatformSettingsRoute: typeof PlatformSettingsRoute
   PlatformIndexRoute: typeof PlatformIndexRoute
   PlatformCompaniesIdRoute: typeof PlatformCompaniesIdRoute
   PlatformCompaniesIndexRoute: typeof PlatformCompaniesIndexRoute
@@ -1561,6 +1581,7 @@ const PlatformRouteChildren: PlatformRouteChildren = {
   PlatformGatewaysRoute: PlatformGatewaysRoute,
   PlatformLoginRoute: PlatformLoginRoute,
   PlatformMfaRoute: PlatformMfaRoute,
+  PlatformSettingsRoute: PlatformSettingsRoute,
   PlatformIndexRoute: PlatformIndexRoute,
   PlatformCompaniesIdRoute: PlatformCompaniesIdRoute,
   PlatformCompaniesIndexRoute: PlatformCompaniesIndexRoute,

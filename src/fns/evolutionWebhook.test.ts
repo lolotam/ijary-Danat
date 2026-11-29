@@ -13,6 +13,12 @@ const confirmSessionDisconnectMock = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/fns/evolutionSessionWatch", () => ({
   confirmSessionDisconnect: (...args: unknown[]) => confirmSessionDisconnectMock(...args),
 }));
+const enableProviderMock = vi.fn().mockResolvedValue(undefined);
+const queueHistorySyncMock = vi.fn().mockResolvedValue(undefined);
+vi.mock("@/fns/evolutionSessionOpened.server", () => ({
+  enableEvolutionProviderIfFree: (...args: unknown[]) => enableProviderMock(...args),
+  queueHistorySyncAfterPairing: (...args: unknown[]) => queueHistorySyncMock(...args),
+}));
 
 // The webhook secret is decrypted for real, so the test needs a master key and
 // the same encrypt/bytea helpers the pairing path uses.
@@ -178,6 +184,8 @@ describe("respondToEvolutionWebhook", () => {
     db.lookupCalls = [];
     db.rpcError = null;
     confirmSessionDisconnectMock.mockReset().mockResolvedValue(undefined);
+    enableProviderMock.mockReset().mockResolvedValue(undefined);
+    queueHistorySyncMock.mockReset().mockResolvedValue(undefined);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -549,6 +557,57 @@ describe("respondToEvolutionWebhook", () => {
 
       expect(response.status).toBe(200);
       expect(confirmSessionDisconnectMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // 2026-11-29, company danat-future: after a QR scan the inbox stayed empty
+  // because nothing turned the provider on or fetched the phone's history.
+  describe("new pairing on connection.update", () => {
+    it("21: open after pairing enables the provider and queues a history sync", async () => {
+      db.connection = { ...db.connection, status: "pairing" };
+
+      const response = await callWebhook(
+        webhookRequest({
+          event: "connection.update",
+          instance: INSTANCE_NAME,
+          data: { state: "open" },
+        }),
+      );
+      await Promise.resolve();
+
+      expect(response.status).toBe(200);
+      expect(enableProviderMock).toHaveBeenCalledWith(expect.anything(), TEST_COMPANY_ID);
+      expect(queueHistorySyncMock).toHaveBeenCalledWith(expect.anything(), CONNECTION_ID);
+    });
+
+    it("22: a repeated open on a connected session queues nothing", async () => {
+      await callWebhook(
+        webhookRequest({
+          event: "connection.update",
+          instance: INSTANCE_NAME,
+          data: { state: "open" },
+        }),
+      );
+
+      expect(enableProviderMock).not.toHaveBeenCalled();
+      expect(queueHistorySyncMock).not.toHaveBeenCalled();
+    });
+
+    it("23: a failed post-pairing setup still answers 200", async () => {
+      db.connection = { ...db.connection, status: "disconnected" };
+      enableProviderMock.mockRejectedValueOnce(new Error("provider update failed"));
+
+      const response = await callWebhook(
+        webhookRequest({
+          event: "connection.update",
+          instance: INSTANCE_NAME,
+          data: { state: "open" },
+        }),
+      );
+      await Promise.resolve();
+
+      expect(response.status).toBe(200);
+      expect(queueHistorySyncMock).not.toHaveBeenCalled();
     });
   });
 });

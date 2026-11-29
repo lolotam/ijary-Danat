@@ -6,6 +6,10 @@ import { z } from "zod";
 import { companyClient } from "@/company/companyClient.server";
 import { backfillChatAvatarsInBackground } from "@/fns/evolutionAvatars.server";
 import { buildIngestRow } from "@/fns/evolutionIngestRow";
+import {
+  enableEvolutionProviderIfFree,
+  queueHistorySyncAfterPairing,
+} from "@/fns/evolutionSessionOpened.server";
 import { confirmSessionDisconnect } from "@/fns/evolutionSessionWatch";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type {
@@ -202,8 +206,25 @@ function connectionStatusUpdates(
 }
 
 /**
+ * يفعّل المزوّد ثم يحجز مزامنة السجل بعد اقتران جديد.
+ *
+ * Runs after the status row is saved and off the response path: a retry of
+ * this event sees the connection already connected and would never get here
+ * again, so a failure is logged rather than turned into a webhook error.
+ */
+async function onNewPairing(
+  db: SupabaseClient<Database>,
+  owner: WhatsappConnectionOwner,
+): Promise<void> {
+  await enableEvolutionProviderIfFree(db, owner.company_id);
+  await queueHistorySyncAfterPairing(db, owner.id);
+}
+
+/**
  * يحدّث حالة اتصال الجلسة من حدث ويبهوك ويطلق تأكيد الانقطاع للحالات غير المتصلة.
  *
+ * A new pairing (any state to connected) turns the Evolution provider on and
+ * queues a history sweep, so a rescan after expiry fills in the missed chats.
  * Non-connected states trigger a live probe in the background so the webhook
  * still returns 200 immediately without risking an unhandled rejection.
  */
@@ -222,6 +243,16 @@ async function handleConnectionUpdate(
     .update(connectionStatusUpdates(status, owner.status))
     .eq("id", owner.id);
   if (result.error) throw new Error(result.error.message);
+
+  if (status === "connected" && owner.status !== "connected") {
+    void onNewPairing(db, owner).catch((error) => {
+      console.error(
+        "[evolution-webhook] post-pairing setup failed",
+        error instanceof Error ? error.message : String(error),
+      );
+    });
+    return;
+  }
 
   if (status !== "connected" && status !== "pairing") {
     void confirmSessionDisconnect({

@@ -10,9 +10,23 @@ import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useI18n } from "@/i18n/provider";
 import { supabase } from "@/integrations/supabase/client";
+import { getPlatformMfaStatus, type PlatformMfaStatus } from "@/platform/platformMfaSettingsFns";
 
 /** حالة بوابة لوحة المشرف العام قبل عرض أي بيانات. */
 export type PlatformAccess = "loading" | "login" | "mfa" | "ready" | "denied";
+
+/** نوع المسار داخل لوحة المنصة. */
+export type PlatformRouteKind = "login" | "mfa" | "panel";
+
+/** قرار البوابة مقروناً بنوع المسار الذي حُسم لأجله. */
+interface PlatformGate {
+  /** نوع المسار الذي حُسمت البوابة لأجله. */
+  route: PlatformRouteKind;
+  /** حالة الوصول المحسومة. */
+  access: PlatformAccess;
+  /** هل تُعرض خطوة العامل الثاني بلا إطار اللوحة. */
+  showMfaStep: boolean;
+}
 
 /** المدخلات المطلوبة لحسم بوابة المنصة. */
 export interface PlatformAccessInput {
@@ -23,19 +37,45 @@ export interface PlatformAccessInput {
 }
 
 /**
- * يحسم حالة بوابة لوحة المشرف العام من الجلسة وعامل التحقق الثاني.
+ * يحسم حالة بوابة لوحة المشرف العام من الجلسة ونتيجة `is_platform_admin()`.
  *
- * `is_platform_admin()` requires `aal2`, so before the second factor it answers
- * false even for a real admin: the roster check is only meaningful afterwards.
- * An aal1 session therefore goes to MFA, and the roster decides access only
- * once the session carries the claim. No platform data renders before both.
+ * `is_platform_admin()` returns true when the caller has an active row AND
+ * either carries `aal2` or has `mfa_enabled = false`. When the RPC returns
+ * false, an `aal2` session means the user is not an active platform admin
+ * (`denied`), whereas an `aal1` session still needs the second factor (`mfa`).
  */
 export function resolvePlatformAccess(input: PlatformAccessInput): PlatformAccess {
   if (input.loading) return "loading";
   if (!input.hasUser) return "login";
-  if (!input.aal2) return "mfa";
-  if (!input.isAdmin) return "denied";
-  return "ready";
+  if (input.isAdmin) return "ready";
+  if (input.aal2) return "denied";
+  return "mfa";
+}
+
+/**
+ * يقرّر ما إذا كان على المشرف تسجيل عامل جديد على شاشة العامل الثاني.
+ *
+ * The flag is the only source of truth here: `is_platform_admin()` answers true
+ * for an `aal2` session whether the flag is on or off, so the client cannot
+ * tell "the factor was just deleted for a fresh code" from "two-step
+ * verification is off". The server reads both facts in one call.
+ */
+function needsMfaEnrolment(status: PlatformMfaStatus): boolean {
+  return status.enabled && !status.hasVerifiedFactor;
+}
+
+/**
+ * يقرأ حالة التحقق بخطوتين من الخادم، ويعيد null إذا تعذّرت القراءة.
+ *
+ * A failed read keeps the admin on the second-factor screen: leaving it on a
+ * guess could strand the account with the flag on and no factor at all.
+ */
+async function readMfaStatus(): Promise<PlatformMfaStatus | null> {
+  try {
+    return await getPlatformMfaStatus();
+  } catch {
+    return null;
+  }
 }
 
 /** صفحات المنصة التي تُعرض بلا جلسة: تسجيل الدخول واستعادة كلمة المرور. */
@@ -47,18 +87,23 @@ export const Route = createFileRoute("/platform")({
 });
 
 /**
- * غلاف لوحة المشرف العام: يمنع عرض أي بيانات قبل صف مشرف نشط وعامل ثانٍ.
+ * غلاف لوحة المشرف العام: يمنع عرض أي بيانات قبل تأكيد `is_platform_admin()`.
  *
  * The server's host middleware already returns 404 for `/platform/*` outside
- * the admin host. This guard is the session half: the browser session must
- * carry `aal2` and `is_platform_admin()` must answer true for the same JWT.
+ * the admin host. This guard is the session half: `is_platform_admin()` must
+ * answer true for the browser JWT (requiring `aal2` unless the admin turned
+ * two-step verification off).
  */
 export function PlatformLayout() {
   const { user, loading, signOut } = useAuth();
   const { t, dir, toggle } = useI18n();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const [access, setAccess] = useState<PlatformAccess>("loading");
+  const [gate, setGate] = useState<PlatformGate>({
+    route: "panel",
+    access: "loading",
+    showMfaStep: false,
+  });
   const [failed, setFailed] = useState(false);
 
   // Only the identity matters here; a token refresh must not re-run the guard.
@@ -68,14 +113,22 @@ export function PlatformLayout() {
   // sign-in form, so it gets the same anonymous outlet (D15).
   const isSignInPage = ANONYMOUS_PLATFORM_PAGES.has(pathname);
   const isMfaPage = pathname === "/platform/mfa";
+  const routeKind: PlatformRouteKind = isSignInPage ? "login" : isMfaPage ? "mfa" : "panel";
+
+  // A decision belongs to the route it was made for: on another route it is
+  // not settled yet, and the panel must wait instead of showing a screen the
+  // gate has not cleared.
+  const settled = gate.route === routeKind;
+  const access: PlatformAccess = settled ? gate.access : "loading";
+  const showMfaStep = settled && gate.showMfaStep;
 
   useEffect(() => {
     if (loading) {
-      setAccess("loading");
+      setGate({ route: routeKind, access: "loading", showMfaStep: false });
       return;
     }
     if (!userId) {
-      setAccess("login");
+      setGate({ route: routeKind, access: "login", showMfaStep: false });
       if (!isSignInPage) void navigate({ to: "/platform/login" });
       return;
     }
@@ -83,6 +136,12 @@ export function PlatformLayout() {
       void navigate({ to: "/platform" });
       return;
     }
+
+    // The second-factor screen must not mount before the gate says what it
+    // owes the admin: a mounted screen starts an enrolment, and a second
+    // mount would start a second enrolment on the same friendly name. So the
+    // decision goes back to "loading" and the screen waits for the check.
+    setGate({ route: routeKind, access: "loading", showMfaStep: false });
 
     let active = true;
 
@@ -99,7 +158,7 @@ export function PlatformLayout() {
         if (!active) return;
         if (levelError || adminError) {
           setFailed(true);
-          setAccess("denied");
+          setGate({ route: routeKind, access: "denied", showMfaStep: false });
           return;
         }
 
@@ -109,21 +168,40 @@ export function PlatformLayout() {
           aal2: level?.currentLevel === "aal2",
           isAdmin: isAdmin === true,
         });
-        setAccess(next);
+
+        if (next === "ready" && isMfaPage) {
+          // The MFA screen is only worth leaving when there is nothing left to
+          // do there: the flag is off, or a verified factor is still there.
+          // After "create a new code" the factor is gone and the flag is on, so
+          // the screen stays and enrols the fresh one.
+          const status = await readMfaStatus();
+          if (!active) return;
+          if (status && !needsMfaEnrolment(status)) {
+            setGate({ route: routeKind, access: "ready", showMfaStep: false });
+            void navigate({ to: "/platform" });
+            return;
+          }
+          setGate({ route: routeKind, access: "ready", showMfaStep: true });
+          return;
+        }
+
+        setGate({
+          route: routeKind,
+          access: next,
+          showMfaStep: next === "mfa" && isMfaPage,
+        });
 
         if (next === "denied") {
           await signOut();
           if (active) void navigate({ to: "/platform/login" });
         } else if (next === "mfa" && !isMfaPage) {
           void navigate({ to: "/platform/mfa" });
-        } else if (next === "ready" && isMfaPage) {
-          void navigate({ to: "/platform" });
         }
       } catch (error) {
         if (!active) return;
         console.warn("[platform] access check failed", error);
         setFailed(true);
-        setAccess("denied");
+        setGate({ route: routeKind, access: "denied", showMfaStep: false });
       }
     }
 
@@ -131,29 +209,12 @@ export function PlatformLayout() {
     return () => {
       active = false;
     };
-  }, [isMfaPage, isSignInPage, loading, navigate, signOut, userId]);
+  }, [isMfaPage, isSignInPage, loading, navigate, routeKind, signOut, userId]);
 
   // The sign-in form must render even with no session; the guard above would
   // otherwise redirect to itself forever.
-  // The second-factor step renders bare too: the panel's sidebar and header
-  // belong to an aal2 session only.
-  if (isSignInPage || (access === "mfa" && isMfaPage)) {
+  if (isSignInPage) {
     return <Outlet />;
-  }
-
-  if (access === "loading" || (access === "mfa" && !isMfaPage)) {
-    return (
-      <div
-        dir={dir}
-        className="grid min-h-dvh place-items-center bg-background px-6"
-        role="status"
-        aria-label={t("platform.loading")}
-      >
-        <p className="max-w-sm text-center text-sm text-muted-foreground">
-          {t("platform.loading")}
-        </p>
-      </div>
-    );
   }
 
   if (access === "denied" || access === "login") {
@@ -173,6 +234,42 @@ export function PlatformLayout() {
             {t("platform.login.submit")}
           </Button>
         </div>
+      </div>
+    );
+  }
+
+  // The second-factor step renders bare: the panel's sidebar and header
+  // belong to an aal2 session only. It also waits for the gate to settle,
+  // so it never mounts twice on the way in.
+  if (isMfaPage) {
+    if (!showMfaStep) {
+      return (
+        <div
+          dir={dir}
+          className="grid min-h-dvh place-items-center bg-background px-6"
+          role="status"
+          aria-label={t("platform.loading")}
+        >
+          <p className="max-w-sm text-center text-sm text-muted-foreground">
+            {t("platform.loading")}
+          </p>
+        </div>
+      );
+    }
+    return <Outlet />;
+  }
+
+  if (access === "loading" || access === "mfa") {
+    return (
+      <div
+        dir={dir}
+        className="grid min-h-dvh place-items-center bg-background px-6"
+        role="status"
+        aria-label={t("platform.loading")}
+      >
+        <p className="max-w-sm text-center text-sm text-muted-foreground">
+          {t("platform.loading")}
+        </p>
       </div>
     );
   }

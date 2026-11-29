@@ -295,15 +295,24 @@ describe("evolutionInstance", () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ message: "Instance already exists" }, 403))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }, 200))
       .mockResolvedValueOnce(jsonResponse({ ok: true }, 200));
     vi.stubGlobal("fetch", fetchMock);
 
     await ensureEvolutionInstance(COMPANY_ID);
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[1][0]).toBe(
       `https://evo.example.test/webhook/set/${EXPECTED_INSTANCE}`,
     );
+    // 2026-11-29: an instance paired before full-history sync kept only the
+    // partial snapshot, so a rescan brought no older chats into the inbox.
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      `https://evo.example.test/settings/set/${EXPECTED_INSTANCE}`,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({
+      syncFullHistory: true,
+    });
     expect(db.secrets).toHaveLength(2);
     expect(db.secrets[1].version).toBe(3);
   });

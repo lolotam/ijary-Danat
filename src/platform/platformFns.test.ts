@@ -49,10 +49,14 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 vi.mock("@/platform/companies", async (original) => ({
   ...(await original<typeof import("@/platform/companies")>()),
-  platformListCompanies: mocks.operations.platformListCompanies,
   platformGetCompany: mocks.operations.platformGetCompany,
   platformCreateCompany: mocks.operations.platformCreateCompany,
   platformUpdateCompany: mocks.operations.platformUpdateCompany,
+}));
+
+vi.mock("@/platform/companyList", async (original) => ({
+  ...(await original<typeof import("@/platform/companyList")>()),
+  platformListCompanies: mocks.operations.platformListCompanies,
 }));
 
 vi.mock("@/platform/companyStatus", async (original) => ({
@@ -135,9 +139,18 @@ describe("the platform server-function wrappers", () => {
     ],
     [
       "updates a company",
-      () => updatePlatformCompany({ companyId: COMPANY_ID, nameEn: "Acme Holding" }),
+      () =>
+        updatePlatformCompany({
+          companyId: COMPANY_ID,
+          nameEn: "Acme Holding",
+          expectedUpdatedAt: "2026-01-01T00:00:00.123456+00:00",
+        }),
       "platformUpdateCompany",
-      { companyId: COMPANY_ID, nameEn: "Acme Holding" },
+      {
+        companyId: COMPANY_ID,
+        nameEn: "Acme Holding",
+        expectedUpdatedAt: "2026-01-01T00:00:00.123456+00:00",
+      },
     ],
     [
       "changes the status of a company",

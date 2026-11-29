@@ -208,6 +208,9 @@ export async function ensureEvolutionInstance(
   } catch (error) {
     if (!isAlreadyExistsError(error)) throw error;
     await client.setWebhook(instanceName, webhook);
+    // Instances created before full-history sync was the default keep the
+    // partial snapshot until this is set; the next scan then imports it all.
+    await client.enableFullHistorySync(instanceName);
   }
 
   try {

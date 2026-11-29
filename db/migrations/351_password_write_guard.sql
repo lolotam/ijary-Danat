@@ -45,6 +45,11 @@
 --     ambiguous (hold, session sweep) and reopens nothing. The same revoke
 --     runs when the permit RPC itself failed, whose answer may have been lost
 --     with the permit still live.
+--   - The purge list of migration 346 (D9) does not know the four tables this
+--     branch adds (344, 345), and 346 is already released, so this migration
+--     redefines `company_purge_tables()` with the same signature, attributes
+--     and body plus those four names. Rolling this migration back restores
+--     346's list.
 --
 -- Rollback (in a maintenance window, see `deploy/ijary/README.md`):
 --   stop the web and worker instances, stop GoTrue and keep it stopped until
@@ -53,7 +58,14 @@
 --   drop function if exists public.revoke_platform_password_write_permit(uuid, uuid);
 --   drop function if exists public.revoke_password_write_permit(uuid, uuid, uuid);
 --   drop function if exists public.guard_password_write();
+--   restore public.company_purge_tables() to the list of migration 346, without
+--   email_test_reservations, password_reset_codes, password_reset_events and
+--   password_reset_inflight;
 --   then start GoTrue again and the previous release.
+
+------------------------------------------------------------
+-- 1. Password write guard (D7)
+------------------------------------------------------------
 
 /*
  * حارس كتابة كلمة المرور على `auth.users`: لا يسمح بتغيير `encrypted_password` إلا إذا
@@ -195,3 +207,56 @@ revoke execute on function public.revoke_platform_password_write_permit(uuid, uu
   from public, anon, authenticated, company_service;
 grant execute on function public.revoke_platform_password_write_permit(uuid, uuid)
   to service_role;
+
+------------------------------------------------------------
+-- 2. Purge list completed (D9)
+------------------------------------------------------------
+
+/*
+ * يعيد قائمة الجداول التي تُحذف صفوفها عند حذف الشركة؛ `platform_audit_log` محفوظ دائماً.
+ *
+ * 351 runs after 346; redefining here keeps the purge list complete without
+ * editing a released migration.
+ *
+ * The four tables this branch adds (344, 345) are company-scoped, so they are
+ * purged with the rest: `email_test_reservations` has no cascade on
+ * `companies` and would otherwise block the delete, and the password reset
+ * tables hold the company's reset history.
+ */
+create or replace function public.company_purge_tables()
+returns text[]
+language sql
+immutable
+security invoker
+set search_path = public
+as $$
+  select array[
+    'audit_logs', 'backups', 'building_categories', 'buildings', 'card_visibility',
+    'commercial_brand_contracts', 'commercial_brands', 'company_counters', 'company_domains',
+    'company_limits', 'company_modules', 'company_secrets', 'company_storage_usage',
+    'company_subscriptions', 'company_usage_monthly', 'concession_invoices', 'concessions',
+    'contact_inquiries', 'contract_closeout_deductions', 'contract_closeout_invoice_actions',
+    'contract_closeouts', 'contract_extra_charges', 'contract_operational_events',
+    'contract_units', 'contracts', 'cron_jobs', 'custom_role_permissions', 'custom_roles',
+    'deposits', 'electricity_charges', 'electricity_meters', 'electricity_tariffs',
+    'email_signatures', 'email_test_reservations', 'email_webhook_events',
+    'employee_documents', 'employees',
+    'evolution_connections', 'expense_categories', 'expenses', 'failed_login_attempts',
+    'gateway_connections', 'generated_reports', 'gmail_connections', 'gmail_messages',
+    'impersonation_sessions', 'import_batches', 'insurance_payments', 'invoice_items',
+    'invoice_years', 'invoices', 'job_requests', 'landing_carousel_slides', 'landing_media',
+    'landing_page_sections', 'landing_page_settings', 'leasing_inquiries',
+    'maintenance_requests', 'meter_readings', 'mfa_recovery_codes', 'notification_templates',
+    'notifications', 'option_list_items', 'option_lists', 'partial_payments',
+    'password_reset_codes', 'password_reset_events', 'password_reset_inflight',
+    'password_reset_tokens', 'payment_allocations', 'payment_requests', 'payments',
+    'profiles', 'properties', 'provider_configs', 'receipts', 'refunds', 'report_schedules',
+    'role_permissions', 'salaries', 'tenant_documents', 'tenant_messages', 'tenants', 'units',
+    'user_custom_roles', 'user_notices', 'user_roles', 'user_tenants', 'webhook_events',
+    'whatsapp_chats', 'whatsapp_connections', 'whatsapp_contact_contracts',
+    'whatsapp_contacts', 'whatsapp_messages'
+  ]::text[];
+$$;
+
+revoke execute on function public.company_purge_tables() from public, anon, authenticated;
+grant execute on function public.company_purge_tables() to service_role;

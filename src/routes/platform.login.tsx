@@ -37,10 +37,10 @@ export const Route = createFileRoute("/platform/login")({
  * صفحة دخول المشرف العام.
  *
  * Signs in through the browser client directly: the shared identifier resolver
- * requires a request company and has no meaning on the platform host. The
- * roster is not queried here because `is_platform_admin()` demands `aal2` and
- * would refuse a genuine admin who has just entered a password; the layout
- * checks the roster once the second factor has raised the session to aal2.
+ * requires a request company and has no meaning on the platform host. After
+ * password sign-in, an `aal1` session checks `is_platform_admin()` so an admin
+ * who turned two-step verification off goes straight to `/platform` without
+ * stopping at `/platform/mfa`.
  */
 export function PlatformLoginPage() {
   const { t, dir } = useI18n();
@@ -79,7 +79,18 @@ export function PlatformLoginPage() {
         return;
       }
 
-      void navigate({ to: level?.currentLevel === "aal2" ? "/platform" : "/platform/mfa" });
+      if (level?.currentLevel === "aal2") {
+        void navigate({ to: "/platform" });
+        return;
+      }
+
+      const { data: isAdmin, error: adminError } = await supabase.rpc("is_platform_admin");
+      if (adminError) {
+        setError(t("platform.login.error.generic"));
+        return;
+      }
+
+      void navigate({ to: isAdmin === true ? "/platform" : "/platform/mfa" });
     } catch (error) {
       console.warn("[platform/login] sign-in failed", error);
       setError(t("platform.login.error.generic"));

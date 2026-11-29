@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CompaniesTable } from "@/components/platform/CompaniesTable";
 import { CompanyCreateDialog } from "@/components/platform/CompanyCreateDialog";
@@ -15,8 +15,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/i18n/provider";
-import type { PlatformCompanySummary } from "@/platform/companies";
+import type { PlatformCompanySummary } from "@/platform/companyList";
 import { fetchPlatformCompanies, platformErrorMessage } from "@/platform/platformFns";
 
 /** عدد الشركات في الصفحة الواحدة. */
@@ -34,7 +35,10 @@ export const Route = createFileRoute("/platform/companies/")({
 });
 
 /**
- * شاشة شركات المنصة: بحث، وتصفية بالحالة، وتقسيم الصفحات.
+ * شاشة شركات المنصة: بحث، وتصفية بالحالة، وعرض المؤرشفة، وتقسيم الصفحات.
+ *
+ * Archived companies are a separate list behind the "archived" switch, so the
+ * default list only holds companies still being worked on.
  *
  * The search is applied when the form is submitted rather than on every
  * keystroke: a query per letter would put a read on the wire for every
@@ -48,29 +52,42 @@ export function PlatformCompaniesPage() {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("all");
+  const [archived, setArchived] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const loadSequence = useRef(0);
 
-  /** يقرأ صفحة الشركات بالفلاتر المطبّقة. */
+  /**
+   * يقرأ صفحة الشركات بالفلاتر المطبّقة، ولا يكتب إلا رد آخر طلب.
+   *
+   * A filter change starts a new request while the previous one may still be
+   * in flight; an older answer arriving last would show one list under the
+   * other list's filters. The status filter is not sent with the archived
+   * view: every archived company is suspended, so "active" would empty it.
+   */
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    const isLatest = () => sequence === loadSequence.current;
     setLoading(true);
     try {
       const result = await fetchPlatformCompanies({
-        status: status === "all" ? undefined : status,
+        status: archived || status === "all" ? undefined : status,
         search: search || undefined,
+        archived,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       });
+      if (!isLatest()) return;
       setRows(result.rows);
       setTotal(result.count);
       setError(null);
     } catch (cause) {
-      setError(platformErrorMessage(t, cause));
+      if (isLatest()) setError(platformErrorMessage(t, cause));
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
-  }, [page, search, status, t]);
+  }, [archived, page, search, status, t]);
 
   useEffect(() => {
     void load();
@@ -87,6 +104,12 @@ export function PlatformCompaniesPage() {
   function applyStatus(next: StatusFilter) {
     setPage(1);
     setStatus(next);
+  }
+
+  /** يبدّل بين قائمة الشركات المؤرشفة وغير المؤرشفة، ويعود إلى الصفحة الأولى. */
+  function applyArchived(next: boolean) {
+    setPage(1);
+    setArchived(next);
   }
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -118,6 +141,7 @@ export function PlatformCompaniesPage() {
           <Label htmlFor="platform-companies-status">{t("platformCompaniesUi.filter.label")}</Label>
           <Select
             value={status}
+            disabled={archived}
             onValueChange={(value) => {
               const match = STATUS_FILTERS.find((filter) => filter === value);
               if (match) applyStatus(match);
@@ -132,6 +156,16 @@ export function PlatformCompaniesPage() {
               <SelectItem value="suspended">{t("platformCompaniesUi.filter.suspended")}</SelectItem>
             </SelectContent>
           </Select>
+        </div>
+        <div className="flex items-center gap-2 pb-2">
+          <Switch
+            id="platform-companies-archived"
+            checked={archived}
+            onCheckedChange={applyArchived}
+          />
+          <Label htmlFor="platform-companies-archived">
+            {t("platformCompaniesUi.filter.archived")}
+          </Label>
         </div>
         <Button type="submit" variant="outline">
           {t("platformCompaniesUi.search")}

@@ -9,18 +9,36 @@ IJARY runs on the owner's Abdulaziz server (82.29.164.194) under Dokploy and Tra
 - **Web** — the TanStack Start / Nitro application built from the repository `Dockerfile`; the final `runtime` stage is the image the `ijary-web` service builds.
 - **Supabase** — self-hosted PostgreSQL, GoTrue, PostgREST, Storage and Kong (`ijary-db`, `ijary-auth`, `ijary-rest`, `ijary-storage`, `ijary-kong`). Realtime is not deployed. `supabase.env.example` here is the placeholder template for a Supabase stack deployed some other way.
 - **Redis and worker** — `ijary-redis` holds BullMQ queue state; `ijary-worker` runs the outbox relay, job handlers and schedules. The `job_requests` table in Postgres is the source of truth. [`docker-compose.yml`](docker-compose.yml) runs only these two, for a host where the rest is deployed separately.
-- **Evolution** — one platform WhatsApp QR server, configured through the platform environment. Companies reach it through per-company connections.
+- **Evolution** — `ijary-evolution`, one platform WhatsApp QR server (Evolution API v2.3.7) with its own Postgres, `ijary-evolution-db`. Each company's QR session is its own instance on it. Web and worker reach it at `http://ijary-evolution:8080` on the stack's private network (alias `evolution`, the address migration 178 seeded); it has no public route. Its events come back to the app through `APP_BASE_URL` at `/api/public/webhooks/evolution/<connection id>`.
 
 Only `ijary-web` and `ijary-kong` join Traefik's `dokploy-network`. No service publishes a host port.
 
 ## Server setup (stack.compose.yml)
 
-1. On the server, as root, run [`stack/generate-secrets.sh`](stack/generate-secrets.sh) once. It writes `/etc/dokploy/ijary-env/{db,auth,rest,storage,kong,redis,app}.env` (mode 600), prints only the file names, and refuses to run again over existing files. Optional integration names from the tables below go into `/etc/dokploy/ijary-env/app.env` by hand.
-2. In Dokploy, create a compose service from this repository, branch `main`, compose path `./deploy/ijary/stack.compose.yml`, with auto-deploy on. Add the domains `ijary.app` and `admin.ijary.app` on `ijary-web` port 3000, and `api.ijary.app` on `ijary-kong` port 8000, all with Let's Encrypt. Company hosts `<slug>.ijary.app` are matched by the `ijary-companies` regexp router declared in the compose labels.
+1. Generate the secrets: as root, run [`stack/generate-secrets.sh`](stack/generate-secrets.sh) once. It writes the nine names listed under "Secrets" below to `/root/ijary-dokploy.env` (mode 600), prints only that path, and refuses to overwrite it. Paste the file's content into the compose's Environment tab in Dokploy (step 2), then delete the file.
+2. In Dokploy, create a compose service from this repository, branch `main`, compose path `./deploy/ijary/stack.compose.yml`, with auto-deploy on, and save the secrets in its Environment tab. Add the domains `ijary.app` and `admin.ijary.app` on `ijary-web` port 3000, and `api.ijary.app` on `ijary-kong` port 8000, all with Let's Encrypt. Company hosts `<slug>.ijary.app` are matched by the `ijary-companies` regexp router declared in the compose labels. The `ijary-api-same-origin` router on `ijary-kong` also serves `/auth/v1/`, `/rest/v1/` and `/storage/v1/` on every `ijary.app` host, so the browser calls the API on the page's own host with no CORS preflight; `api.ijary.app` stays the server-side and fallback address.
 3. Deploy once so GoTrue and Storage create the `auth` and `storage` schemas, then build the database with `bash deploy/ijary/stack/apply-migrations.sh --fresh` from the Dokploy checkout of the repository.
 4. Create the first super admin with `scripts/create-platform-admin.ts`, then check the hosts as described under "Kong" below.
 
-Kong reads [`stack/kong.yml.template`](stack/kong.yml.template); its entrypoint fills the two API keys from `/etc/dokploy/ijary-env/kong.env` at start.
+Kong reads [`stack/kong.yml.template`](stack/kong.yml.template); its entrypoint fills the two API keys from its environment at start.
+
+### Secrets
+
+Dokploy writes the compose's Environment tab to `deploy/ijary/.env` on every deploy, and `docker compose` fills the `${NAME:?}` references in `stack.compose.yml` from it. A missing name stops the deploy; the running containers stay as they were. Dokploy keeps these values in plain text in its own database, so anyone who can open the Dokploy panel can read them.
+
+| Name                       | Given to                                                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `POSTGRES_PASSWORD`        | `ijary-db`; the database URLs of `ijary-auth`, `ijary-rest` and `ijary-storage` (all roles share it); `ijary-evolution-db`.    |
+| `JWT_SECRET`               | `ijary-db`, `ijary-auth`, `ijary-rest`, `ijary-storage`; `SUPABASE_JWT_SECRET` in web and worker.                              |
+| `ANON_KEY`                 | `ijary-storage`, `ijary-kong`; `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_ANON_KEY` in web and worker. Signed with `JWT_SECRET`. |
+| `SERVICE_ROLE_KEY`         | `ijary-storage`, `ijary-kong`; `SUPABASE_SERVICE_ROLE_KEY` in web and worker. Signed with `JWT_SECRET`.                        |
+| `REDIS_PASSWORD`           | `ijary-redis`; `REDIS_URL` in web and worker.                                                                                  |
+| `INTEGRATIONS_MASTER_KEY`  | Web and worker.                                                                                                                |
+| `MFA_RECOVERY_CODE_PEPPER` | Web and worker.                                                                                                                |
+| `CRON_SECRET`              | Web and worker.                                                                                                                |
+| `EVOLUTION_API_KEY`        | `AUTHENTICATION_API_KEY` in `ijary-evolution`; `EVOLUTION_API_KEY` in web and worker, which also get `EVOLUTION_API_URL`.      |
+
+`ijary-web` and `ijary-worker` also load the whole `.env`, so any other name added in the Environment tab, such as the optional integrations below, reaches the application after a redeploy. That also gives them the raw names above, `POSTGRES_PASSWORD` included. Values must not contain `$`, quotes or spaces; the generated ones are letters, digits and base64.
 
 ## Environment
 
@@ -57,7 +75,7 @@ Lovable preview uses `SELF_SUPABASE_*` aliases (`SELF_SUPABASE_URL`, `SELF_SUPAB
 | `RESEND_API_KEY`, `RESEND_FROM`                                                                                           | Resend credentials and sender address.                                                             |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`                                                           | SMTP credentials and sender address.                                                               |
 | `META_APP_ID`, `META_APP_SECRET`, `META_EMBEDDED_SIGNUP_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN`, `META_GRAPH_API_VERSION` | Meta Cloud API app, Embedded Signup, webhook verification and Graph version.                       |
-| `EVOLUTION_API_URL`, `EVOLUTION_API_KEY`                                                                                  | Platform Evolution server for WhatsApp QR connections.                                             |
+| `EVOLUTION_API_URL`, `EVOLUTION_API_KEY`                                                                                  | Platform Evolution server for WhatsApp QR connections. `stack.compose.yml` sets both.              |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`                                                                              | Cloudflare zone and token for the custom-hostname flow. Both are required together.                |
 | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`                                                            | Google OAuth app for the Gmail inbox connection.                                                   |
 | `GMAIL_REFRESH_TOKEN`, `GMAIL_SYNC_ADDRESS`, `GMAIL_SYNC_WINDOW`                                                          | Fallback mailbox, sync identity and sync look-back window.                                         |

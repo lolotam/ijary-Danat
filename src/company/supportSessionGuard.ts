@@ -14,14 +14,13 @@ function hasImpersonatorClaim(claims: unknown): boolean {
 }
 
 /**
- * يقرأ حمولة رمز Bearer من طلب HTTP النشط إن وُجد، أو يعيد null خارج سياق الطلب.
+ * يقرأ رمز Bearer من الطلب النشط، أو يعيد null خارج سياق الطلب أو بدون ترويسة.
  *
- * `requireSupabaseAuth` sets `context.claims` to `data.user` from GoTrue, which
- * does not carry custom JWT claims like `impersonator`. Reading the Bearer
- * payload directly ensures the guard catches support-session tokens in production
- * while still allowing unit tests to pass raw claims directly.
+ * One reader for the whole app: the platform guard, the support-session guard
+ * and the recent-TOTP check all need the caller's token, and each one used to
+ * re-implement the same header dance.
  */
-function readBearerClaimsFromRequest(): unknown {
+export function readBearerTokenFromRequest(): string | null {
   let request: Request;
   try {
     request = getRequest();
@@ -35,6 +34,13 @@ function readBearerClaimsFromRequest(): unknown {
   }
 
   const token = header.slice("bearer ".length).trim();
+  return token || null;
+}
+
+/**
+ * يفك حمولة رمز Bearer ويعيد ادعاءاته، أو null إذا لم يكن الرمز قابلاً للفك.
+ */
+export function decodeBearerClaims(token: string): unknown {
   const payload = token.split(".")[1];
   if (!payload) {
     return null;
@@ -45,6 +51,27 @@ function readBearerClaimsFromRequest(): unknown {
   } catch {
     return null;
   }
+}
+
+/**
+ * يقرأ حمولة رمز Bearer من طلب HTTP النشط إن وُجد، أو يعيد null خارج سياق الطلب.
+ *
+ * `requireSupabaseAuth` sets `context.claims` to `data.user` from GoTrue, which
+ * does not carry custom JWT claims like `impersonator`. Reading the Bearer
+ * payload directly ensures the guard catches support-session tokens in production
+ * while still allowing unit tests to pass raw claims directly.
+ *
+ * The payload is read WITHOUT verifying the signature, so this is safe only
+ * for callers that already passed `requirePlatformAdmin` or `requireSupabaseAuth`
+ * with the same header: those guards sent it through PostgREST or GoTrue and
+ * the database answered for it, so a forged header never reaches this code.
+ */
+export function readBearerClaimsFromRequest(): unknown {
+  const token = readBearerTokenFromRequest();
+  if (!token) {
+    return null;
+  }
+  return decodeBearerClaims(token);
 }
 
 /**

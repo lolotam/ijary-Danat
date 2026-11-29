@@ -21,6 +21,10 @@ import {
   replacePlatformRecoveryCodes,
   restorePlatformRecoveryCode,
 } from "@/platform/mfaFactorsAdmin.server";
+import {
+  hasVerifiedTotpFactor,
+  isFactorOwnershipUnproven,
+} from "@/platform/platformMfaSettings.server";
 import { requirePlatformAdmin } from "@/platform/requirePlatformAdmin.server";
 
 const redeemPlatformRecoveryCodeSchema = z.object({
@@ -28,12 +32,34 @@ const redeemPlatformRecoveryCodeSchema = z.object({
 });
 
 /**
+ * نتيجة إنشاء رموز استعادة جديدة لمشرف المنصة.
+ *
+ * The refusal carries a reason instead of a code list: a session that cannot
+ * prove it still holds the authenticator app gets no codes at all.
+ */
+export type RegeneratePlatformMfaRecoveryCodesResult =
+  | { codes: string[] }
+  | { ok: false; reason: "reverify_required" };
+
+/**
  * يولّد 10 رموز استرداد جديدة لمشرف المنصة بعد حذف جميع رموزه السابقة، ويتطلب تحقق `requirePlatformAdmin`.
+ *
+ * Recovery codes are the way back into an account that lost its phone, so
+ * minting them needs the same proof of ownership as deleting the factor: a
+ * verified factor belongs to the owner, and only the owner can prove he still
+ * holds the authenticator app. Without that proof a password-only session
+ * could mint codes, redeem one of them — which wipes every factor — and then
+ * enrol a factor of its own, locking the owner out of the panel.
  */
 export const regeneratePlatformMfaRecoveryCodes = createServerFn({ method: "POST" }).handler(
-  async () => {
+  async (): Promise<RegeneratePlatformMfaRecoveryCodesResult> => {
     const { userId } = await requirePlatformAdmin();
     assertNotSupportSession(null);
+
+    const hasFactor = await hasVerifiedTotpFactor(userId);
+    if (isFactorOwnershipUnproven(hasFactor)) {
+      return { ok: false, reason: "reverify_required" };
+    }
 
     const pepper = readRecoveryPepper();
     const codes = generateRecoveryCodes(10);

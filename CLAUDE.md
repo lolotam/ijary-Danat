@@ -185,7 +185,9 @@ or `requireRequestCompany()` (throws `COMPANY_REQUIRED` when no company is set):
      `security invoker` where caller rights suffice.
   3. Never select `from companies … limit 1` ("oldest company" lookup is
      forbidden).
-  4. Never grant `delete` on `companies` (suspension is the only access removal).
+  4. Never grant `delete` on `companies` to any role. The only deletion path is
+     the audited, platform-only `platform_delete_empty_company` definer
+     function, for empty suspended companies.
 
 ### Standard company-context error codes
 

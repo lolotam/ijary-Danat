@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 
 import { buildAccountMatrixTargets } from "@/db/isolation/accountMatrixTargets";
+import { buildContentMatrixTargets } from "@/db/isolation/contentMatrixTargets";
 import { buildGatewayMatrixTargets } from "@/db/isolation/gatewayMatrixTargets";
+import { buildIdentityMatrixTargets } from "@/db/isolation/identityMatrixTargets";
 import { buildLimitsMatrixTargets } from "@/db/isolation/limitsMatrixTargets";
 import { buildModuleMatrixTargets } from "@/db/isolation/moduleMatrixTargets";
 import { buildPasswordResetMatrixTargets } from "@/db/isolation/passwordResetMatrixTargets";
@@ -109,9 +111,6 @@ export function buildCompanyMatrixTargets(
       },
       casts: { type: "public.concession_types" },
     })),
-    makeTarget("contact_inquiries", "id", ids.contactInquiryId, "subject", "mutated", (t) => ({
-      values: { name: t, email: `${t}@example.com`, message: "hi" },
-    })),
     makeTarget(
       "contract_closeout_deductions",
       "id",
@@ -174,19 +173,6 @@ export function buildCompanyMatrixTargets(
     makeTarget("cron_jobs", "id", ids.cronJobId, "description_en", "mutated", (t) => ({
       values: { key: `cj_x_${t}`, name_ar: t, name_en: t },
     })),
-    makeTarget(
-      "custom_role_permissions",
-      "id",
-      ids.crPermId,
-      "permission_code",
-      ids.permCode,
-      () => ({
-        values: { custom_role_id: ids.customRoleId, permission_code: ids.permCode },
-      }),
-    ),
-    makeTarget("custom_roles", "id", ids.customRoleId, "description", "mutated", (t) => ({
-      values: { code: `cr-x-${t}`, name_ar: t, name_en: t },
-    })),
     makeTarget("deposits", "id", ids.depositId, "note", "mutated", (t) => ({
       values: { code: `DEP-x-${t}`, deposit_date: "2026-01-02", bank_name: "NBK", amount: 10 },
     })),
@@ -207,13 +193,6 @@ export function buildCompanyMatrixTargets(
     makeTarget("electricity_tariffs", "id", ids.tariffId, "name_en", "mutated", (t) => ({
       values: { code: `TAR-x-${t}`, name_ar: t, unit_price: 0.01 },
     })),
-    makeTarget("email_signatures", "id", ids.emailSigId, "name", "mutated", (t) => ({
-      values: { admin_id: adminId, name: `Sig-x-${t}` },
-    })),
-    makeTarget("email_webhook_events", "id", ids.emailWebhookId, "event_type", "mutated", () => ({
-      values: { provider: "resend", event_type: "bounced" },
-      casts: { provider: "public.notification_providers" },
-    })),
     makeTarget("employee_documents", "id", ids.empDocId, "display_name", "mutated", (t) => ({
       values: {
         employee_id: ids.employeeId,
@@ -228,41 +207,6 @@ export function buildCompanyMatrixTargets(
     })),
     makeTarget("expenses", "id", ids.expenseId, "note", "mutated", (t) => ({
       values: { code: `EXP-x-${t}`, amount: 10 },
-    })),
-    {
-      table: "failed_login_attempts",
-      whereSql: "scope = 'identifier' and identifier_key = $1",
-      whereParams: [ids.failedAttemptKey],
-      updateSetSql: "attempts = 99",
-      updateParams: [ids.failedAttemptKey],
-      buildCrossCompanyInsert: (foreignCid, cm) =>
-        buildScopedInsert(cm, "failed_login_attempts", foreignCid, {
-          company_id: foreignCid,
-          scope: "identifier",
-          identifier_key: `fail-x-${randomUUID().slice(0, 8)}`,
-          client_ip: "127.0.0.1",
-          window_start: ids.failedAttemptWindow,
-        }),
-    },
-    makeTarget(
-      "generated_reports",
-      "id",
-      ids.generatedReportId,
-      "html_content",
-      "<p>x</p>",
-      () => ({
-        values: { html_content: "<p>cross</p>" },
-      }),
-    ),
-    makeTarget("gmail_connections", "id", ids.gmailConnectionId, "scope", "mutated", (t) => ({
-      values: { email_address: `gx-${t}@example.com`, refresh_token: "enc" },
-    })),
-    makeTarget("gmail_messages", "id", ids.gmailMessageId, "subject", "mutated", (t) => ({
-      values: {
-        message_id: `gmx-${t}`,
-        from_address: "a@example.com",
-        received_at: "2026-01-01T00:00:00Z",
-      },
     })),
     makeTarget("insurance_payments", "id", ids.insurancePaymentId, "note", "mutated", () => ({
       values: { contract_id: ids.contractId, tenant_id: ids.tenantId, amount: 10 },
@@ -294,40 +238,6 @@ export function buildCompanyMatrixTargets(
         idempotency_key: `inv-x-${t}`,
       },
     })),
-    makeTarget("landing_carousel_slides", "id", ids.landingSlideId, "title_en", "mutated", (t) => ({
-      values: { media_id: ids.mediaId, title_ar: t, title_en: t },
-    })),
-    makeTarget("landing_media", "id", ids.mediaId, "alt_en", "mutated", (t) => ({
-      values: {
-        storage_path: `companies/${cid}/landing/x-${t}.jpg`,
-        mime_type: "image/jpeg",
-        category: "gallery",
-      },
-    })),
-    makeTarget("landing_page_sections", "id", ids.landingSectionId, "enabled", false, (t) => ({
-      values: { section_key: `sec-x-${t}`, enabled: false },
-    })),
-    makeTarget(
-      "landing_page_settings",
-      "id",
-      ids.landingSettingsId,
-      "hero_title",
-      "mutated",
-      () => ({
-        values: {
-          locale: "en",
-          hero_title: "x",
-          hero_subtitle: "x",
-          about_title: "x",
-          about_body: "x",
-          leasing_title: "x",
-          leasing_body: "x",
-        },
-      }),
-    ),
-    makeTarget("leasing_inquiries", "id", ids.leasingInquiryId, "status", "contacted", (t) => ({
-      values: { name: t, phone: "50000001", email: `${t}@example.com` },
-    })),
     makeTarget("maintenance_requests", "id", ids.maintenanceId, "description", "mutated", (t) => ({
       values: { code: `M-x-${t}`, property_id: ids.propertyId, title: t },
     })),
@@ -340,14 +250,6 @@ export function buildCompanyMatrixTargets(
         period_year: 2026,
         period_month: 2,
       },
-    })),
-    makeTarget("notification_templates", "id", ids.templateId, "subject_en", "mutated", (t) => ({
-      values: { code: `tpl_x_${t}`, type: "manual_message", channel: "email" },
-      casts: { type: "public.notification_types", channel: "public.notification_channels" },
-    })),
-    makeTarget("notifications", "id", ids.notificationId, "subject", "mutated", () => ({
-      values: { type: "manual_message", channel: "email" },
-      casts: { type: "public.notification_types", channel: "public.notification_channels" },
     })),
     makeTarget("option_list_items", "id", ids.optionItemId, "label_en", "mutated", (t) => ({
       values: { list_id: ids.optionListId, value: `val-x-${t}`, label_ar: t, label_en: t },
@@ -386,23 +288,9 @@ export function buildCompanyMatrixTargets(
       },
       casts: { method: "public.payment_methods" },
     })),
-    makeTarget("profiles", "id", adminId, "display_name", "mutated", (t) => ({
-      values: { id: randomUUID(), username: `prof_x_${t}`, display_name: t },
-    })),
     makeTarget("properties", "id", ids.propertyId, "name_en", "mutated", (t) => ({
       values: { code: `P-x-${t}`, name_ar: t },
     })),
-    makeTarget(
-      "provider_configs",
-      "id",
-      ids.providerConfigId,
-      "from_email",
-      "x@example.com",
-      () => ({
-        values: { provider: "smtp", is_enabled: false, config: {} },
-        casts: { provider: "public.notification_providers", config: "jsonb" },
-      }),
-    ),
     makeTarget("receipts", "id", ids.receiptId, "visible_to_tenant", false, (t) => ({
       values: {
         code: `RCP-x-${t}`,
@@ -413,19 +301,6 @@ export function buildCompanyMatrixTargets(
     })),
     makeTarget("refunds", "id", ids.refundId, "note", "mutated", (t) => ({
       values: { code: `REF-x-${t}`, tenant_id: ids.tenantId, amount: 10 },
-    })),
-    makeTarget("report_schedules", "id", ids.reportScheduleId, "name_en", "mutated", (t) => ({
-      values: {
-        code: `RS-x-${t}`,
-        name_ar: t,
-        frequency: "daily",
-        recipients: JSON.stringify(["a@example.com"]),
-      },
-      casts: { recipients: "jsonb" },
-    })),
-    makeTarget("role_permissions", "id", ids.rolePermId, "permission_code", ids.rpPermCode, () => ({
-      values: { role: "tenant", permission_code: ids.permCode },
-      casts: { role: "public.app_role" },
     })),
     makeTarget("salaries", "id", ids.salaryId, "note", "mutated", () => ({
       values: { employee_id: ids.employeeId, year: 2026, month: 2, amount: 100 },
@@ -447,30 +322,6 @@ export function buildCompanyMatrixTargets(
     makeTarget("units", "id", ids.unitId, "name_en", "mutated", (t) => ({
       values: { code: `U-x-${t}`, property_id: ids.propertyId, name: t },
     })),
-    makeTarget(
-      "user_custom_roles",
-      "id",
-      ids.userCustomRoleId,
-      "created_at",
-      "2026-01-01T00:00:00Z",
-      () => ({
-        values: { user_id: adminId, custom_role_id: ids.customRoleId },
-      }),
-    ),
-    makeTarget("user_roles", "id", ids.userRoleId, "created_at", "2026-01-01T00:00:00Z", () => ({
-      values: { user_id: adminId, role: "collector" },
-      casts: { role: "public.app_role" },
-    })),
-    makeTarget(
-      "user_tenants",
-      "id",
-      ids.userTenantId,
-      "created_at",
-      "2026-01-01T00:00:00Z",
-      () => ({
-        values: { user_id: adminId, tenant_id: ids.tenantId },
-      }),
-    ),
     makeTarget("webhook_events", "id", ids.webhookEventId, "error", "mutated", (t) => ({
       values: { gateway: "myfatoorah", provider_event_id: `wex-${t}` },
       casts: { gateway: "public.gateway_providers" },
@@ -508,7 +359,9 @@ export function buildCompanyMatrixTargets(
     })),
   ];
 
+  targets.push(...buildContentMatrixTargets(cid, adminId, ids));
   targets.push(...buildGatewayMatrixTargets(cid, colMap));
+  targets.push(...buildIdentityMatrixTargets(adminId, ids));
   targets.push(...buildLimitsMatrixTargets(cid, colMap));
   targets.push(...buildPasswordResetMatrixTargets(cid, adminId, colMap));
   targets.push(...buildModuleMatrixTargets(cid, colMap));

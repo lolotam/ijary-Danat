@@ -38,9 +38,9 @@ export type ChangePlatformPasswordResult =
   | { ok: false; reason: "wrong_password" | "rate_limited" | "busy" };
 
 /**
- * يغيّر كلمة مرور مشرف المنصة بعد التحقق من هويته ومستوى `aal2` وكلمة المرور الحالية،
- * تحت حجز كتابة كلمة المرور (D7)، ثم يُسجّل الحدث في سجل تدقيق المنصة دون أي كلمات
- * مرور ويُنهي جلساته.
+ * يغيّر كلمة مرور مشرف المنصة بعد التحقق من هويته ومستوى `aal2` (ما دام التحقق
+ * بخطوتين مفعّلاً) وكلمة المرور الحالية، تحت حجز كتابة كلمة المرور (D7)، ثم يُسجّل
+ * الحدث في سجل تدقيق المنصة دون أي كلمات مرور ويُنهي جلساته.
  *
  * The write is reserved FIRST: a recovery or another change of the same
  * admin in flight answers `busy` and writes nothing. The current password is

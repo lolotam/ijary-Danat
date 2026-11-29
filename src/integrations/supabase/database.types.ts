@@ -1728,6 +1728,14 @@ export interface Database {
           announcement_ar: string | null;
           announcement_en: string | null;
           announcement_enabled: boolean;
+          /** Migration 346 — set only together with status `suspended`. */
+          archived_at: string | null;
+          archived_by: string | null;
+          /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
+          deletion_started_at: string | null;
+          deletion_started_by: string | null;
+          /** Migration 346 — the latest deletion attempt's lease start; set and cleared with the marker. */
+          deletion_attempt_at: string | null;
           backup_daily_enabled: boolean;
           backup_weekly_enabled: boolean;
           /** Migration 242 — null keeps everything; change via `set_log_retention`. */
@@ -1776,6 +1784,14 @@ export interface Database {
           announcement_ar?: string | null;
           announcement_en?: string | null;
           announcement_enabled?: boolean;
+          /** Migration 346 — set only together with status `suspended`. */
+          archived_at?: string | null;
+          archived_by?: string | null;
+          /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
+          deletion_started_at?: string | null;
+          deletion_started_by?: string | null;
+          /** Migration 346 — the latest deletion attempt's lease start; set and cleared with the marker. */
+          deletion_attempt_at?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -1822,6 +1838,14 @@ export interface Database {
           announcement_ar?: string | null;
           announcement_en?: string | null;
           announcement_enabled?: boolean;
+          /** Migration 346 — set only together with status `suspended`. */
+          archived_at?: string | null;
+          archived_by?: string | null;
+          /** Migration 346 — set by `platform_begin_company_deletion`; only while suspended. */
+          deletion_started_at?: string | null;
+          deletion_started_by?: string | null;
+          /** Migration 346 — the latest deletion attempt's lease start; set and cleared with the marker. */
+          deletion_attempt_at?: string | null;
           backup_daily_enabled?: boolean;
           backup_weekly_enabled?: boolean;
           audit_log_retention_days?: number | null;
@@ -2859,6 +2883,91 @@ export interface Database {
         Returns: number;
       };
       /** Migration 325 — إجماليات لوحة المنصة؛ لمشرف المنصة فقط. */
+      /** Migration 346 — جداول الحذف لكل شركة، يقرؤها اختبار البنية فقط. */
+      company_purge_tables: {
+        Args: Record<PropertyKey, never>;
+        Returns: string[];
+      };
+      /** Migration 346 — عدد سجلات العمل من كل نوع التي تمنع حذف الشركة نهائياً. */
+      company_delete_blockers: {
+        Args: { p_company_id: string };
+        Returns: {
+          contracts: number;
+          invoices: number;
+          concession_invoices: number;
+          payments: number;
+          payment_requests: number;
+          expenses: number;
+          salaries: number;
+          renter_history: number;
+        };
+      };
+      /** Migration 347 — أقصى عمر لمحاولة حذف تكتمل (15 دقيقة)؛ لـ service_role فقط. */
+      company_deletion_attempt_lease: {
+        Args: Record<PropertyKey, never>;
+        Returns: string;
+      };
+      /** Migration 347 — العمر الذي تُعدّ بعده محاولة حذف مفتوحة متروكة؛ لـ service_role فقط. */
+      company_deletion_stale_attempt: {
+        Args: Record<PropertyKey, never>;
+        Returns: string;
+      };
+      /** Migration 347 — يبدأ حذف شركة بعد فحص شروطه ويضع علامة "الحذف جارٍ"؛ لـ service_role فقط. */
+      platform_begin_company_deletion: {
+        Args: { p_company_id: string; p_confirm_name: string; p_actor_id: string };
+        Returns: {
+          company_id: string;
+          deletion_started_at: string | null;
+          deletion_attempt_at: string | null;
+        };
+      };
+      /** Migration 347 — يلغي حذف شركة بدأ ولم يكتمل؛ لـ service_role فقط. */
+      platform_cancel_company_deletion: {
+        Args: { p_company_id: string; p_actor_id: string };
+        Returns: { company_id: string; deletion_started_at: string | null };
+      };
+      /** Migration 347 — يغلق محاولة حذف إن كانت ما زالت المحاولة المفتوحة؛ لـ service_role فقط. */
+      platform_end_company_deletion_attempt: {
+        Args: { p_company_id: string; p_attempt_at: string };
+        Returns: boolean;
+      };
+      /** Migration 347 — يحذف شركة بدأ حذفها، موقوفة وفارغة، بعد تأكيد اسمها؛ لـ service_role فقط. */
+      platform_delete_empty_company: {
+        Args: {
+          p_company_id: string;
+          p_confirm_name: string;
+          p_actor_id: string;
+          /** The attempt token (`deletion_attempt_at`) this attempt's begin returned. */
+          p_attempt_at: string;
+        };
+        Returns: undefined;
+      };
+      /** Migration 346 — يؤرشف شركة ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
+      platform_archive_company: {
+        Args: { p_company_id: string; p_reason: string; p_actor_id: string };
+        Returns: { company_id: string; status: CompanyStatus; archived_at: string | null };
+      };
+      /** Migration 346 — يحدّث اسم الشركة وبيانات الاتصال بشرط نسخة الصف ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
+      platform_update_company: {
+        Args: {
+          p_company_id: string;
+          /** `updated_at` of the row the form was loaded from. */
+          p_expected_updated_at: string;
+          /** Only the edited keys of name_ar, name_en, email, phone, whatsapp, address_ar, address_en. */
+          p_patch: Json;
+          p_actor_id: string;
+        };
+        /**
+         * `returns public.companies`: PostgREST may send a composite row as a
+         * one-element array, so it is typed as one and read with `.single()`.
+         */
+        Returns: Database["public"]["Tables"]["companies"]["Row"][];
+      };
+      /** Migration 346 — يستعيد شركة مؤرشفة ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
+      platform_restore_company: {
+        Args: { p_company_id: string; p_actor_id: string };
+        Returns: { company_id: string; status: CompanyStatus; archived_at: string | null };
+      };
       platform_overview_totals: {
         Args: Record<PropertyKey, never>;
         Returns: {

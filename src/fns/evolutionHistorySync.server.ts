@@ -22,9 +22,9 @@ import { evolutionClientFromConfig } from "@/lib/providers/evolution";
  * carry count_unread: false; a year of imported chats must not light the
  * inbox badge.
  *
- * What Evolution does not hold cannot be synced: with the container's default
- * partial history, only the snapshot WhatsApp sent at pairing exists. Fuller
- * history needs CONFIG_SESSION_PHONE_SYNC_FULL_HISTORY=true and a re-pair.
+ * What Evolution does not hold cannot be synced: only what WhatsApp sent at
+ * pairing exists. Full history is the per-instance `syncFullHistory` setting
+ * (set by ensureEvolutionInstance), and it applies from the next QR scan.
  */
 
 /** Chats walked per invocation; re-run continues (dedup makes it safe). */

@@ -53,12 +53,15 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.create.done": "Done",
 
   "platformCompaniesUi.detail.title": "Company details",
-  "platformCompaniesUi.detail.slugReadOnly":
-    "The short name cannot change after the company is created.",
+  "platformCompaniesUi.detail.slugReadOnly": "The company link does not change",
   "platformCompaniesUi.detail.suspendedAt": "Suspended at",
   "platformCompaniesUi.detail.suspendedReason": "Reason for suspension",
   "platformCompaniesUi.detail.error.nameRequired":
     "Write the company's name in Arabic and in English before saving.",
+  "platformCompaniesUi.detail.refreshRetry": "Reload the company",
+  "platformCompaniesUi.detail.nothingToSave": "There are no changes to save",
+  "platformCompaniesUi.detail.saveLockedDuringDeletion":
+    "The company's details cannot be saved while its deletion is in progress. Cancel the deletion first to edit them.",
 
   "platformCompaniesUi.status.suspend": "Suspend the company",
   "platformCompaniesUi.status.activate": "Reactivate",
@@ -74,6 +77,47 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.status.reasonInvalid": "Write a reason of at least 3 characters.",
   "platformCompaniesUi.status.confirm": "Confirm",
   "platformCompaniesUi.status.busy": "Working…",
+
+  "platformCompaniesUi.filter.archived": "Archived",
+  "platformCompaniesUi.status.archived": "Archived",
+
+  "platformCompaniesUi.archive.button": "Archive",
+  "platformCompaniesUi.archive.title": "Archive the company",
+  "platformCompaniesUi.archive.body":
+    "The company is suspended and hidden from the companies list; all its data is kept. It can be restored later.",
+  "platformCompaniesUi.archive.reason": "Reason for archiving",
+  "platformCompaniesUi.archive.reasonHint":
+    "Up to 500 characters, written to the platform audit log.",
+  "platformCompaniesUi.archive.confirm": "Archive",
+  "platformCompaniesUi.restore.button": "Restore",
+  "platformCompaniesUi.restore.title": "Restore the company",
+  "platformCompaniesUi.restore.body":
+    "The company becomes active again and returns to the companies list with all its data.",
+  "platformCompaniesUi.restore.confirm": "Restore",
+  "platformCompaniesUi.archive.archivedAt": "Archived at",
+
+  "platformCompaniesUi.delete.title": "Delete the company permanently",
+  "platformCompaniesUi.delete.body":
+    "Deletes the company with all its accounts, data and files. This cannot be undone. Once confirmed, the company cannot be restored or activated, and its public files are removed first. If some cannot be removed, other public files may already be gone; you can retry the deletion or cancel it. The company link stays reserved.",
+  "platformCompaniesUi.delete.button": "Delete the company permanently",
+  "platformCompaniesUi.delete.blocked":
+    "Cannot delete: only a suspended company with no contracts, invoices, payments, payment requests, expenses, salaries, or renter documents and messages can be deleted. Suspend or archive the company first.",
+  "platformCompaniesUi.delete.contracts": "Contracts",
+  "platformCompaniesUi.delete.invoices": "Invoices",
+  "platformCompaniesUi.delete.concessionInvoices": "Concession invoices",
+  "platformCompaniesUi.delete.payments": "Payments",
+  "platformCompaniesUi.delete.paymentRequests": "Payment requests",
+  "platformCompaniesUi.delete.expenses": "Expenses",
+  "platformCompaniesUi.delete.salaries": "Salaries",
+  "platformCompaniesUi.delete.renterHistory": "Renter documents and messages",
+  "platformCompaniesUi.delete.inProgressTitle": "Deletion started and not finished",
+  "platformCompaniesUi.delete.inProgressBody":
+    "Deleting this company started but did not finish, so some of its public files may already be removed. It cannot be restored or activated until you retry the deletion or cancel it. Cancelling does not bring removed files back.",
+  "platformCompaniesUi.delete.retry": "Retry the deletion",
+  "platformCompaniesUi.delete.cancelDeletion": "Cancel the deletion",
+  "platformCompaniesUi.delete.confirmLabel":
+    "Type the company name in Arabic or English to confirm",
+  "platformCompaniesUi.delete.confirm": "Delete permanently",
 
   "platformCompaniesUi.users.title": "Company accounts",
   "platformCompaniesUi.users.create": "New account",

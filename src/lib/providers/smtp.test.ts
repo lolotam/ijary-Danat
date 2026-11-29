@@ -75,10 +75,13 @@ describe("sendWithSmtp port", () => {
     expect(createTransport).toHaveBeenCalledWith(expect.objectContaining({ port: expected }));
   });
 
-  it("refuses a port the shared parser rejects instead of guessing one", async () => {
+  it.each([
+    ["a fractional port", "587.5"],
+    ["a JSON port that overflowed to Infinity", Infinity],
+  ])("refuses %s instead of guessing one", async (_label, port) => {
     await expect(
       sendWithSmtp({
-        config: { host_env: "SMTP_HOST", port: "587.5" },
+        config: { host_env: "SMTP_HOST", port },
         from: "no-reply@test",
         to: ["tenant@test"],
         subject: "s",

@@ -383,6 +383,7 @@ function NotificationsPage() {
               status={senderStatus.data}
               canSave={canManageIntegrations && permissions.can(PERMISSIONS.USERS_UPDATE)}
               onSaved={() => void senderStatus.refetch()}
+              onReload={async () => (await senderStatus.refetch({ throwOnError: true })).data}
               emailLogoUrl={company.data?.email_logo_url ?? null}
               onSaveEmailLogo={canUpdateCompany ? saveEmailLogo : undefined}
             />

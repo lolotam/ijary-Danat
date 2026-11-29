@@ -201,17 +201,20 @@ export function configValue(config: Json, key: string): string | null {
 }
 
 /**
- * يقرأ منفذ SMTP من الإعداد نصّاً، سواء حُفظ رقماً JSON أو نصّاً غير فارغ.
+ * يقرأ منفذ SMTP من الإعداد نصّاً، سواء حُفظ رقماً JSON أو نصّاً غير فارغ، أو null إن لم يُكتب.
  *
  * The save path writes the port as a string, but legacy rows hold a JSON
  * number. Migration 344's backfill counts both as a typed port, so the
  * resolver and the transport read both the same way; any other key keeps the
- * string-only rule of `configValue`.
+ * string-only rule of `configValue`. Null means absent only: a number that is
+ * not finite (a JSON port too long for a double parses as `Infinity`) is
+ * still a written port, returned as its text so `parseSmtpPort` refuses it
+ * instead of the caller falling back to 587.
  */
 export function configPortValue(config: Json): string | null {
   if (!config || Array.isArray(config) || typeof config !== "object") return null;
   const value = config.port;
-  if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
+  if (typeof value === "number") return String(value);
   return configValue(config, "port");
 }
 

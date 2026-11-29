@@ -106,7 +106,7 @@ vi.mock("@/lib/providers/smtp", () => ({ sendWithSmtp: sendWithSmtpMock }));
 vi.mock("node:dns/promises", () => ({ lookup: dnsLookup }));
 
 vi.mock("@/company/companyClient.server", () => {
-  function resultFor(table: string, filters: Array<{ column: string; value: unknown }>) {
+  function resultFor(table: string, filters: Array<(row: Record<string, unknown>) => boolean>) {
     const rows =
       table === "companies"
         ? [{ id: COMPANY_ID, email_sending_option: state.resolvedSender.option }]
@@ -115,11 +115,11 @@ vi.mock("@/company/companyClient.server", () => {
           : table === "company_secrets"
             ? state.secrets
             : [];
-    return rows.filter((row) => filters.every((f) => row[f.column] === f.value));
+    return rows.filter((row) => filters.every((keep) => keep(row)));
   }
 
   function builder(table: string) {
-    const filters: Array<{ column: string; value: unknown }> = [];
+    const filters: Array<(row: Record<string, unknown>) => boolean> = [];
     let isCountQuery = false;
     const chain: Record<string, unknown> = {
       select: (_cols?: string, opts?: { count?: string; head?: boolean }) => {
@@ -127,7 +127,11 @@ vi.mock("@/company/companyClient.server", () => {
         return chain;
       },
       eq: (column: string, value: unknown) => {
-        filters.push({ column, value });
+        filters.push((row) => row[column] === value);
+        return chain;
+      },
+      in: (column: string, values: unknown[]) => {
+        filters.push((row) => values.includes(row[column]));
         return chain;
       },
       gte: () => chain,
@@ -173,6 +177,9 @@ const {
 
 const MASTER_KEY = randomBytes(32).toString("base64");
 
+/** مراجعة نموذج حُمّل والشركة على خيار Resend دون أي صف مزوّد بعد. */
+const FIRST_SETUP = { option: "resend", resend: null, smtp: null } as const;
+
 describe("companyEmailSettings", () => {
   beforeEach(() => {
     vi.stubEnv("INTEGRATIONS_MASTER_KEY", MASTER_KEY);
@@ -207,9 +214,12 @@ describe("companyEmailSettings", () => {
   });
 
   it("validates input schemas for all three options and test email", () => {
-    expect(saveCompanyEmailSettingsSchema.parse({ option: "platform" })).toEqual({
-      option: "platform",
-    });
+    const revision = { option: "resend", resend: 2, smtp: null };
+    expect(
+      saveCompanyEmailSettingsSchema.parse({ option: "platform", expectedRevision: revision }),
+    ).toEqual({ option: "platform", expectedRevision: revision });
+    // A save without the revision would skip the stale-form check, so it is refused.
+    expect(() => saveCompanyEmailSettingsSchema.parse({ option: "platform" })).toThrowError();
     expect(() =>
       saveCompanyEmailSettingsSchema.parse({
         option: "smtp",
@@ -249,7 +259,7 @@ describe("companyEmailSettings", () => {
           option: "resend",
           fromEmail: "billing@bayt.test",
           apiKey: "re_123456",
-          expectedRevision: null,
+          expectedRevision: FIRST_SETUP,
         },
       }),
     ).rejects.toThrow(/EMAIL_SECRET_REQUIRED/);
@@ -262,7 +272,7 @@ describe("companyEmailSettings", () => {
           host: "smtp.bayt.test",
           port: 587,
           user: "mailer",
-          expectedRevision: null,
+          expectedRevision: FIRST_SETUP,
         },
       }),
     ).rejects.toThrow(/EMAIL_SECRET_REQUIRED/);
@@ -275,7 +285,7 @@ describe("companyEmailSettings", () => {
         fromEmail: "billing@bayt.test",
         apiKey: "re_live_987654",
         webhookSecret: "whsec_secret_4321",
-        expectedRevision: null,
+        expectedRevision: FIRST_SETUP,
       },
     });
 
@@ -315,7 +325,7 @@ describe("companyEmailSettings", () => {
         option: "resend",
         fromEmail: "new@bayt.test",
         apiKey: "re_rotated_1111",
-        expectedRevision: 1,
+        expectedRevision: { option: "resend", resend: 1, smtp: null },
       },
     });
 
@@ -453,7 +463,7 @@ describe("companyEmailSettings", () => {
           port: 587,
           user: "mailer",
           password: "pw",
-          expectedRevision: null,
+          expectedRevision: FIRST_SETUP,
         },
       }),
     ).rejects.toThrow("SMTP_HOST_FORBIDDEN");

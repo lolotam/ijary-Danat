@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { companyClient } from "@/company/companyClient.server";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json, LocaleCode, Tables } from "@/integrations/supabase/database.types";
-import { isForbiddenSmtpLiteral } from "@/lib/providers/smtpHostGuard.server";
+import { isRefusedSmtpHost } from "@/lib/providers/smtpHostGuard.server";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 import {
   configValue,
@@ -97,18 +97,12 @@ export interface EmailSenderStatus {
    * the Resend address into the SMTP panel (or back) on a switch.
    */
   savedFrom: { resend?: string; smtp?: string };
-  /**
-   * إصدار صف كل مزوّد خاص الذي بُني منه النموذج، أو null إن لم يوجد الصف بعد.
-   *
-   * The form sends it back with a save; a save made from an older revision is
-   * refused with `EMAIL_SETTINGS_CONFLICT` before any stored credential is
-   * reused, so a stale form cannot pair its old host with a newer password.
-   */
-  revision: { resend: number | null; smtp: number | null };
-  /** إعدادات خادم SMTP غير السرية إن وُجدت. */
+  /** مراجعة إعدادات البريد التي بُني منها النموذج؛ تُعاد مع كل حفظ. */
+  revision: EmailSettingsRevision;
+  /** إعدادات خادم SMTP غير السرية إن وُجدت؛ المنفذ null إن كُتب بصيغة لا تُقرأ. */
   smtp?: {
     host: string;
-    port: number;
+    port: number | null;
     user: string;
   };
   /** مسار ويب هوك Resend الخاص بالشركة؛ يُعاد لكل خيار ليُسجَّل في Resend قبل أول حفظ. */
@@ -156,6 +150,62 @@ interface SenderPlan {
   ownRow: EmailProviderRow | null;
   /** مزوّد المنصة حين يكون `mode === "platform"`. */
   platform: "resend" | null;
+}
+
+/**
+ * مراجعة إعدادات البريد على مستوى الشركة: الخيار الفعّال وإصدار صفّي المزوّدين الخاصين.
+ *
+ * A save is refused with `EMAIL_SETTINGS_CONFLICT` unless all three still
+ * match, here and again in `save_company_email_settings` under a lock on the
+ * company row and both provider rows. The option is part of it because a
+ * switch alone (say SMTP to Platform) bumps no row version, yet a form loaded
+ * before it would undo it. A row version is its `secrets_version`, which every
+ * save of that row bumps, or null when the row does not exist yet. Nothing in
+ * it is secret: it only counts saves.
+ */
+export interface EmailSettingsRevision {
+  option: EmailSendingOption;
+  resend: number | null;
+  smtp: number | null;
+}
+
+/**
+ * يبني مراجعة إعدادات البريد من الخيار المحفوظ وصفوف المزوّدين كما قُرئت.
+ */
+export function emailSettingsRevision(
+  option: EmailSendingOption,
+  rows: ReadonlyArray<Pick<EmailProviderRow, "provider" | "secrets_version">>,
+): EmailSettingsRevision {
+  const versionOf = (provider: EmailProviderKind) => {
+    const row = rows.find((candidate) => candidate.provider === provider);
+    return row ? (row.secrets_version ?? 0) : null;
+  };
+  return { option, resend: versionOf("resend"), smtp: versionOf("smtp") };
+}
+
+/**
+ * يقرأ مراجعة إعدادات البريد الحالية للشركة من قاعدة البيانات.
+ */
+export async function readEmailSettingsRevision(
+  db: SupabaseClient<Database>,
+  companyId: string,
+): Promise<EmailSettingsRevision> {
+  const { data: company, error: companyError } = await db
+    .from("companies")
+    .select("email_sending_option")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (companyError || !company) {
+    throw emailSettingsReadFailed("EMAIL_SETTINGS_OPTION_READ_FAILED", companyId, companyError);
+  }
+  const { data: rows, error: rowsError } = await db
+    .from("provider_configs")
+    .select("provider, secrets_version")
+    .in("provider", [...EMAIL_PROVIDERS]);
+  if (rowsError) {
+    throw emailSettingsReadFailed("EMAIL_SETTINGS_PROVIDERS_READ_FAILED", companyId, rowsError);
+  }
+  return emailSettingsRevision(normalizeOption(company.email_sending_option), rows ?? []);
 }
 
 /** رمز ثابت لفشل قراءة إعدادات البريد من قاعدة البيانات؛ لا يحمل نصّها أبداً. */
@@ -246,18 +296,19 @@ export function isPlatformEmailAvailable(): boolean {
  * An SMTP row also needs a typed host, and a typed port when it names one
  * through `port_env`: company sends drop every `*_env` key (`ownConfigFields`),
  * so a host or port that lives only in the environment would never reach the
- * transport. The effective port must also be on the transport's allowlist, and
- * a host typed as an IP literal must not be one the send guard forbids, or
- * every send would be refused. Migration 344's backfill applies the same rule. A blank From is
- * not checked here on purpose: the send then fails with "sender address is not
- * configured" (visible and retried) instead of being skipped; the status marks
- * it not configured. The credential row itself is checked where it is read.
+ * transport. The effective port must also be on the transport's allowlist,
+ * and the host must not be one the send guard refuses before any lookup
+ * (`isRefusedSmtpHost`), or every send would be refused. Migration 344's
+ * backfill applies the same rule. A blank From is not checked here on
+ * purpose: the send then fails with "sender address is not configured"
+ * (visible and retried) instead of being skipped; the status marks it not
+ * configured. The credential row itself is checked where it is read.
  */
 export function ownRowUsable(row: EmailProviderRow): boolean {
   if (!row.is_enabled || (row.secrets_version ?? 0) <= 0) return false;
   if (row.provider !== "smtp") return true;
   const host = configValue(row.config, "host");
-  if (!host || isForbiddenSmtpLiteral(host)) return false;
+  if (!host || isRefusedSmtpHost(host)) return false;
   const port = effectiveSmtpPort(row.config);
   return port !== null && (ALLOWED_SMTP_PORTS as readonly number[]).includes(port);
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Save } from "lucide-react";
+import { RefreshCw, Save } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -77,22 +77,22 @@ const emailSettingsFormSchema = z
     }
   });
 
-/** إصدار صف كل مزوّد خاص الذي بُنيت منه قيم النموذج. */
+/** مراجعة إعدادات البريد (الخيار وإصدارا صفّي المزوّدين) التي بُنيت منها قيم النموذج. */
 type SettingsRevision = EmailSenderStatus["revision"];
 
-/** قبل وصول الحالة: لا صف معروف لأي مزوّد. */
-const NO_REVISION: SettingsRevision = { resend: null, smtp: null };
+/** قبل وصول الحالة: خيار المنصة ولا صف معروف لأي مزوّد. */
+const NO_REVISION: SettingsRevision = { option: "platform", resend: null, smtp: null };
 
 /**
  * يبني حمولة الحفظ لخادم إعدادات البريد، مع إسقاط الأسرار الفارغة للإبقاء على المحفوظ منها،
- * ومعها إصدار صف المزوّد الذي بُني منه النموذج ليرفض الخادم نموذجاً قديماً.
+ * ومعها مراجعة الإعدادات التي بُني منها النموذج ليرفض الخادم نموذجاً قديماً.
  */
 function buildSavePayload(
   values: EmailSettingsFormValues,
   revision: SettingsRevision,
 ): SaveCompanyEmailSettingsInput {
   if (values.option === "platform") {
-    return { option: "platform" };
+    return { option: "platform", expectedRevision: revision };
   }
   if (values.option === "resend") {
     return {
@@ -100,7 +100,7 @@ function buildSavePayload(
       fromEmail: values.resendFromEmail.trim(),
       ...(values.apiKey.trim() ? { apiKey: values.apiKey.trim() } : {}),
       ...(values.webhookSecret.trim() ? { webhookSecret: values.webhookSecret.trim() } : {}),
-      expectedRevision: revision.resend,
+      expectedRevision: revision,
     };
   }
   return {
@@ -111,7 +111,7 @@ function buildSavePayload(
     user: values.user.trim(),
     // Password keeps edge spaces when provided; blank/whitespace-only is omitted.
     ...(values.password.trim() ? { password: values.password } : {}),
-    expectedRevision: revision.smtp,
+    expectedRevision: revision,
   };
 }
 
@@ -126,7 +126,9 @@ function formValuesFromStatus(status: EmailSenderStatus | undefined): EmailSetti
     apiKey: "",
     webhookSecret: "",
     host: status?.smtp?.host ?? "",
-    port: String(status?.smtp?.port ?? 587),
+    // A stored port that does not parse comes back null: leave it empty for
+    // the admin to fill rather than showing 587.
+    port: status?.smtp ? (status.smtp.port === null ? "" : String(status.smtp.port)) : "587",
     user: status?.smtp?.user ?? "",
     password: "",
   };
@@ -159,6 +161,7 @@ export function CompanyEmailSettingsCard({
   status,
   canSave = true,
   onSaved,
+  onReload,
   emailLogoUrl,
   onSaveEmailLogo,
 }: {
@@ -167,6 +170,8 @@ export function CompanyEmailSettingsCard({
   status?: EmailSenderStatus;
   canSave?: boolean;
   onSaved?: () => void;
+  /** يعيد جلب حالة المُرسِل؛ يُستخدم بعد تعارض حفظ لإعادة بناء النموذج من الإعدادات الحالية. */
+  onReload?: () => Promise<EmailSenderStatus | undefined>;
   /** `companies.email_logo_url`؛ يُحفظ عبر مسار تحديث الشركة لا عبر إعدادات المُرسِل. */
   emailLogoUrl?: string | null;
   onSaveEmailLogo?: (url: string | null) => Promise<void>;
@@ -174,6 +179,8 @@ export function CompanyEmailSettingsCard({
   const { t } = useI18n();
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [reloading, setReloading] = useState(false);
 
   const form = useForm<EmailSettingsFormValues>({
     resolver: zodResolver(emailSettingsFormSchema),
@@ -219,11 +226,14 @@ export function CompanyEmailSettingsCard({
       const saved = await saveCompanyEmailSettings({
         data: buildSavePayload(values, revisionRef.current),
       });
-      // The row this save wrote is now at the returned version; edits typed
-      // before the refetch lands are made against it.
-      if (saved.option !== "platform") {
-        revisionRef.current = { ...revisionRef.current, [saved.option]: saved.secretsVersion };
-      }
+      // The settings are now at the option this save chose and, for an own
+      // option, the row version it wrote; edits typed before the refetch lands
+      // are made against that.
+      revisionRef.current = {
+        ...revisionRef.current,
+        option: saved.option,
+        ...(saved.option !== "platform" ? { [saved.option]: saved.secretsVersion } : {}),
+      };
       // The saved values become the clean baseline; anything typed from here on
       // is dirty and survives the refetch that `onSaved` triggers.
       form.reset({ ...values, apiKey: "", webhookSecret: "", password: "" });
@@ -231,8 +241,33 @@ export function CompanyEmailSettingsCard({
       onSaved?.();
     } catch (error) {
       setSaveError(mapSaveError(error, t));
+      setConflict(error instanceof Error && error.message.includes("EMAIL_SETTINGS_CONFLICT"));
     } finally {
       setSaving(false);
+    }
+  }
+
+  /**
+   * يعيد جلب الإعدادات بعد تعارض ويبني النموذج ومراجعته منها معاً، فتُفقد التعديلات غير المحفوظة.
+   *
+   * Values and revision are replaced together: keeping the old edits with the
+   * new revision would let the next save overwrite the other admin's change
+   * without a conflict, which is the very thing the revision guards against.
+   */
+  async function handleReload() {
+    if (!onReload) return;
+    setReloading(true);
+    try {
+      const fresh = await onReload();
+      if (!fresh) return;
+      revisionRef.current = fresh.revision;
+      form.reset(formValuesFromStatus(fresh));
+      setConflict(false);
+      setSaveError(null);
+    } catch {
+      setSaveError(t("emailSender.loadError"));
+    } finally {
+      setReloading(false);
     }
   }
 
@@ -368,6 +403,18 @@ export function CompanyEmailSettingsCard({
                 <p role="alert" className="text-xs text-destructive">
                   {saveError}
                 </p>
+              ) : null}
+
+              {conflict && onReload ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={reloading}
+                  onClick={() => void handleReload()}
+                >
+                  <RefreshCw className="size-4" />
+                  <span className="ms-1.5">{t("emailSender.reloadSettings")}</span>
+                </Button>
               ) : null}
 
               {!canSave ? (

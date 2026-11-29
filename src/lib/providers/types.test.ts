@@ -50,6 +50,8 @@ describe("effectiveSmtpPort (shared rule with migration 344's backfill)", () => 
     [{ port: "587.0" }, 587],
     [{ port: " 0587 " }, 587],
     [{ port: "9".repeat(400) }, null],
+    // A JSON number too long for a double parses to Infinity: written, but invalid.
+    [{ port: Infinity }, null],
   ])("reads %j as %s", (config, expected) => {
     expect(effectiveSmtpPort(config)).toBe(expected);
   });

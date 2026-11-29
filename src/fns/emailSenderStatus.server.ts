@@ -5,6 +5,7 @@ import {
   EMAIL_PROVIDERS,
   EMAIL_SECRET_NAMES,
   emailSettingsReadFailed,
+  emailSettingsRevision,
   isPlatformEmailAvailable,
   planSender,
   RESEND_WEBHOOK_SECRET_NAME,
@@ -100,24 +101,10 @@ function readSmtpPreview(rows: EmailProviderRow[]): EmailSenderStatus["smtp"] | 
   const user = configValue(smtpRow.config, "user") ?? "";
   return {
     host,
-    port: (portRaw ? parseSmtpPort(portRaw) : null) ?? 587,
+    // A written port that does not parse is shown as missing, never as 587.
+    port: portRaw ? parseSmtpPort(portRaw) : 587,
     user,
   };
-}
-
-/**
- * يعيد إصدار صف كل مزوّد خاص كما قُرئ، ليرسله النموذج مع الحفظ فيُرفض إن كان قديماً.
- *
- * The revision is the row's `secrets_version`, which every save of that row
- * bumps; null when the row does not exist yet (a first setup). It is not a
- * secret: it only counts saves.
- */
-function revisionOf(rows: EmailProviderRow[]): EmailSenderStatus["revision"] {
-  const versionOf = (provider: EmailProviderKind) => {
-    const row = rows.find((candidate) => candidate.provider === provider);
-    return row ? (row.secrets_version ?? 0) : null;
-  };
-  return { resend: versionOf("resend"), smtp: versionOf("smtp") };
 }
 
 /**
@@ -165,7 +152,7 @@ export async function getEmailSenderStatus(
     platformAvailable: isPlatformEmailAvailable(),
     last4: last4Of(rows, secrets),
     savedFrom: savedFromOf(rows),
-    revision: revisionOf(rows),
+    revision: emailSettingsRevision(plan.option, rows),
     ...(smtp ? { smtp } : {}),
     // Returned for every option: the admin registers this URL in Resend to get
     // the webhook secret that the first Resend save requires.

@@ -227,7 +227,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       platformAvailable: false,
       last4: { apiKey: "9876", webhookSecret: "1234" },
       savedFrom: { resend: "billing@bayt.test" },
-      revision: { resend: 2, smtp: null },
+      revision: { option: "resend", resend: 2, smtp: null },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
     expect(JSON.stringify(status)).not.toMatch(/re_live_secret_9876|whsec_abcdef1234|ciphertext/i);
@@ -268,7 +268,7 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
       last4: { password: "4321" },
       savedFrom: { smtp: "mail@bayt.test" },
       smtp: { host: "smtp.bayt.test", port: 587, user: "mailer@bayt.test" },
-      revision: { resend: null, smtp: 1 },
+      revision: { option: "smtp", resend: null, smtp: 1 },
       webhookPath: `/api/public/webhooks/resend/${COMPANY_ID}`,
     });
 
@@ -525,6 +525,9 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     ["::1", 587, false],
     ["::ffff:10.0.0.1", 587, false],
     ["fe80::1%eth0", 587, false],
+    // A colon that is not an IP literal: the send guard refuses it before any lookup.
+    ["1::2::3", 587, false],
+    ["smtp.bayt.test:587", 587, false],
     ["93.184.215.14", 587, true],
     ["smtp.bayt.test", "587.0", true],
     ["smtp.bayt.test", "0587", true],
@@ -534,6 +537,20 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
     seedOwnSmtp(host, port);
     const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
     expect(resolved.mode).toBe(usable ? "own" : "none");
+  });
+
+  it("rejects a stored port that overflowed JSON instead of defaulting it to 587", async () => {
+    // PostgREST hands jsonb back as JSON text; a 400-digit number parses to Infinity.
+    const { port } = JSON.parse(`{"port": ${"9".repeat(400)}}`) as { port: number };
+    seedOwnSmtp("smtp.bayt.test", port);
+
+    const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "en" });
+    const status = await getEmailSenderStatus(COMPANY_ID, "en");
+
+    expect(port).toBe(Infinity);
+    expect(resolved.mode).toBe("none");
+    expect(status.configured).toBe(false);
+    expect(status.smtp?.port).toBeNull();
   });
 
   it("reports a failed settings read with the fixed code and logs only the company and code", async () => {

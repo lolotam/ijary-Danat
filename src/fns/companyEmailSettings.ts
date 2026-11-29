@@ -17,18 +17,27 @@ import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
  * the browser bundle never imports encryption or `companyClient`.
  */
 
+/** إصدار صف مزوّد خاص كما قُرئ، أو null إن لم يكن الصف موجوداً. */
+const rowVersion = z.number().int().nonnegative().nullable();
+
 /**
- * إصدار صف المزوّد الذي بُني منه النموذج (`revision` في حالة المُرسِل)، أو null لأول إعداد.
+ * مراجعة إعدادات البريد التي بُني منها النموذج (`revision` في حالة المُرسِل).
  *
- * Required, not optional: a save that omits it must not skip the stale-form
- * check, so a missing value fails validation instead.
+ * Required for every option, `platform` included, not optional: a save that
+ * omits it must not skip the stale-form check, so a missing value fails
+ * validation instead.
  */
-const expectedRevision = z.number().int().nonnegative().nullable();
+const expectedRevision = z.object({
+  option: z.enum(["platform", "resend", "smtp"]),
+  resend: rowVersion,
+  smtp: rowVersion,
+});
 
 /** مخطّط حفظ خيار إرسال البريد للشركة وبيانات اعتماده. */
 export const saveCompanyEmailSettingsSchema = z.discriminatedUnion("option", [
   z.object({
     option: z.literal("platform"),
+    expectedRevision,
   }),
   z.object({
     option: z.literal("resend"),

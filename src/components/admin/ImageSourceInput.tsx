@@ -64,6 +64,7 @@ export function ImageSourceInput({
   canUpload = true,
   uploadHint,
   maxDimension = DEFAULT_MAX_DIMENSION,
+  inputId,
 }: {
   value: string;
   onChange: (url: string) => void;
@@ -82,6 +83,8 @@ export function ImageSourceInput({
    * photos; pass a smaller bound for logos, which render at a fraction of it.
    */
   maxDimension?: number;
+  /** معرّف حقل الرابط، ليسمّيه `<Label htmlFor>` لدى المستدعي. */
+  inputId?: string;
 }) {
   const { t, locale } = useI18n();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -135,6 +138,7 @@ export function ImageSourceInput({
         <div className="relative flex-1">
           <Link2 className="absolute start-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
+            id={inputId}
             className="ps-8"
             value={value}
             onChange={(e) => {

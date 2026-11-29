@@ -61,10 +61,15 @@ export interface EmailTestSender {
   replyTo: string | null;
 }
 
-/** يستخرج العنوان من "الاسم <عنوان>" بحروف صغيرة؛ الاسم المعروض يتبع لغة الواجهة فلا يُقارن. */
+/**
+ * يستخرج العنوان من "الاسم <عنوان>" بحروف صغيرة؛ الاسم المعروض يتبع لغة الواجهة فلا يُقارن.
+ *
+ * The mailbox is the bracketed part at the very end: the quoted display name
+ * is the company's own and may itself contain angle brackets.
+ */
 function addressOf(value: string | null): string {
   const trimmed = (value ?? "").trim();
-  return (/<([^>]+)>/.exec(trimmed)?.[1] ?? trimmed).toLowerCase();
+  return (/<([^<>]+)>$/.exec(trimmed)?.[1] ?? trimmed).toLowerCase();
 }
 
 /**

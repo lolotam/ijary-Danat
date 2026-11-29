@@ -6,10 +6,8 @@ import {
   tenantOptedOut,
   type ChannelInput,
   type ChannelOutcome,
-  type EnabledConfigs,
   type NotificationIssue,
 } from "@/fns/notificationChannel";
-import type { Tables } from "@/integrations/supabase/database.types";
 import { splitEmailAddresses } from "@/lib/addressList";
 import { applyEmailLogo } from "@/lib/emailLogo";
 import { sendWithResend } from "@/lib/providers/resend";
@@ -21,20 +19,6 @@ import {
 } from "@/lib/providers/types";
 import { recordSentResendMessage } from "@/lib/recordSentResendMessage";
 import { EMAIL_SKIP } from "@/lib/whatsappSkipReasons";
-
-type EmailConfig = Tables<"provider_configs">;
-
-/**
- * يرتّب مزوّدَي البريد المفعّلين: الافتراضي أولاً ثم الاحتياطي.
- *
- * `is_primary` decides (migration 225). Resend wins a tie — both flagged or,
- * as before 225, neither — because it was the only preference dispatch had.
- */
-export function emailProviders(configs: EnabledConfigs): EmailConfig[] {
-  return [configs.get("resend"), configs.get("smtp")]
-    .filter((config): config is EmailConfig => Boolean(config))
-    .sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
-}
 
 /**
  * هل يعني هذا الخطأ أن الرسالة ربما وصلت رغم فشل الطلب؟
@@ -125,7 +109,7 @@ async function sendWithFallback(
  * reaches the caller.
  */
 export async function sendEmailChannel(input: ChannelInput): Promise<ChannelOutcome> {
-  const { notification, tenant, configs, attachments } = input;
+  const { notification, tenant, attachments } = input;
   const issues: NotificationIssue[] = [];
   const messageIds: string[] = [];
 
@@ -164,7 +148,6 @@ export async function sendEmailChannel(input: ChannelInput): Promise<ChannelOutc
   const sender = await resolveEmailSender({
     companyId: notification.company_id,
     locale: notification.locale === "en" ? "en" : "ar",
-    ownProviders: emailProviders(configs),
   });
   if (!sender.providers.length) {
     // Neither the company nor the platform has a sender. The message is not

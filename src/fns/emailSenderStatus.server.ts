@@ -8,6 +8,7 @@ import {
   emailSettingsRevision,
   isPlatformEmailAvailable,
   planSender,
+  readSenderSettings,
   RESEND_WEBHOOK_SECRET_NAME,
   type EmailProviderKind,
   type EmailProviderRow,
@@ -122,14 +123,16 @@ export async function getEmailSenderStatus(
   locale: LocaleCode,
 ): Promise<EmailSenderStatus> {
   const db = companyClient(companyId);
-  const { data, error } = await db
-    .from("provider_configs")
-    .select("*")
-    .in("provider", [...EMAIL_PROVIDERS]);
-  if (error) throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", companyId, error);
-
-  const rows = (data ?? []) as EmailProviderRow[];
-  const plan = await planSender(db, companyId, locale, rows);
+  const { identity, rows } = await readSenderSettings(db, companyId, locale, async () => {
+    const { data, error } = await db
+      .from("provider_configs")
+      .select("*")
+      .in("provider", [...EMAIL_PROVIDERS]);
+    if (error)
+      throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", companyId, error);
+    return (data ?? []) as EmailProviderRow[];
+  });
+  const plan = planSender(identity, rows);
   const secrets = await readCurrentSecrets(db, companyId, rows);
   const smtp = readSmtpPreview(rows);
   const ownUnusable =

@@ -15,6 +15,11 @@ describe("sentWithOtherSettings", () => {
   it.each<[string, Partial<EmailTestSender>, boolean]>([
     ["the same settings", {}, false],
     ["the same address under another display name", { from: "بيت <BILLING@bayt.test>" }, false],
+    [
+      "the same address under a display name holding brackets",
+      { from: '"Bayt <office@bayt.test>" <billing@bayt.test>' },
+      false,
+    ],
     ["an unknown revision", { revisionKey: null }, true],
     ["another revision with the same addresses", { revisionKey: "resend:4:" }, true],
     ["another Reply-To under the same revision", { replyTo: "office@bayt.test" }, true],

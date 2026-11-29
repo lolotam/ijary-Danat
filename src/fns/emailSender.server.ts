@@ -133,7 +133,7 @@ export interface ResolvedEmailSender {
 export type EmailProviderRow = Tables<"provider_configs">;
 
 /** هوية الشركة التي يحتاجها المُرسِل: الاسم، والعنوان، وخيار الإرسال. */
-interface CompanyIdentity {
+export interface CompanyIdentity {
   displayName: string;
   email: string | null;
   option: EmailSendingOption;
@@ -313,17 +313,46 @@ export function ownRowUsable(row: EmailProviderRow): boolean {
   return port !== null && (ALLOWED_SMTP_PORTS as readonly number[]).includes(port);
 }
 
+/** عدد محاولات قراءة الإعدادات قبل رفض قراءة لا تستقر. */
+const SETTINGS_READ_ATTEMPTS = 3;
+
 /**
- * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
+ * يقرأ هوية الشركة وصفوف مُرسِلها من حالة إعدادات واحدة.
+ *
+ * `save_company_email_settings` changes the option and the provider rows in
+ * one transaction, but they arrive here in separate requests. The option is
+ * read on both sides of the rows: when the two reads agree, no save that moved
+ * the option landed in between, so the rows belong to that option's state (a
+ * save that keeps the option changes rows only, and one row read sees it
+ * whole). Otherwise a save switched provider mid-read, say Resend to SMTP,
+ * and the rows could pair the new option with the old enabled row, reporting
+ * `own_not_configured` for a configured sender; that read is retried, and one
+ * that never settles fails closed as a settings read failure.
  */
-export async function planSender(
+export async function readSenderSettings(
   db: SupabaseClient<Database>,
   companyId: string,
   locale: LocaleCode,
-  ownProviders: EmailProviderRow[],
-): Promise<SenderPlan> {
-  const identity = await readCompanyIdentity(db, companyId, locale);
+  loadRows: () => Promise<EmailProviderRow[]>,
+): Promise<{ identity: CompanyIdentity; rows: EmailProviderRow[] }> {
+  for (let attempt = 0; attempt < SETTINGS_READ_ATTEMPTS; attempt += 1) {
+    const before = await readCompanyIdentity(db, companyId, locale);
+    const rows = await loadRows();
+    const identity = await readCompanyIdentity(db, companyId, locale);
+    if (identity.option === before.option) return { identity, rows };
+  }
+  throw emailSettingsReadFailed("EMAIL_SETTINGS_SNAPSHOT_UNSTABLE", companyId, null);
+}
 
+/**
+ * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
+ *
+ * `identity` and `ownProviders` must come from one `readSenderSettings` read.
+ */
+export function planSender(
+  identity: CompanyIdentity,
+  ownProviders: EmailProviderRow[],
+): SenderPlan {
   if (identity.option === "platform") {
     const platform = platformResendSender();
     if (!platform) {
@@ -455,24 +484,27 @@ async function ownProvider(
 export async function resolveEmailSender(input: {
   companyId: string;
   locale: LocaleCode;
-  ownProviders?: EmailProviderRow[];
   requiredOption?: EmailSendingOption;
 }): Promise<ResolvedEmailSender> {
   const db = companyClient(input.companyId);
-  let ownProviders = input.ownProviders;
-  if (!ownProviders) {
-    const { data, error } = await db
-      .from("provider_configs")
-      .select("*")
-      .eq("is_enabled", true)
-      .in("provider", [...EMAIL_PROVIDERS]);
-    if (error) {
-      throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", input.companyId, error);
-    }
-    ownProviders = (data ?? []) as EmailProviderRow[];
-  }
+  const { identity, rows } = await readSenderSettings(
+    db,
+    input.companyId,
+    input.locale,
+    async () => {
+      const { data, error } = await db
+        .from("provider_configs")
+        .select("*")
+        .eq("is_enabled", true)
+        .in("provider", [...EMAIL_PROVIDERS]);
+      if (error) {
+        throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", input.companyId, error);
+      }
+      return (data ?? []) as EmailProviderRow[];
+    },
+  );
 
-  const plan = await planSender(db, input.companyId, input.locale, ownProviders);
+  const plan = planSender(identity, rows);
 
   if (input.requiredOption && plan.option !== input.requiredOption) {
     return {

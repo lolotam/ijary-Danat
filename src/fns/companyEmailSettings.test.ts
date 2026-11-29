@@ -21,6 +21,8 @@ const { state, COMPANY_ID, USER_ID, sendWithResendMock, sendWithSmtpMock, dnsLoo
       secrets: [] as Record<string, unknown>[],
       auditLogsCount: 0,
       rpcErrors: {} as Record<string, string>,
+      /** جدول تفشل قراءته، لمحاكاة فشل قراءة بعينها. */
+      failingTable: null as string | null,
       resolveError: null as Error | null,
       rpcCalls: [] as Array<{ fn: string; args: Record<string, unknown> }>,
       resolvedSender: {
@@ -141,6 +143,9 @@ vi.mock("@/company/companyClient.server", () => {
         if (isCountQuery && table === "audit_logs") {
           return Promise.resolve({ count: state.auditLogsCount, error: null }).then(onFulfilled);
         }
+        if (state.failingTable === table) {
+          return Promise.resolve({ data: null, error: { code: "57014" } }).then(onFulfilled);
+        }
         return Promise.resolve({ data: resultFor(table, filters), error: null }).then(onFulfilled);
       },
     };
@@ -189,6 +194,7 @@ describe("companyEmailSettings", () => {
     state.secrets = [];
     state.auditLogsCount = 0;
     state.rpcErrors = {};
+    state.failingTable = null;
     state.resolveError = null;
     state.rpcCalls = [];
     state.resolvedSender = {
@@ -463,6 +469,19 @@ describe("companyEmailSettings", () => {
     const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
 
     expect(result).toMatchObject({ ok: true, revision: null });
+  });
+
+  it("still sends the test when the revision cannot be read after the sender is resolved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(resolveEmailSender).mockImplementationOnce(async () => {
+      state.failingTable = "provider_configs";
+      return state.resolvedSender as unknown as Awaited<ReturnType<typeof resolveEmailSender>>;
+    });
+
+    const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
+
+    expect(result).toMatchObject({ ok: true, revision: null });
+    expect(sendWithResendMock).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a delivered test successful when the outcome audit fails to write", async () => {

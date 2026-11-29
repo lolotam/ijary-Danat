@@ -2171,7 +2171,7 @@ export interface Database {
       /** Migration 344 — حجوزات بريد الاختبار للشركة؛ عدّاد الحد الساعي، يكتبها الخادم وحده. */
       email_test_reservations: {
         Row: {
-          actor_id: string;
+          actor_id: string | null;
           company_id: string;
           created_at: string;
           id: string;
@@ -2179,7 +2179,7 @@ export interface Database {
           recipient: string;
         };
         Insert: {
-          actor_id: string;
+          actor_id?: string | null;
           company_id: string;
           created_at?: string;
           id?: string;
@@ -2187,7 +2187,7 @@ export interface Database {
           recipient: string;
         };
         Update: {
-          actor_id?: string;
+          actor_id?: string | null;
           company_id?: string;
           created_at?: string;
           id?: string;

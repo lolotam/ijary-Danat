@@ -25,9 +25,15 @@ vi.mock("@/fns/companyEmailSettings", () => ({
 
 // The real input uploads to Storage; a plain text box is enough to drive the draft.
 vi.mock("@/components/admin/ImageSourceInput", () => ({
-  ImageSourceInput: ({ value, onChange }: { value: string; onChange: (url: string) => void }) => (
-    <input id="email-logo-url" value={value} onChange={(event) => onChange(event.target.value)} />
-  ),
+  ImageSourceInput: ({
+    value,
+    onChange,
+    inputId,
+  }: {
+    value: string;
+    onChange: (url: string) => void;
+    inputId?: string;
+  }) => <input id={inputId} value={value} onChange={(event) => onChange(event.target.value)} />,
 }));
 
 vi.mock("sonner", () => ({
@@ -530,8 +536,10 @@ describe("CompanyEmailSettingsCard", () => {
     mount(PLATFORM_STATUS, { emailLogoUrl: "https://cdn.company.kw/logo.png", onSaveEmailLogo });
     await settle();
     expect(buttonByText("emailSender.logo.save").disabled).toBe(true);
+    // The visible label names the URL field for assistive technology.
+    expect(container.querySelector('label[for="company-email-logo-url"]')).not.toBeNull();
 
-    await type(inputById("email-logo-url"), typed);
+    await type(inputById("company-email-logo-url"), typed);
     await click(buttonByText("emailSender.logo.save"));
 
     expect(onSaveEmailLogo).toHaveBeenCalledWith(saved);
@@ -569,20 +577,20 @@ describe("CompanyEmailSettingsCard", () => {
     mount(PLATFORM_STATUS, { emailLogoUrl: "https://cdn.company.kw/logo.png", onSaveEmailLogo });
     await settle();
 
-    await type(inputById("email-logo-url"), "https://cdn.company.kw/first.png");
+    await type(inputById("company-email-logo-url"), "https://cdn.company.kw/first.png");
     await click(buttonByText("emailSender.logo.save"));
-    await type(inputById("email-logo-url"), "https://cdn.company.kw/second.png");
+    await type(inputById("company-email-logo-url"), "https://cdn.company.kw/second.png");
     await act(async () => finishSave());
     await settle();
 
     expect(onSaveEmailLogo).toHaveBeenCalledWith("https://cdn.company.kw/first.png");
-    expect(inputById("email-logo-url").value).toBe("https://cdn.company.kw/second.png");
+    expect(inputById("company-email-logo-url").value).toBe("https://cdn.company.kw/second.png");
   });
 
   it("shows no logo editor without the company.update save handler", async () => {
     mount(PLATFORM_STATUS);
     await settle();
 
-    expect(container.querySelector("#email-logo-url")).toBeNull();
+    expect(container.querySelector("#company-email-logo-url")).toBeNull();
   });
 });

@@ -400,6 +400,24 @@ function resolveFailureCode(error: unknown): EmailTestErrorCode {
 }
 
 /**
+ * يقرأ مراجعة إعدادات البريد، أو null إن فشلت القراءة برمزها الثابت.
+ *
+ * The revision only labels a test result; a failed read makes it unknown
+ * rather than refusing a send whose sender was resolved and slot reserved.
+ */
+async function readRevisionOrUnknown(
+  db: ReturnType<typeof companyClient>,
+  companyId: string,
+): Promise<EmailTestRevision | null> {
+  try {
+    return await readEmailSettingsRevision(db, companyId);
+  } catch (error) {
+    if (error instanceof Error && error.message === EMAIL_SETTINGS_READ_FAILED) return null;
+    throw error;
+  }
+}
+
+/**
  * يحسم مُرسِل الشركة ويرسل رسالة الاختبار، ويعيد النتيجة برمز ثابت عند الفشل.
  *
  * Runs after the reservation, so a missing or undecryptable credential is
@@ -415,11 +433,13 @@ async function deliverTestEmail(
   try {
     // Read on both sides of resolving the sender: when they agree no save
     // landed in between, so the revision is the one the sender was read at.
-    // When they differ the revision is unknown and the card says so.
-    const before = await readEmailSettingsRevision(db, companyId);
+    // When they differ, or either read fails, the revision is unknown and the
+    // card says so; only labelling the send failed, so the send still goes.
+    const before = await readRevisionOrUnknown(db, companyId);
     sender = await resolveEmailSender({ companyId, locale: "ar" });
-    const after = await readEmailSettingsRevision(db, companyId);
-    revision = emailRevisionKey(before) === emailRevisionKey(after) ? before : null;
+    const after = before ? await readRevisionOrUnknown(db, companyId) : null;
+    revision =
+      before && after && emailRevisionKey(before) === emailRevisionKey(after) ? before : null;
   } catch (error) {
     return { result: { ok: false, error: resolveFailureCode(error) } };
   }

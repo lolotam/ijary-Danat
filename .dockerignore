@@ -9,6 +9,11 @@ build
 .env
 .env.*
 !.env.example
+# Dokploy writes deploy/ijary/.env holding every secret; the root-only
+# patterns above miss it, and `COPY . .` would put it in a build layer.
+**/.env
+**/.env.*
+!**/.env.example
 *.log
 .DS_Store
 .vscode

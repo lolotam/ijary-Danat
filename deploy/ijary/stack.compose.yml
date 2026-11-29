@@ -285,6 +285,9 @@ services:
       # Sentry server DSN. Build args do not reach the runtime stage, so the
       # documented fallback to VITE_SENTRY_DSN is resolved here, not in the app.
       SENTRY_DSN: ${SENTRY_DSN:-${VITE_SENTRY_DSN:-}}
+      # Build-only secret: blank the copy that env_file loads from .env, so the
+      # source-map token never reaches the running container.
+      SENTRY_AUTH_TOKEN: ""
     # The root and admin hosts are Dokploy domains (Let's Encrypt). Company
     # hosts `<slug>.ijary.app` are matched here by one regexp router at a
     # lower priority; Cloudflare proxies them, so Traefik's default
@@ -334,6 +337,9 @@ services:
       # Sentry server DSN. Build args do not reach the runtime stage, so the
       # documented fallback to VITE_SENTRY_DSN is resolved here, not in the app.
       SENTRY_DSN: ${SENTRY_DSN:-${VITE_SENTRY_DSN:-}}
+      # Build-only secret: blank the copy that env_file loads from .env, so the
+      # source-map token never reaches the running container.
+      SENTRY_AUTH_TOKEN: ""
 
 volumes:
   ijary_db_data:

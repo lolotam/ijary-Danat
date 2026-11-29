@@ -199,6 +199,13 @@ function lastButton(text: string): HTMLButtonElement {
 
 beforeEach(() => {
   localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+  // jsdom lacks the pointer-capture and layout APIs Radix calls.
+  if (!Element.prototype.hasPointerCapture) {
+    Element.prototype.hasPointerCapture = () => false;
+    Element.prototype.setPointerCapture = () => {};
+    Element.prototype.releasePointerCapture = () => {};
+  }
+  window.HTMLElement.prototype.scrollIntoView = () => {};
   mocks.can.mockReset().mockReturnValue(true);
   mocks.roles = ["admin"];
   mocks.deleteUser.mockReset();
@@ -334,6 +341,66 @@ describe("users settings screen", () => {
     await settle();
 
     expect(document.querySelector(`[aria-label="${en["users.assignTenants"]}"]`)).not.toBeNull();
+  });
+
+  it("excludes the tenant role from Grant Role options for the primary owner when viewed by another admin, while keeping it for the owner", async () => {
+    mocks.user = {
+      id: "owner-1",
+      username: "owner",
+      display_name: "Company Owner",
+      email: "owner@example.com",
+      phone: "",
+      is_active: true,
+      tenant_id: null,
+      roles: ["admin"],
+      is_company_owner: true,
+    };
+
+    mount();
+    await settle();
+
+    await act(async () => lastButton(en["users.grantRole"]).click());
+    await settle();
+
+    const trigger = document.querySelector(
+      '[role="dialog"] [role="combobox"]',
+    ) as HTMLElement | null;
+    if (!trigger) throw new Error("role select trigger not found");
+    await act(async () => {
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await settle();
+
+    const otherAdminOptions = [...document.querySelectorAll('[role="option"]')].map(
+      (el) => el.textContent,
+    );
+    expect(otherAdminOptions).toContain(en["roles.accountant"]);
+    expect(otherAdminOptions).not.toContain(en["roles.tenant"]);
+
+    act(() => root.unmount());
+    container.remove();
+    document.body.replaceChildren();
+
+    mocks.user = { ...mocks.user, id: "admin-1" };
+    mount();
+    await settle();
+
+    await act(async () => lastButton(en["users.grantRole"]).click());
+    await settle();
+
+    const ownerTrigger = document.querySelector(
+      '[role="dialog"] [role="combobox"]',
+    ) as HTMLElement | null;
+    if (!ownerTrigger) throw new Error("owner role select trigger not found");
+    await act(async () => {
+      ownerTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await settle();
+
+    const ownerOptions = [...document.querySelectorAll('[role="option"]')].map(
+      (el) => el.textContent,
+    );
+    expect(ownerOptions).toContain(en["roles.tenant"]);
   });
 
   it("opens the create form for the managerial tab", async () => {

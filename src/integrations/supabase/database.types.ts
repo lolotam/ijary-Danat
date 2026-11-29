@@ -3642,6 +3642,11 @@ export interface Database {
         Args: { _user_id: string };
         Returns: boolean;
       };
+      /** Migration 358 — يتحقق مما إذا كان المستخدم هو المالك الأساسي للشركة الحالية دون الاعتماد على صلاحيات RLS للمستدعي. */
+      is_company_owner_in_current_company: {
+        Args: { p_user_id: string };
+        Returns: boolean;
+      };
       reverse_payment: {
         Args: { p_payment_id: string; p_reason: string };
         Returns: { reversal_payment_id: string }[];

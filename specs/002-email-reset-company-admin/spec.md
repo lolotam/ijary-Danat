@@ -381,8 +381,14 @@ tests assert that this function is the only `public` function that deletes from
   GoTrue update may still commit later, an ambiguous outcome also records an
   `ambiguous` event for that user, and for `RESET_AMBIGUOUS_HOLD` (2 minutes,
   far above the GoTrue call timeout of 10 s set on that request) every consume
-  for that user (code or link) returns `held` without consuming, so a late
-  write of the earlier attempt can never land after a newer reset. The user
+  for that user (code or link) returns `held` without consuming, so no newer
+  reset starts while a late write of the earlier attempt may still commit.
+  The hold and the write guard match a write to the user's one live permit,
+  not to the attempt that sent it: a GoTrue request delayed past its own
+  permit can still land on a newer attempt's live permit. That newer
+  attempt's own write then fails and reads ambiguous, and a completed reset
+  is never overwritten (accepted residual, Owner decisions item 3; see
+  `db/migrations/350_password_reset_link_coordination.sql`). The user
   is told to try again in a few minutes. Session revocation /
   flag clear / audit failures after the
   password changed are logged and audited as `…success` with

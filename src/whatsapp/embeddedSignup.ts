@@ -26,6 +26,9 @@ export const COEXISTENCE_FEATURE_TYPE = "whatsapp_business_app_onboarding";
 
 const EMBEDDED_SIGNUP_SESSION_INFO_VERSION = "3";
 const PHONE_NUMBER_IN_USE_CONSTRAINT = "whatsapp_connections_active_phone_number_id_uidx";
+const ONE_ACTIVE_CONNECTION_CONSTRAINT = "whatsapp_connections_one_active_per_company";
+const MANAGE_WHATSAPP_PERMISSION_REFUSAL =
+  "You do not have permission to manage the WhatsApp connection.";
 
 /** رموز الأخطاء القياسية لتدفق التسجيل المدمج وحفظ بيانات Cloud API. */
 export type EmbeddedSignupErrorCode =
@@ -66,6 +69,7 @@ export interface CompleteEmbeddedSignupInput {
   phoneNumberId: string;
   wabaId: string;
   coexistence?: boolean;
+  mayReplaceEvolution: boolean;
 }
 
 /** مدخلات حفظ بيانات اعتماد WhatsApp Cloud API يدوياً. */
@@ -74,6 +78,7 @@ export interface SaveCloudCredentialsInput {
   phoneNumberId: string;
   wabaId: string;
   accessToken: string;
+  mayReplaceEvolution: boolean;
 }
 
 /** تبعيات قابلة للحقن للاختبار (قاعدة البيانات، فحص ملكية الرقم، والساعة). */
@@ -362,6 +367,7 @@ async function upsertAndActivateCloudConnection(
     wabaId: string;
     accessToken: string;
     now: Date;
+    mayReplaceEvolution: boolean;
   },
 ): Promise<WhatsappConnectionRow> {
   const { data: existing, error: findError } = await db
@@ -419,7 +425,7 @@ async function upsertAndActivateCloudConnection(
   }
 
   await storeCloudAccessToken(db, params.companyId, connection.id, params.accessToken);
-  return switchActiveConnection(db, params.companyId, connection.id);
+  return switchActiveConnection(db, params.companyId, connection.id, params.mayReplaceEvolution);
 }
 
 /**
@@ -429,18 +435,27 @@ async function upsertAndActivateCloudConnection(
  * save never leaves the company with its previous method switched off and
  * nothing in its place. A number another company activated in the meantime
  * surfaces here, through the active `phone_number_id` unique index.
+ * When `mayReplaceEvolution` is false, `evolution_qr` is excluded from
+ * deactivation to close the check-then-deactivate race; if Evolution is
+ * active, the one-active unique index fails activation and maps to the
+ * standard permission refusal.
  */
 async function switchActiveConnection(
   db: SupabaseClient<Database>,
   companyId: string,
   connectionId: string,
+  mayReplaceEvolution: boolean,
 ): Promise<WhatsappConnectionRow> {
-  const { error: deactivateError } = await db
+  let deactivateQuery = db
     .from("whatsapp_connections")
     .update({ is_active: false })
     .eq("company_id", companyId)
     .eq("is_active", true)
     .neq("id", connectionId);
+  if (!mayReplaceEvolution) {
+    deactivateQuery = deactivateQuery.neq("method", "evolution_qr");
+  }
+  const { error: deactivateError } = await deactivateQuery;
   if (deactivateError) {
     throw new Error(`Failed to deactivate previous WhatsApp method: ${deactivateError.message}`);
   }
@@ -451,7 +466,12 @@ async function switchActiveConnection(
     .eq("id", connectionId)
     .select("*")
     .single();
-  if (activateError) throw mapConnectionWriteError("activate", activateError.message);
+  if (activateError) {
+    if (!mayReplaceEvolution && activateError.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
+      throw new Error(MANAGE_WHATSAPP_PERMISSION_REFUSAL);
+    }
+    throw mapConnectionWriteError("activate", activateError.message);
+  }
   return activated;
 }
 
@@ -484,6 +504,7 @@ export async function completeEmbeddedSignup(
     wabaId: input.wabaId,
     accessToken,
     now,
+    mayReplaceEvolution: input.mayReplaceEvolution,
   });
 }
 
@@ -508,5 +529,6 @@ export async function saveCloudCredentials(
     wabaId: input.wabaId,
     accessToken: input.accessToken,
     now,
+    mayReplaceEvolution: input.mayReplaceEvolution,
   });
 }

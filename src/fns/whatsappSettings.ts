@@ -35,6 +35,9 @@ import {
  */
 
 const WHATSAPP_METHODS = ["evolution_qr", "cloud_api", "cloud_coexistence"] as const;
+const ONE_ACTIVE_CONNECTION_CONSTRAINT = "whatsapp_connections_one_active_per_company";
+const MANAGE_WHATSAPP_PERMISSION_REFUSAL =
+  "You do not have permission to manage the WhatsApp connection.";
 
 const methodSchema = z.object({
   method: z.enum(WHATSAPP_METHODS),
@@ -101,7 +104,8 @@ async function assertCanManageEvolutionSession(
 }
 
 /**
- * يتحقق من صلاحية المستخدم لتفعيل أو استبدال طريقة اتصال واتساب النشطة للشركة.
+ * يتحقق من صلاحية المستخدم لتفعيل أو استبدال طريقة اتصال واتساب النشطة للشركة،
+ * ويعيد `true` إذا استوفى فحص D1 (`users.update`) أو `false` إذا اكتفى بصلاحية التكاملات فقط.
  *
  * D1: switching onto or off an active `evolution_qr` session affects the
  * channel that carries staff reset codes, so either direction requires
@@ -112,10 +116,10 @@ async function assertCanReplaceActiveMethod(
   targetMethod: WhatsappConnectionMethod,
   attempted: string,
   refusal: string,
-): Promise<void> {
+): Promise<boolean> {
   if (targetMethod === "evolution_qr") {
     await assertCanManageEvolutionSession(context, attempted, refusal);
-    return;
+    return true;
   }
 
   const companyId = requireRequestCompany().id;
@@ -132,10 +136,11 @@ async function assertCanReplaceActiveMethod(
 
   if (activeRow?.method === "evolution_qr") {
     await assertCanManageEvolutionSession(context, attempted, refusal);
-    return;
+    return true;
   }
 
   await assertCanManageIntegrations(context, attempted, refusal);
+  return false;
 }
 
 /**
@@ -158,16 +163,28 @@ function toSummary(row: WhatsappConnectionRow, includeQr = true): WhatsappConnec
 /**
  * يعطّل أي طريقة واتساب نشطة أخرى للشركة قبل تفعيل الطريقة المختارة
  * التزاماً بفهرس التفرد `whatsapp_connections_one_active_per_company`.
+ *
+ * When `mayReplaceEvolution` is false, `evolution_qr` is excluded from the
+ * deactivate update so a race between the permission check and the write cannot
+ * switch Evolution off; activation then hits the one-active unique index and
+ * maps to the standard permission refusal.
  */
 async function activateConnectionRow(
   db: SupabaseClient<Database>,
   connectionId: string,
+  mayReplaceEvolution: boolean,
 ): Promise<WhatsappConnectionRow> {
-  const { error: deactivateError } = await db
+  let deactivateQuery = db
     .from("whatsapp_connections")
     .update({ is_active: false })
     .eq("is_active", true)
     .neq("id", connectionId);
+
+  if (!mayReplaceEvolution) {
+    deactivateQuery = deactivateQuery.neq("method", "evolution_qr");
+  }
+
+  const { error: deactivateError } = await deactivateQuery;
 
   if (deactivateError) {
     throw new Error(`Failed to deactivate previous WhatsApp method: ${deactivateError.message}`);
@@ -181,6 +198,9 @@ async function activateConnectionRow(
     .single();
 
   if (activateError) {
+    if (!mayReplaceEvolution && activateError.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
+      throw new Error(MANAGE_WHATSAPP_PERMISSION_REFUSAL);
+    }
     throw new Error(`Failed to activate WhatsApp method: ${activateError.message}`);
   }
 
@@ -253,7 +273,7 @@ export const whatsappStartQr = createServerFn({ method: "POST" })
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
     const { connection } = await ensureEvolutionInstance(companyId);
-    await activateConnectionRow(db, connection.id);
+    await activateConnectionRow(db, connection.id, true);
     return fetchEvolutionQr(companyId);
   });
 
@@ -332,11 +352,11 @@ export const whatsappActivate = createServerFn({ method: "POST" })
   .validator(methodSchema)
   .handler(async ({ data, context }): Promise<WhatsappConnectionSummary> => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanReplaceActiveMethod(
+    const mayReplaceEvolution = await assertCanReplaceActiveMethod(
       context as never,
       data.method,
       "whatsapp.activate",
-      "You do not have permission to manage the WhatsApp connection.",
+      MANAGE_WHATSAPP_PERMISSION_REFUSAL,
     );
 
     const companyId = requireRequestCompany().id;
@@ -356,7 +376,7 @@ export const whatsappActivate = createServerFn({ method: "POST" })
       throw new Error(`WhatsApp connection for ${data.method} is not configured.`);
     }
 
-    const activated = await activateConnectionRow(db, target.id);
+    const activated = await activateConnectionRow(db, target.id, mayReplaceEvolution);
     return toSummary(activated);
   });
 
@@ -402,11 +422,11 @@ export const whatsappCompleteEmbeddedSignup = createServerFn({ method: "POST" })
   .validator(completeEmbeddedSignupSchema)
   .handler(async ({ data, context }): Promise<WhatsappConnectionSummary> => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanReplaceActiveMethod(
+    const mayReplaceEvolution = await assertCanReplaceActiveMethod(
       context as never,
       data.coexistence ? "cloud_coexistence" : "cloud_api",
       "whatsapp.complete_embedded_signup",
-      "You do not have permission to manage the WhatsApp connection.",
+      MANAGE_WHATSAPP_PERMISSION_REFUSAL,
     );
 
     const companyId = requireRequestCompany().id;
@@ -416,6 +436,7 @@ export const whatsappCompleteEmbeddedSignup = createServerFn({ method: "POST" })
       phoneNumberId: data.phoneNumberId,
       wabaId: data.wabaId,
       coexistence: data.coexistence,
+      mayReplaceEvolution,
     });
     return toSummary(connection);
   });
@@ -428,11 +449,11 @@ export const whatsappSaveCloudCredentials = createServerFn({ method: "POST" })
   .validator(saveCloudCredentialsSchema)
   .handler(async ({ data, context }): Promise<WhatsappConnectionSummary> => {
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
-    await assertCanReplaceActiveMethod(
+    const mayReplaceEvolution = await assertCanReplaceActiveMethod(
       context as never,
       "cloud_api",
       "whatsapp.save_cloud_credentials",
-      "You do not have permission to manage the WhatsApp connection.",
+      MANAGE_WHATSAPP_PERMISSION_REFUSAL,
     );
 
     const companyId = requireRequestCompany().id;
@@ -441,6 +462,7 @@ export const whatsappSaveCloudCredentials = createServerFn({ method: "POST" })
       phoneNumberId: data.phoneNumberId,
       wabaId: data.wabaId,
       accessToken: data.accessToken,
+      mayReplaceEvolution,
     });
     return toSummary(connection);
   });

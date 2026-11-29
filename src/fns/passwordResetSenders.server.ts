@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { resolveEmailSender } from "@/fns/emailSender.server";
 import {
-  assertCloudResetRouteReady,
+  assertResetRouteReady,
   type WhatsAppResetRoute,
 } from "@/fns/passwordResetDestinations.server";
 import { brandNameFor, emailLogoFor } from "@/fns/publicBranding";
@@ -14,7 +14,7 @@ import {
   passwordResetCodeWhatsApp,
   RESET_CODE_TTL_MINUTES,
 } from "@/lib/passwordResetCodeTemplates";
-import { resolveEvolutionCredentials, sendWithEvolution } from "@/lib/providers/evolution";
+import { sendWithEvolution } from "@/lib/providers/evolution";
 import { sendWithResend } from "@/lib/providers/resend";
 import { sendWithSmtp } from "@/lib/providers/smtp";
 import { toInternationalDigits } from "@/lib/providers/types";
@@ -192,18 +192,13 @@ export function prepareResetCodeWhatsApp(
 /**
  * يتحقق محلياً من رقم المستلم وإعداد المزوّد وربط قالب Cloud قبل أي حجز، ويرمي عند الخلل.
  *
- * The same checks the provider senders run first (`requiredEnv`,
- * `resolveEvolutionCredentials`, `toInternationalDigits`), so a send that
- * passes them can only fail at the provider. The Cloud check is the one
- * channel discovery applies (`assertCloudResetRouteReady`).
+ * The same checks the provider senders run first (`toInternationalDigits`
+ * plus the route check channel discovery applies, `assertResetRouteReady`),
+ * so a send that passes them can only fail at the provider.
  */
 function preflightWhatsAppRoute(route: WhatsAppResetRoute, to: string): void {
   toInternationalDigits(to);
-  if (route.provider === "evolution_api") {
-    resolveEvolutionCredentials(route.config);
-    return;
-  }
-  assertCloudResetRouteReady(route.config, route.mapping);
+  assertResetRouteReady(route);
 }
 
 /**

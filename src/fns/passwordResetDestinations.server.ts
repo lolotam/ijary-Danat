@@ -6,6 +6,7 @@ import { resolveEmailSender } from "@/fns/emailSender.server";
 import { loadQrConnection } from "@/fns/evolutionSession.server";
 import { resolveAccountId } from "@/fns/passwordResetAccount.server";
 import type { Database, Json, LocaleCode } from "@/integrations/supabase/database.types";
+import { resolveEvolutionCredentials } from "@/lib/providers/evolution";
 import { requiredEnv } from "@/lib/providers/types";
 import { WHATSAPP_PROVIDERS } from "@/lib/whatsappAvailability";
 import {
@@ -55,15 +56,27 @@ export const RESET_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * يتحقق محلياً أن مسار Cloud يستطيع إرسال رمز الاستعادة: مراجع بيانات الدخول، واسم قالب معتمد
- * يحمل متغيّر `code` ولا يطلب متغيّراً لا يملؤه المُرسِل؛ يرمي بسبب الخلل.
+ * يتحقق محلياً أن مسار واتساب يستطيع إرسال رمز الاستعادة، ويرمي بسبب الخلل: لـ Evolution
+ * بيانات الدخول والعنوان، ولـ Cloud مراجع بيانات الدخول واسم قالب معتمد يحمل `code` ولا
+ * يطلب متغيّراً لا يملؤه المُرسِل.
  *
  * Shared by channel discovery and the sender's preflight, so a channel that
  * is offered is a channel the send accepts locally: a reset message without
  * the code is useless, and a missing credential or variable fails the send
- * before Meta is reached.
+ * before the provider is reached.
  */
-export function assertCloudResetRouteReady(config: Json, mapping: ProviderTemplateMapping): void {
+export function assertResetRouteReady(route: WhatsAppResetRoute): void {
+  if (route.provider === "evolution_api") {
+    resolveEvolutionCredentials(route.config);
+    return;
+  }
+  assertCloudResetRouteReady(route.config, route.mapping);
+}
+
+/**
+ * يتحقق من مسار Cloud: مراجع بيانات الدخول وربط القالب كما في `assertResetRouteReady`.
+ */
+function assertCloudResetRouteReady(config: Json, mapping: ProviderTemplateMapping): void {
   requiredEnv(config, "phone_number_id_env");
   requiredEnv(config, "secret_env");
   const keys = mapping.provider_param_keys ?? [];
@@ -177,12 +190,12 @@ async function companyWhatsAppRoute(
   if (config.provider === "evolution_api") {
     const connection = await loadQrConnection(db, companyId);
     if (connection?.status !== "connected" || !connection.instance_name) return null;
-    return {
+    return usableRoute({
       provider: "evolution_api",
       config: config.config,
       from: config.from_whatsapp,
       instanceName: connection.instance_name,
-    };
+    });
   }
 
   if (config.provider === "whatsapp_cloud_api") {
@@ -195,22 +208,30 @@ async function companyWhatsAppRoute(
       .maybeSingle();
     if (mapping.error) throw new Error(`template mapping read failed: ${mapping.error.message}`);
     if (!mapping.data) return null;
-    try {
-      assertCloudResetRouteReady(config.config, mapping.data);
-    } catch {
-      // A route the send would refuse is hidden; the reason may name a
-      // company setting, so only a fixed code is logged.
-      console.warn("[password-reset] WHATSAPP_RESET_ROUTE_UNUSABLE");
-      return null;
-    }
-    return {
+    return usableRoute({
       provider: "whatsapp_cloud_api",
       config: config.config,
       from: config.from_whatsapp,
       mapping: mapping.data,
-    };
+    });
   }
   return null;
+}
+
+/**
+ * يعيد المسار إن قبله فحص الإرسال المحلي، وإلا null مع رمز ثابت في السجل.
+ *
+ * A route the send would refuse is hidden; the reason may name a company
+ * setting, so only a fixed code is logged.
+ */
+function usableRoute(route: WhatsAppResetRoute): WhatsAppResetRoute | null {
+  try {
+    assertResetRouteReady(route);
+    return route;
+  } catch {
+    console.warn("[password-reset] WHATSAPP_RESET_ROUTE_UNUSABLE");
+    return null;
+  }
 }
 
 /**

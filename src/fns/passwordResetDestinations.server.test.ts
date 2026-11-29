@@ -4,10 +4,14 @@ const mocks = vi.hoisted(() => ({
   resolveEmailSender: vi.fn(),
   loadQrConnection: vi.fn(),
   resolveAccountId: vi.fn(),
+  resolveEvolutionCredentials: vi.fn(),
 }));
 
 vi.mock("@/fns/emailSender.server", () => ({ resolveEmailSender: mocks.resolveEmailSender }));
 vi.mock("@/fns/evolutionSession.server", () => ({ loadQrConnection: mocks.loadQrConnection }));
+vi.mock("@/lib/providers/evolution", () => ({
+  resolveEvolutionCredentials: mocks.resolveEvolutionCredentials,
+}));
 vi.mock("@/fns/passwordResetAccount.server", () => ({
   resolveAccountId: mocks.resolveAccountId,
 }));
@@ -149,6 +153,20 @@ describe("loadCompanyResetChannels", () => {
     await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
       whatsapp: null,
     });
+  });
+
+  it("hides WhatsApp when the Evolution credentials the send needs are missing", async () => {
+    tables.provider_configs = [
+      { provider: "evolution_api", is_enabled: true, config: {}, from_whatsapp: null },
+    ];
+    mocks.resolveEvolutionCredentials.mockImplementationOnce(() => {
+      throw new Error("Missing Evolution API key");
+    });
+
+    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
+      whatsapp: null,
+    });
+    expect(console.warn).toHaveBeenCalledWith("[password-reset] WHATSAPP_RESET_ROUTE_UNUSABLE");
   });
 
   const CLOUD_CONFIG = {

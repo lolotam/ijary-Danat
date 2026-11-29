@@ -40,6 +40,7 @@
 --     `consume_whatsapp_quota` (323) does, for `current_company_id()` only.
 --
 -- Rollback (after 351, 350, 349 and 348 are rolled back):
+--   drop function if exists public.switch_active_whatsapp_connection(uuid, boolean);
 --   drop trigger if exists provider_configs_guard_evolution_row on public.provider_configs;
 --   drop function if exists public.tg_provider_configs_guard_evolution_row();
 --   drop function if exists public.refund_whatsapp_quota(date);
@@ -399,3 +400,85 @@ drop trigger if exists provider_configs_guard_evolution_row on public.provider_c
 create trigger provider_configs_guard_evolution_row
   before insert or update or delete on public.provider_configs
   for each row execute function public.tg_provider_configs_guard_evolution_row();
+
+------------------------------------------------------------
+-- 7. Atomic switch of active WhatsApp connection
+------------------------------------------------------------
+
+/*
+ * يبدّل اتصال واتساب النشط للشركة ذرّياً في معاملة واحدة، مع قفل صفوف الشركة
+ * ومنع استبدال `evolution_qr` النشط دون إذن صريح (D1).
+ *
+ * Replaces the two-step PostgREST deactivate/activate pattern so a failure on
+ * activation (such as a concurrent switch or an active `phone_number_id`
+ * unique-index conflict) rolls back the deactivation in the same transaction,
+ * never leaving the company with no active channel or restoring a row that was
+ * disconnected concurrently. Runs as `security invoker` (off the definer
+ * allow-list) and is granted only to `company_service`.
+ */
+create or replace function public.switch_active_whatsapp_connection(
+  _connection_id uuid,
+  _may_replace_evolution boolean
+)
+returns public.whatsapp_connections
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_company_id uuid := (select public.current_company_id());
+  v_target     public.whatsapp_connections;
+begin
+  if v_company_id is null then
+    raise exception 'COMPANY_REQUIRED';
+  end if;
+
+  -- Lock all of the company's connection rows in deterministic order so
+  -- concurrent switches serialize cleanly without deadlocking.
+  perform 1
+    from public.whatsapp_connections
+   where company_id = v_company_id
+   order by id
+     for update;
+
+  select *
+    into v_target
+    from public.whatsapp_connections
+   where id = _connection_id
+     and company_id = v_company_id;
+
+  if not found then
+    raise exception 'WHATSAPP_CONNECTION_NOT_FOUND';
+  end if;
+
+  if not coalesce(_may_replace_evolution, false)
+     and exists (
+       select 1
+         from public.whatsapp_connections
+        where company_id = v_company_id
+          and is_active = true
+          and method = 'evolution_qr'
+          and id <> _connection_id
+     )
+  then
+    raise exception 'WHATSAPP_ACTIVE_METHOD_CHANGED: active evolution_qr connection cannot be replaced without permission';
+  end if;
+
+  update public.whatsapp_connections
+     set is_active = false
+   where company_id = v_company_id
+     and is_active = true
+     and id <> _connection_id;
+
+  update public.whatsapp_connections
+     set is_active = true
+   where id = _connection_id
+     and company_id = v_company_id
+  returning * into v_target;
+
+  return v_target;
+end;
+$$;
+
+revoke all on function public.switch_active_whatsapp_connection(uuid, boolean) from public, anon, authenticated;
+grant execute on function public.switch_active_whatsapp_connection(uuid, boolean) to company_service;

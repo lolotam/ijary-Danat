@@ -3682,6 +3682,11 @@ export interface Database {
         };
         Returns: "allowed" | "ip_limited" | "account_limited";
       };
+      /** Migration 345 — يبدّل اتصال واتساب النشط للشركة ذرّياً في معاملة واحدة مع حراسة D1. */
+      switch_active_whatsapp_connection: {
+        Args: { _connection_id: string; _may_replace_evolution: boolean };
+        Returns: WhatsappConnectionRow;
+      };
       reserve_platform_password_reset_slot: {
         Args: {
           p_kind: "request" | "send" | "user_send";

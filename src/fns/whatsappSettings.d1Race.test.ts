@@ -73,67 +73,27 @@ vi.mock("@/company/requestCompany.server", () => ({
 import { whatsappActivate } from "@/fns/whatsappSettings";
 
 /**
- * عميل قاعدة بيانات وهمي يتحقق من قيد الاتصال النشط الواحد ويدعم خطافاً قبل التحديث لمحاكاة السباق.
+ * عميل قاعدة بيانات وهمي يدعم قراءة الصفوف وتنفيذ دالة `switch_active_whatsapp_connection`
+ * مع خطاف قبل استدعاء RPC لمحاكاة السباق المتزامن.
  */
 function createRaceFakeDb(
   initialRows: WhatsappConnectionRow[],
-  onBeforeFirstUpdate?: (rows: WhatsappConnectionRow[]) => void,
-  onBeforeActivate?: (rows: WhatsappConnectionRow[]) => void,
-  shouldFailActivate?: (matched: WhatsappConnectionRow[]) => string | null,
+  options?: {
+    onBeforeRpc?: (rows: WhatsappConnectionRow[]) => void;
+    rpcError?: string;
+  },
 ) {
   const rows: WhatsappConnectionRow[] = initialRows.map((r) => ({ ...r }));
-  let updateFired = false;
 
   /**
-   * يبني استعلاماً متسلسلاً لجدول `whatsapp_connections`.
+   * يبني استعلام قراءة لجدول `whatsapp_connections`.
    */
   function makeQuery() {
     const filters: Array<(row: Record<string, unknown>) => boolean> = [];
-    let pendingUpdate: Record<string, unknown> | null = null;
     let wantSingle = false;
     let wantMaybeSingle = false;
 
-    /**
-     * ينفّذ الاستعلام المتراكم ويعيد الصفوف المطابقة أو خطأ قيد التفرد.
-     */
     const execute = (): { data: unknown; error: { message: string } | null } => {
-      if (pendingUpdate) {
-        if (!updateFired && onBeforeFirstUpdate) {
-          updateFired = true;
-          onBeforeFirstUpdate(rows);
-        }
-        const matched = rows.filter((row) =>
-          filters.every((fn) => fn(row as unknown as Record<string, unknown>)),
-        );
-        if (pendingUpdate.is_active === true) {
-          onBeforeActivate?.(rows);
-          const customError = shouldFailActivate?.(matched);
-          if (customError) {
-            return {
-              data: null,
-              error: { message: customError },
-            };
-          }
-          const otherActive = rows.some(
-            (r) => r.company_id === COMPANY_ID && r.is_active && !matched.includes(r),
-          );
-          if (otherActive) {
-            return {
-              data: null,
-              error: {
-                message:
-                  'duplicate key value violates unique constraint "whatsapp_connections_one_active_per_company"',
-              },
-            };
-          }
-        }
-        for (const row of matched) Object.assign(row, pendingUpdate);
-        return {
-          data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-          error: null,
-        };
-      }
-
       const matched = rows.filter((row) =>
         filters.every((fn) => fn(row as unknown as Record<string, unknown>)),
       );
@@ -145,20 +105,8 @@ function createRaceFakeDb(
 
     const builder: Record<string, unknown> = {
       select: () => builder,
-      update: (values: Record<string, unknown>) => {
-        pendingUpdate = values;
-        return builder;
-      },
       eq: (col: string, val: unknown) => {
         filters.push((row) => row[col] === val);
-        return builder;
-      },
-      neq: (col: string, val: unknown) => {
-        filters.push((row) => row[col] !== val);
-        return builder;
-      },
-      in: (col: string, vals: unknown[]) => {
-        filters.push((row) => vals.includes(row[col]));
         return builder;
       },
       single: () => {
@@ -179,6 +127,54 @@ function createRaceFakeDb(
     rows,
     client: {
       from: () => makeQuery(),
+      rpc: (fnName: string, args: Record<string, unknown>) => {
+        const executeRpc = (): { data: unknown; error: { message: string } | null } => {
+          if (fnName !== "switch_active_whatsapp_connection") {
+            return { data: null, error: { message: `Unexpected RPC: ${fnName}` } };
+          }
+          options?.onBeforeRpc?.(rows);
+          if (options?.rpcError) {
+            return { data: null, error: { message: options.rpcError } };
+          }
+          const connectionId = args._connection_id as string;
+          const mayReplaceEvolution = Boolean(args._may_replace_evolution);
+          const target = rows.find((r) => r.id === connectionId);
+          if (!target) {
+            return { data: null, error: { message: "WHATSAPP_CONNECTION_NOT_FOUND" } };
+          }
+          const blockingEvo =
+            !mayReplaceEvolution &&
+            rows.some(
+              (r) =>
+                r.company_id === target.company_id &&
+                r.is_active &&
+                r.method === "evolution_qr" &&
+                r.id !== target.id,
+            );
+          if (blockingEvo) {
+            return {
+              data: null,
+              error: {
+                message:
+                  "WHATSAPP_ACTIVE_METHOD_CHANGED: active evolution_qr connection cannot be replaced without permission",
+              },
+            };
+          }
+          for (const row of rows) {
+            if (row.company_id === target.company_id && row.id !== target.id) {
+              row.is_active = false;
+            }
+          }
+          target.is_active = true;
+          return { data: target, error: null };
+        };
+
+        return {
+          single: () => Promise.resolve(executeRpc()),
+          then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+            Promise.resolve(executeRpc()).then(resolve, reject),
+        };
+      },
     },
   };
 }
@@ -226,11 +222,13 @@ describe("whatsappSettings D1 check-then-deactivate race", () => {
     });
 
     // Simulate an admin activating evolution_qr after assertCanReplaceActiveMethod
-    // read cloud_coexistence as active, right before activateConnectionRow writes.
-    const db = createRaceFakeDb([coexRow, cloudRow, evoRow], (rows) => {
-      for (const row of rows) {
-        row.is_active = row.method === "evolution_qr";
-      }
+    // read cloud_coexistence as active, right before the atomic RPC runs.
+    const db = createRaceFakeDb([coexRow, cloudRow, evoRow], {
+      onBeforeRpc: (rows) => {
+        for (const row of rows) {
+          row.is_active = row.method === "evolution_qr";
+        }
+      },
     });
     dbBoundary.client = db.client;
 
@@ -245,21 +243,12 @@ describe("whatsappSettings D1 check-then-deactivate race", () => {
   test("maps concurrent one-active index violation to conflict error without raw DB text when mayReplaceEvolution is true", async () => {
     dbBoundary.deniedPermissions = new Set();
 
-    const evoRow = makeConnection({
-      id: EVO_ID,
-      method: "evolution_qr",
-      is_active: true,
-      instance_name: `ijary-${COMPANY_ID.replace(/-/g, "")}`,
-    });
+    const coexRow = makeConnection({ id: COEX_ID, method: "cloud_coexistence", is_active: true });
     const cloudRow = makeConnection({ id: CLOUD_ID, method: "cloud_api", is_active: false });
-    const coexRow = makeConnection({ id: COEX_ID, method: "cloud_coexistence", is_active: false });
 
-    // Simulate another request activating cloud_coexistence after deactivate
-    // cleared evolution_qr, right before activateConnectionRow activates cloud_api.
-    const db = createRaceFakeDb([evoRow, cloudRow, coexRow], undefined, (rows) => {
-      for (const row of rows) {
-        row.is_active = row.method === "cloud_coexistence";
-      }
+    const db = createRaceFakeDb([coexRow, cloudRow], {
+      rpcError:
+        'duplicate key value violates unique constraint "whatsapp_connections_one_active_per_company"',
     });
     dbBoundary.client = db.client;
 
@@ -279,48 +268,5 @@ describe("whatsappSettings D1 check-then-deactivate race", () => {
     expect(message).not.toContain("whatsapp_connections_one_active_per_company");
     expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
     expect(db.rows.find((r) => r.method === "cloud_coexistence")?.is_active).toBe(true);
-  });
-
-  test("restores the previously active cloud_coexistence row when activation fails on the unique index", async () => {
-    dbBoundary.deniedPermissions = new Set();
-
-    const coexRow = makeConnection({ id: COEX_ID, method: "cloud_coexistence", is_active: true });
-    const cloudRow = makeConnection({ id: CLOUD_ID, method: "cloud_api", is_active: false });
-
-    const db = createRaceFakeDb([coexRow, cloudRow], undefined, undefined, (matched) =>
-      matched.some((r) => r.id === CLOUD_ID)
-        ? 'duplicate key value violates unique constraint "whatsapp_connections_one_active_per_company"'
-        : null,
-    );
-    dbBoundary.client = db.client;
-
-    await expect(whatsappActivate({ data: { method: "cloud_api" } })).rejects.toThrow(
-      "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
-    );
-
-    expect(db.rows.find((r) => r.method === "cloud_coexistence")?.is_active).toBe(true);
-    expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
-  });
-
-  test("still rejects with the original mapped message when activation fails and restore also returns an error", async () => {
-    dbBoundary.deniedPermissions = new Set();
-
-    const coexRow = makeConnection({ id: COEX_ID, method: "cloud_coexistence", is_active: true });
-    const cloudRow = makeConnection({ id: CLOUD_ID, method: "cloud_api", is_active: false });
-
-    const db = createRaceFakeDb([coexRow, cloudRow], undefined, undefined, (matched) => {
-      if (matched.some((r) => r.id === CLOUD_ID)) {
-        return 'duplicate key value violates unique constraint "whatsapp_connections_one_active_per_company"';
-      }
-      if (matched.some((r) => r.id === COEX_ID)) {
-        return "connection lost during restore";
-      }
-      return null;
-    });
-    dbBoundary.client = db.client;
-
-    await expect(whatsappActivate({ data: { method: "cloud_api" } })).rejects.toThrow(
-      "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
-    );
   });
 });

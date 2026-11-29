@@ -67,7 +67,7 @@ describe("WhatsApp Embedded Signup — evolution_qr guard", () => {
     },
   );
 
-  it("restores the previously active row when activation fails with NUMBER_IN_USE", async () => {
+  it("keeps the previously active row active when atomic switch fails with NUMBER_IN_USE", async () => {
     const activeCoex = {
       ...makeActiveEvolutionRow(),
       method: "cloud_coexistence" as const,

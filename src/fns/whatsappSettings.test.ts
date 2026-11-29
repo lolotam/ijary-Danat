@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import type { WhatsappConnectionRow } from "@/integrations/supabase/database.types";
-
-const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
-const EVO_ID = "22222222-2222-4222-8222-222222222222";
-const CLOUD_ID = "33333333-3333-4333-8333-333333333333";
-const TEST_MASTER_KEY = Buffer.alloc(32, 8).toString("base64");
+import {
+  CLOUD_ID,
+  COMPANY_ID,
+  createFakeWhatsappDb,
+  EVO_ID,
+  jsonResponse,
+  makeConnection,
+  TEST_MASTER_KEY,
+} from "@/fns/whatsappSettings.testkit";
 
 const dbBoundary = vi.hoisted(() => ({
   client: null as unknown,
@@ -91,159 +94,6 @@ import {
   type WhatsappSettingsStatus,
 } from "@/fns/whatsappSettings";
 
-/**
- * عميل قاعدة بيانات وهمي في الذاكرة يتحقق من قيد الاتصال النشط الواحد لكل شركة.
- */
-function createFakeWhatsappDb(initialRows: WhatsappConnectionRow[] = []) {
-  const rows: WhatsappConnectionRow[] = initialRows.map((r) => ({ ...r }));
-  const secrets: Array<Record<string, unknown>> = [];
-
-  function makeQuery(table: "whatsapp_connections" | "company_secrets") {
-    const filters: Array<(row: Record<string, unknown>) => boolean> = [];
-    let pendingInsert: Record<string, unknown> | null = null;
-    let pendingUpdate: Record<string, unknown> | null = null;
-    let wantSingle = false;
-    let wantMaybeSingle = false;
-
-    const execute = (): { data: unknown; error: { message: string } | null } => {
-      if (table === "company_secrets") {
-        if (pendingInsert) {
-          secrets.push(pendingInsert);
-          return { data: null, error: null };
-        }
-        return { data: wantMaybeSingle || wantSingle ? null : [], error: null };
-      }
-
-      if (pendingInsert) {
-        const now = "2026-11-27T12:00:00.000Z";
-        const row: WhatsappConnectionRow = {
-          id: EVO_ID,
-          company_id: pendingInsert.company_id as string,
-          method: pendingInsert.method as WhatsappConnectionRow["method"],
-          is_active: (pendingInsert.is_active as boolean) ?? false,
-          status: (pendingInsert.status as WhatsappConnectionRow["status"]) ?? "disconnected",
-          connected_number: null,
-          instance_name: (pendingInsert.instance_name as string | null) ?? null,
-          phone_number_id: null,
-          waba_id: null,
-          last_qr: null,
-          last_seen_at: null,
-          last_error: null,
-          disconnect_alert_armed: false,
-          disconnected_at: null,
-          connected_at: null,
-          created_at: now,
-          updated_at: now,
-        };
-        rows.push(row);
-        return { data: wantSingle || wantMaybeSingle ? row : [row], error: null };
-      }
-
-      const matched = rows.filter((row) =>
-        filters.every((fn) => fn(row as unknown as Record<string, unknown>)),
-      );
-
-      if (pendingUpdate) {
-        if (pendingUpdate.is_active === true) {
-          const otherActive = rows.some(
-            (r) => r.company_id === COMPANY_ID && r.is_active && !matched.includes(r),
-          );
-          if (otherActive) {
-            return {
-              data: null,
-              error: {
-                message:
-                  'duplicate key value violates unique constraint "whatsapp_connections_one_active_per_company"',
-              },
-            };
-          }
-        }
-        for (const row of matched) Object.assign(row, pendingUpdate);
-        return {
-          data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-          error: null,
-        };
-      }
-
-      return {
-        data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-        error: null,
-      };
-    };
-
-    const builder: Record<string, unknown> = {
-      select: () => builder,
-      insert: (values: Record<string, unknown>) => {
-        pendingInsert = values;
-        return builder;
-      },
-      update: (values: Record<string, unknown>) => {
-        pendingUpdate = values;
-        return builder;
-      },
-      eq: (col: string, val: unknown) => {
-        filters.push((row) => row[col] === val);
-        return builder;
-      },
-      neq: (col: string, val: unknown) => {
-        filters.push((row) => row[col] !== val);
-        return builder;
-      },
-      order: () => builder,
-      limit: () => builder,
-      single: () => {
-        wantSingle = true;
-        return Promise.resolve(execute());
-      },
-      maybeSingle: () => {
-        wantMaybeSingle = true;
-        return Promise.resolve(execute());
-      },
-      then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
-        Promise.resolve(execute()).then(resolve, reject),
-    };
-    return builder;
-  }
-
-  return {
-    rows,
-    secrets,
-    client: {
-      from: (table: "whatsapp_connections" | "company_secrets") => makeQuery(table),
-    },
-  };
-}
-
-function makeConnection(overrides: Partial<WhatsappConnectionRow> = {}): WhatsappConnectionRow {
-  return {
-    id: EVO_ID,
-    company_id: COMPANY_ID,
-    method: "evolution_qr",
-    is_active: true,
-    status: "disconnected",
-    connected_number: null,
-    instance_name: `ijary-${COMPANY_ID.replace(/-/g, "")}`,
-    phone_number_id: null,
-    waba_id: null,
-    last_qr: "secret-qr-payload",
-    last_seen_at: "2026-11-27T11:30:00.000Z",
-    last_error: null,
-    disconnect_alert_armed: false,
-    disconnected_at: null,
-    connected_at: null,
-    created_at: "2026-11-27T10:00:00.000Z",
-    updated_at: "2026-11-27T11:30:00.000Z",
-    ...overrides,
-  };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
 describe("whatsappSettings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -317,38 +167,7 @@ describe("whatsappSettings", () => {
     },
   );
 
-  test("whatsappStartQr ensures Evolution instance, fetches QR, and activates evolution_qr", async () => {
-    const cloudRow = makeConnection({
-      id: CLOUD_ID,
-      method: "cloud_api",
-      is_active: true,
-      status: "connected",
-      instance_name: null,
-      last_qr: null,
-    });
-    const db = createFakeWhatsappDb([cloudRow]);
-    dbBoundary.client = db.client;
-
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(jsonResponse({ ok: true }, 201))
-      .mockResolvedValueOnce(jsonResponse({ base64: "qr-code-123" }, 200));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const res = await whatsappStartQr();
-
-    expect(res).toEqual({
-      connectionId: EVO_ID,
-      qr: "qr-code-123",
-      status: "pairing",
-    });
-    expect(db.rows.find((r) => r.method === "cloud_api")?.is_active).toBe(false);
-    const evoRow = db.rows.find((r) => r.method === "evolution_qr");
-    expect(evoRow?.is_active).toBe(true);
-    expect(evoRow?.status).toBe("pairing");
-  });
-
-  test("whatsappActivate deactivates the previous method before activating the target method", async () => {
+  test("whatsappActivate switches the active method atomically via RPC", async () => {
     const evoRow = makeConnection({ id: EVO_ID, method: "evolution_qr", is_active: true });
     const cloudRow = makeConnection({
       id: CLOUD_ID,

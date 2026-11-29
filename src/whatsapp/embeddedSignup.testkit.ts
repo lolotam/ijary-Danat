@@ -205,6 +205,66 @@ export function createFakeDb(options?: {
     connections,
     secrets,
     from: vi.fn((table: "whatsapp_connections" | "company_secrets") => makeBuilder(table)),
+    rpc: vi.fn((fnName: string, args: Record<string, unknown>) => {
+      const executeRpc = (): {
+        data: unknown;
+        error: { message: string; code?: string } | null;
+      } => {
+        if (fnName !== "switch_active_whatsapp_connection") {
+          return { data: null, error: { message: `Unexpected RPC: ${fnName}` } };
+        }
+        const connectionId = args._connection_id as string;
+        const mayReplaceEvolution = Boolean(args._may_replace_evolution);
+        const target = connections.find((c) => c.id === connectionId);
+        if (!target) {
+          return { data: null, error: { message: "WHATSAPP_CONNECTION_NOT_FOUND" } };
+        }
+        if (options?.simulatePhoneInUseConstraint && target.phone_number_id === PHONE_NUMBER_ID) {
+          return {
+            data: null,
+            error: {
+              code: "23505",
+              message:
+                'duplicate key value violates unique constraint "whatsapp_connections_active_phone_number_id_uidx"',
+            },
+          };
+        }
+        const blockingEvo =
+          !mayReplaceEvolution &&
+          connections.some(
+            (c) =>
+              c.company_id === target.company_id &&
+              c.is_active &&
+              c.method === "evolution_qr" &&
+              c.id !== target.id,
+          );
+        if (blockingEvo) {
+          return {
+            data: null,
+            error: {
+              message:
+                "WHATSAPP_ACTIVE_METHOD_CHANGED: active evolution_qr connection cannot be replaced without permission",
+            },
+          };
+        }
+        for (const c of connections) {
+          if (c.company_id === target.company_id && c.id !== target.id) {
+            c.is_active = false;
+          }
+        }
+        target.is_active = true;
+        return { data: target, error: null };
+      };
+
+      const rpcBuilder = {
+        single: () => Promise.resolve(executeRpc()),
+        then: (
+          onFulfilled: (value: unknown) => unknown,
+          onRejected?: (reason: unknown) => unknown,
+        ) => Promise.resolve(executeRpc()).then(onFulfilled, onRejected),
+      };
+      return rpcBuilder;
+    }),
   };
 }
 

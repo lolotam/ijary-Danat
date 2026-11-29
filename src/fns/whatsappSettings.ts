@@ -161,70 +161,38 @@ function toSummary(row: WhatsappConnectionRow, includeQr = true): WhatsappConnec
 }
 
 /**
- * يعطّل أي طريقة واتساب نشطة أخرى للشركة قبل تفعيل الطريقة المختارة
- * التزاماً بفهرس التفرد `whatsapp_connections_one_active_per_company`،
- * ويعيد تفعيلها يدوياً إذا فشل التفعيل حتى لا تبقى الشركة بلا قناة نشطة.
+ * يبدّل طريقة اتصال واتساب النشطة للشركة ذرّياً عبر دالة قاعدة البيانات
+ * `switch_active_whatsapp_connection`.
  *
- * Two separate statements run with no transaction across PostgREST calls, so a
- * failed activation rolls the deactivation back by hand (best-effort) before
- * rethrowing the original mapped error.
- * When `mayReplaceEvolution` is false, `evolution_qr` is excluded from the
- * deactivate update so a race between the permission check and the write cannot
- * switch Evolution off (D1). Any violation of the one-active unique index
- * during activation — whether from an active Evolution row or a concurrent
- * activation — maps to a conflict error telling the caller to reload.
+ * Deactivation, the D1 `evolution_qr` guard (`_may_replace_evolution`), and
+ * activation execute in a single Postgres transaction, so any failure rolls back
+ * the whole switch without leaving the company without an active channel.
  */
 async function activateConnectionRow(
   db: SupabaseClient<Database>,
   connectionId: string,
   mayReplaceEvolution: boolean,
 ): Promise<WhatsappConnectionRow> {
-  let deactivateQuery = db
-    .from("whatsapp_connections")
-    .update({ is_active: false })
-    .eq("is_active", true)
-    .neq("id", connectionId);
-
-  if (!mayReplaceEvolution) {
-    deactivateQuery = deactivateQuery.neq("method", "evolution_qr");
-  }
-
-  const { data: deactivated, error: deactivateError } = await deactivateQuery.select("id");
-
-  if (deactivateError) {
-    throw new Error(`Failed to deactivate previous WhatsApp method: ${deactivateError.message}`);
-  }
-
-  const { data: activated, error: activateError } = await db
-    .from("whatsapp_connections")
-    .update({ is_active: true })
-    .eq("id", connectionId)
-    .select("*")
+  const { data, error } = await db
+    .rpc("switch_active_whatsapp_connection", {
+      _connection_id: connectionId,
+      _may_replace_evolution: mayReplaceEvolution,
+    })
     .single();
 
-  if (activateError) {
-    const deactivatedIds = (deactivated ?? []).map((row) => row.id);
-    if (deactivatedIds.length > 0) {
-      const { error: restoreError } = await db
-        .from("whatsapp_connections")
-        .update({ is_active: true })
-        .in("id", deactivatedIds);
-      if (restoreError) {
-        console.error(
-          "[whatsappSettings] failed to restore previous WhatsApp method after a failed activation",
-          { connectionIds: deactivatedIds },
-        );
-      }
-    }
-    if (activateError.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
+  if (error) {
+    if (
+      error.message.includes("WHATSAPP_ACTIVE_METHOD_CHANGED") ||
+      error.message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)
+    ) {
       throw new Error(
         "WHATSAPP_ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
       );
     }
-    throw new Error(`Failed to activate WhatsApp method: ${activateError.message}`);
+    throw new Error(`Failed to activate WhatsApp method: ${error.message}`);
   }
 
-  return activated;
+  return data;
 }
 
 /**
@@ -293,8 +261,9 @@ export const whatsappStartQr = createServerFn({ method: "POST" })
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
     const { connection } = await ensureEvolutionInstance(companyId);
+    const qrResult = await fetchEvolutionQr(companyId);
     await activateConnectionRow(db, connection.id, true);
-    return fetchEvolutionQr(companyId);
+    return qrResult;
   });
 
 /**

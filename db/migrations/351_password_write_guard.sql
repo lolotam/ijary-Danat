@@ -49,7 +49,7 @@
 --     branch adds (344, 345), and 346 is already released, so this migration
 --     redefines `company_purge_tables()` with the same signature, attributes
 --     and body plus those four names. Rolling this migration back restores
---     346's list.
+--     346's list, keeping every added name whose table still exists.
 --
 -- Rollback (in a maintenance window, see `deploy/ijary/README.md`):
 --   stop the web and worker instances, stop GoTrue and keep it stopped until
@@ -58,9 +58,13 @@
 --   drop function if exists public.revoke_platform_password_write_permit(uuid, uuid);
 --   drop function if exists public.revoke_password_write_permit(uuid, uuid, uuid);
 --   drop function if exists public.guard_password_write();
---   restore public.company_purge_tables() to the list of migration 346, without
---   email_test_reservations, password_reset_codes, password_reset_events and
---   password_reset_inflight;
+--   restore public.company_purge_tables() to the list of migration 346, keeping
+--   every added name whose table still exists; a name leaves the list only when
+--   the rollback of its own migration drops the table (344 for
+--   email_test_reservations, 345 for password_reset_codes,
+--   password_reset_events and password_reset_inflight). Dropping
+--   email_test_reservations from the list re-blocks company deletion: it has
+--   no cascade;
 --   then start GoTrue again and the previous release.
 
 ------------------------------------------------------------

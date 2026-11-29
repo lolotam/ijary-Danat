@@ -308,7 +308,10 @@ function mapConnectionWriteError(action: string, message: string): Error {
       "NUMBER_IN_USE: this WhatsApp phone number is already connected to another company.",
     );
   }
-  if (message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)) {
+  if (
+    message.includes("WHATSAPP_ACTIVE_METHOD_CHANGED") ||
+    message.includes(ONE_ACTIVE_CONNECTION_CONSTRAINT)
+  ) {
     return new EmbeddedSignupError(
       "ACTIVE_METHOD_CHANGED",
       "ACTIVE_METHOD_CHANGED: the active WhatsApp method changed while saving; reload and try again.",
@@ -431,69 +434,36 @@ async function upsertAndActivateCloudConnection(
   }
 
   await storeCloudAccessToken(db, params.companyId, connection.id, params.accessToken);
-  return switchActiveConnection(db, params.companyId, connection.id, params.mayReplaceEvolution);
+  return switchActiveConnection(db, connection.id, params.mayReplaceEvolution);
 }
 
 /**
- * يجعل اتصال واتساب المحدد هو الطريقة النشطة الوحيدة للشركة، ويعيد تفعيل
- * الطريقة السابقة إذا فشل التفعيل حتى لا تبقى الشركة بلا قناة نشطة.
+ * يجعل اتصال واتساب المحدد هو الطريقة النشطة الوحيدة للشركة عبر معاملة قاعدة بيانات واحدة
+ * تمنع استبدال `evolution_qr` النشط ما لم يُسمح بذلك صراحةً (D1).
  *
- * Two separate statements run with no transaction across PostgREST calls, so a
- * failed activation rolls the deactivation back by hand (best-effort) before
- * rethrowing the original mapped error.
- * Runs only after the row and its encrypted token are saved, so a failed
- * save never leaves the company with its previous method switched off and
- * nothing in its place. A number another company activated in the meantime
- * surfaces here, through the active `phone_number_id` unique index.
- * When `mayReplaceEvolution` is false, `evolution_qr` is excluded from
- * deactivation so Evolution is never switched off without D1; any violation
- * of the one-active unique index (whether from Evolution or a concurrent
- * activation) maps via `mapConnectionWriteError` to `ACTIVE_METHOD_CHANGED`
- * so the caller is told to reload.
+ * Calls `switch_active_whatsapp_connection` so deactivation, the D1 guard, and
+ * activation commit or roll back atomically in Postgres. Runs only after the
+ * row and its encrypted token are saved, so a failed save never switches the
+ * previous method off. A number another company activated in the meantime
+ * surfaces here through the active `phone_number_id` unique index.
  */
 async function switchActiveConnection(
   db: SupabaseClient<Database>,
-  companyId: string,
   connectionId: string,
   mayReplaceEvolution: boolean,
 ): Promise<WhatsappConnectionRow> {
-  let deactivateQuery = db
-    .from("whatsapp_connections")
-    .update({ is_active: false })
-    .eq("company_id", companyId)
-    .eq("is_active", true)
-    .neq("id", connectionId);
-  if (!mayReplaceEvolution) {
-    deactivateQuery = deactivateQuery.neq("method", "evolution_qr");
-  }
-  const { data: deactivated, error: deactivateError } = await deactivateQuery.select("id");
-  if (deactivateError) {
-    throw new Error(`Failed to deactivate previous WhatsApp method: ${deactivateError.message}`);
+  const { data, error } = await db
+    .rpc("switch_active_whatsapp_connection", {
+      _connection_id: connectionId,
+      _may_replace_evolution: mayReplaceEvolution,
+    })
+    .single();
+
+  if (error) {
+    throw mapConnectionWriteError("activate", error.message);
   }
 
-  const { data: activated, error: activateError } = await db
-    .from("whatsapp_connections")
-    .update({ is_active: true })
-    .eq("id", connectionId)
-    .select("*")
-    .single();
-  if (activateError) {
-    const deactivatedIds = (deactivated ?? []).map((row) => row.id);
-    if (deactivatedIds.length > 0) {
-      const { error: restoreError } = await db
-        .from("whatsapp_connections")
-        .update({ is_active: true })
-        .in("id", deactivatedIds);
-      if (restoreError) {
-        console.error(
-          "[embeddedSignup] failed to restore previous WhatsApp method after a failed activation",
-          { connectionIds: deactivatedIds },
-        );
-      }
-    }
-    throw mapConnectionWriteError("activate", activateError.message);
-  }
-  return activated;
+  return data;
 }
 
 /**

@@ -18,15 +18,23 @@ export const PROVIDER_CONFIGS_EMBED = `provider_configs!${PROVIDER_CONFIGS_COMPA
  *
  * An embed's own column list is nested in parentheses, so only commas at
  * depth zero separate select items. A double-quoted identifier may itself
- * hold parentheses or commas, so nothing inside quotes counts.
+ * hold parentheses or commas, so nothing inside quotes counts; PostgREST
+ * reads a backslash inside quotes as escaping the next character.
  */
 function topLevelSelectItems(columns: string): string[] {
   const items: string[] = [];
   let depth = 0;
   let quoted = false;
+  let escaped = false;
   let current = "";
   for (const char of columns) {
-    if (char === '"') quoted = !quoted;
+    if (escaped) {
+      escaped = false;
+      current += char;
+      continue;
+    }
+    if (quoted && char === "\\") escaped = true;
+    else if (char === '"') quoted = !quoted;
     if (!quoted && char === "(") depth += 1;
     if (!quoted && char === ")") depth -= 1;
     if (!quoted && char === "," && depth === 0) {

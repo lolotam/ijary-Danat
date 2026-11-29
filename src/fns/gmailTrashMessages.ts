@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
@@ -70,6 +71,7 @@ export const gmailTrashMessages = createServerFn({ method: "POST" })
     let authHeader: { Authorization: string } | null = null;
     let gmailAddress: string | null = null;
     if (needsGmail) {
+      await requireIntegrationVisible(db, "gmail");
       const grant = await readGmailGrant();
       if (!grant) {
         throw new Error("Gmail is not connected. Connect it in Settings → Integrations.");

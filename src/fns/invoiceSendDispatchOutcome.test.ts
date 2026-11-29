@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 vi.mock("@tanstack/react-start", async () =>
   (await import("./dispatchNotification.testkit")).tanstackStartModule(),
 );

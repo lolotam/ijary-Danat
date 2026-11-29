@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { openConnection } from "@/fns/evolutionAvatars.server";
 import { NO_OPEN_SESSION_MESSAGE } from "@/fns/evolutionSession.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -36,6 +37,7 @@ export const syncEvolutionAvatars = createServerFn({ method: "POST" })
 
     const companyId = requireRequestCompany().id;
     const db = companyClient(companyId);
+    await requireIntegrationVisible(db, "whatsapp_evolution");
     const connection = await openConnection(db, companyId);
     if (!connection) {
       throw new Error(NO_OPEN_SESSION_MESSAGE);

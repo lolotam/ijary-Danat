@@ -3,6 +3,12 @@ import { join } from "node:path";
 
 import { afterEach, describe, it, expect, vi } from "vitest";
 
+vi.mock("@/company/requireIntegration", () => ({
+  requireIntegrationVisible: vi.fn().mockResolvedValue(undefined),
+  loadHiddenIntegrations: vi.fn().mockResolvedValue(new Set()),
+  loadVisibleIntegrations: vi.fn().mockResolvedValue([]),
+}));
+
 // Mock createServerFn before importing the module under test
 vi.mock("@tanstack/react-start", () => {
   const fn: any = (data: any) => {

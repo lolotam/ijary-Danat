@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json } from "@/integrations/supabase/database.types";
 import { decryptSecret } from "@/lib/secrets.server";
@@ -313,11 +314,22 @@ export async function handleMetaWebhookPost(
   const createDbFn = deps.createDb ?? ((companyId: string) => companyClient(companyId));
   const logger = deps.logger ?? console;
   const signatureHeader = request.headers.get("x-hub-signature-256");
+  let loggedHidden = false;
 
   for (const [phoneNumberId, changes] of byPhoneId) {
     const connection = await lookupFn(phoneNumberId);
     if (!connection) {
       logger.warn(`Meta webhook dropped: unknown phone_number_id=${phoneNumberId}`);
+      continue;
+    }
+
+    const db = createDbFn(connection.companyId);
+    const hidden = await loadHiddenIntegrations(db);
+    if (hidden.has("whatsapp_cloud_api")) {
+      if (!loggedHidden) {
+        logger.warn("Meta webhook dropped: whatsapp_cloud_api is hidden on the platform");
+        loggedHidden = true;
+      }
       continue;
     }
 
@@ -334,7 +346,6 @@ export async function handleMetaWebhookPost(
       continue;
     }
 
-    const db = createDbFn(connection.companyId);
     await persistInboundChanges(db, connection, changes);
   }
 

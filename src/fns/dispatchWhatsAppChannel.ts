@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { deliverEvolutionNotification, type WhatsAppPacer } from "@/fns/evolutionDelivery";
 import {
   tenantOptedOut,
@@ -15,6 +16,7 @@ import type {
   NotificationSkipReason,
   Tables,
 } from "@/integrations/supabase/database.types";
+import { integrationKeyForProviderConfig, type IntegrationKey } from "@/lib/integrationCatalog";
 import { sendWithPostora } from "@/lib/providers/postora";
 import { sendWithTwilio } from "@/lib/providers/twilio";
 import type {
@@ -42,8 +44,12 @@ import { WHATSAPP_SKIP } from "@/lib/whatsappSkipReasons";
  * (the database trigger enforces it), so order declares intent, not conflict
  * resolution.
  */
-export function whatsappProvider(configs: EnabledConfigs): Tables<"provider_configs"> | null {
+export function whatsappProvider(
+  configs: EnabledConfigs,
+  hiddenIntegrations?: ReadonlySet<IntegrationKey>,
+): Tables<"provider_configs"> | null {
   for (const provider of WHATSAPP_PROVIDERS) {
+    if (hiddenIntegrations?.has(integrationKeyForProviderConfig(provider))) continue;
     const config = configs.get(provider);
     if (config) return config;
   }
@@ -214,7 +220,9 @@ export async function sendWhatsAppChannel(
     provider: null,
     senderAddress,
   });
-  const config = whatsappProvider(configs);
+  const configuredProvider = whatsappProvider(configs);
+  const hidden = configuredProvider ? await loadHiddenIntegrations(db) : undefined;
+  const config = whatsappProvider(configs, hidden);
   const waNumber =
     (notification.recipient_address && !notification.recipient_address.includes("@")
       ? notification.recipient_address
@@ -232,7 +240,14 @@ export async function sendWhatsAppChannel(
     return noSend();
   }
   if (!config) {
-    issues.push({ kind: "skip", message: WHATSAPP_SKIP.noProvider });
+    if (configuredProvider) {
+      issues.push({ kind: "skip", message: WHATSAPP_SKIP.integrationHidden });
+      return { ...noSend(), skipReason: "integration_hidden" };
+    }
+    issues.push({
+      kind: "skip",
+      message: WHATSAPP_SKIP.noProvider,
+    });
     return noSend();
   }
 

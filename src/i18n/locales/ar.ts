@@ -19,6 +19,7 @@ import { gatewaySettingsUi } from "./ar/gatewaySettingsUi";
 import { suspended } from "./ar/suspended";
 import { limits } from "./ar/limits";
 import { gatewayLaunch } from "./ar/gatewayLaunch";
+import { integrationVisibility } from "./ar/integrationVisibility";
 import { limitsUi } from "./ar/limitsUi";
 import { platformOverview } from "./ar/platformOverview";
 import { platformOverviewUsage } from "./ar/platformOverviewUsage";
@@ -68,6 +69,7 @@ export const ar: Record<string, string> = {
   ...suspended,
   ...limits,
   ...gatewayLaunch,
+  ...integrationVisibility,
   ...limitsUi,
   ...platformOverview,
   ...platformOverviewUsage,

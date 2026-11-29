@@ -1,8 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { decodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Database, Json, LocaleCode, Tables } from "@/integrations/supabase/database.types";
+import { integrationKeyForProviderConfig, type IntegrationKey } from "@/lib/integrationCatalog";
 import { isRefusedSmtpHost } from "@/lib/providers/smtpHostGuard.server";
 import { ALLOWED_SMTP_PORTS } from "@/lib/providers/smtpPorts";
 import {
@@ -39,7 +41,10 @@ export type EmailProviderKind = (typeof EMAIL_PROVIDERS)[number];
 export type EmailSendingOption = "platform" | "resend" | "smtp";
 
 /** سبب عدم توفّر مُرسِل عند `mode === "none"`. */
-export type EmailSenderFailureReason = "platform_unavailable" | "own_not_configured";
+export type EmailSenderFailureReason =
+  | "platform_unavailable"
+  | "own_not_configured"
+  | "integration_hidden";
 
 /**
  * اسم السر الذي يحمله كل مزوّد في `company_secrets`.
@@ -329,34 +334,55 @@ export async function readSenderSettings(
 }
 
 /**
- * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت.
+ * يبني خطة الإرسال عبر مُرسِل المنصة الافتراضي.
+ */
+function planPlatformSender(identity: CompanyIdentity): SenderPlan {
+  const platform = platformResendSender();
+  if (!platform) {
+    return {
+      option: "platform",
+      mode: "none",
+      reason: "platform_unavailable",
+      from: null,
+      replyTo: identity.email,
+      ownRow: null,
+      platform: null,
+    };
+  }
+  return {
+    option: "platform",
+    mode: "platform",
+    from: displayFrom(identity.displayName, platform.address),
+    replyTo: identity.email,
+    ownRow: null,
+    platform: "resend",
+  };
+}
+
+/**
+ * يخطّط الإرسال بناءً على `companies.email_sending_option` دون أي تراجع صامت إلى مُرسِل المنصة؛
+ * وعند إخفاء مزوّد الشركة على مستوى المنصة يتوقّف الإرسال مؤقتاً (`integration_hidden`).
  *
  * `identity` and `ownProviders` must come from one `readSenderSettings` read.
  */
 export function planSender(
   identity: CompanyIdentity,
   ownProviders: EmailProviderRow[],
+  hiddenIntegrations?: ReadonlySet<IntegrationKey>,
 ): SenderPlan {
   if (identity.option === "platform") {
-    const platform = platformResendSender();
-    if (!platform) {
-      return {
-        option: "platform",
-        mode: "none",
-        reason: "platform_unavailable",
-        from: null,
-        replyTo: identity.email,
-        ownRow: null,
-        platform: null,
-      };
-    }
+    return planPlatformSender(identity);
+  }
+
+  if (hiddenIntegrations?.has(integrationKeyForProviderConfig(identity.option))) {
     return {
-      option: "platform",
-      mode: "platform",
-      from: displayFrom(identity.displayName, platform.address),
+      option: identity.option,
+      mode: "none",
+      reason: "integration_hidden",
+      from: null,
       replyTo: identity.email,
       ownRow: null,
-      platform: "resend",
+      platform: null,
     };
   }
 
@@ -460,10 +486,11 @@ async function ownProvider(
  * يحسم مُرسِل البريد للشركة مع أسرارها مفكوكة، جاهزاً للإرسال.
  *
  * Reads `companies.email_sending_option` and resolves only that path — no
- * silent fallback between an own option and the platform sender. With
- * `requiredOption`, a company on any other option gets the `none` result
- * before any credential is read or decrypted (the mailbox send needs the
- * company's own Resend and nothing else).
+ * silent fallback between an own option and the platform sender; when the
+ * company's own provider is hidden on the platform, sending pauses with
+ * `reason: "integration_hidden"`. With `requiredOption`, a company on any
+ * other option gets the `none` result before any credential is read or
+ * decrypted (the mailbox send needs the company's own Resend and nothing else).
  */
 export async function resolveEmailSender(input: {
   companyId: string;
@@ -471,11 +498,14 @@ export async function resolveEmailSender(input: {
   requiredOption?: EmailSendingOption;
 }): Promise<ResolvedEmailSender> {
   const db = companyClient(input.companyId);
-  const settings = await readSenderSettings(db, input.companyId, input.locale);
+  const [settings, hidden] = await Promise.all([
+    readSenderSettings(db, input.companyId, input.locale),
+    loadHiddenIntegrations(db),
+  ]);
   const rows = settings.rows.filter((row) => row.is_enabled);
   const { identity } = settings;
 
-  const plan = planSender(identity, rows);
+  const plan = planSender(identity, rows, hidden);
 
   if (input.requiredOption && plan.option !== input.requiredOption) {
     return {

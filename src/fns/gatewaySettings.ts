@@ -4,12 +4,14 @@ import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
+import { loadHiddenIntegrations, requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireModule } from "@/company/requireModule";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
 import { requirePermission, type PermissionContext } from "@/fns/requirePermission";
 import { loadGatewayConnection, saveGatewayCredentials } from "@/gateways/connectionStore.server";
 import { gatewayRegistry } from "@/gateways/registry";
 import { GATEWAY_PROVIDERS, type GatewayMode, type GatewayProvider } from "@/gateways/types";
+import { integrationKeyForGateway } from "@/lib/integrationCatalog";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type {
   AuditResult,
@@ -95,12 +97,13 @@ export const saveGatewayCredentialsSchema = z.object({
 });
 
 /**
- * يتحقق من صلاحية إدارة التكاملات وتفعيل قسم الدفع الإلكتروني، ثم يعيد عميل الشركة.
+ * يتحقق من صلاحية إدارة التكاملات وتفعيل قسم الدفع الإلكتروني، ثم يتحقق من ظهور المزوّد عند تمريره، ويعيد عميل الشركة.
  */
 async function requireGatewayContext(
   context: PermissionContext,
   attempted: string,
   refusal: string,
+  provider?: GatewayProvider,
 ): Promise<SupabaseClient<Database>> {
   await requirePermission(context, {
     code: GATEWAY_PERMISSION,
@@ -110,6 +113,9 @@ async function requireGatewayContext(
   const company = requireRequestCompany();
   const db = companyClient(company.id);
   await requireModule(db, GATEWAY_MODULE);
+  if (provider) {
+    await requireIntegrationVisible(db, integrationKeyForGateway(provider));
+  }
   return db;
 }
 
@@ -197,7 +203,7 @@ export const gatewayList = createServerFn({ method: "GET" })
       "You do not have permission to view payment gateway settings.",
     );
 
-    const [connectionsRes, previewsRes] = await Promise.all([
+    const [connectionsRes, previewsRes, hidden] = await Promise.all([
       db
         .from("gateway_connections")
         .select(
@@ -207,6 +213,7 @@ export const gatewayList = createServerFn({ method: "GET" })
         .from("company_secret_previews")
         .select("owner_id, name, last4, version")
         .eq("owner_kind", "gateway"),
+      loadHiddenIntegrations(db),
     ]);
 
     if (connectionsRes.error) {
@@ -219,7 +226,9 @@ export const gatewayList = createServerFn({ method: "GET" })
     const byProvider = new Map((connectionsRes.data ?? []).map((row) => [row.provider, row]));
     const previews = previewsRes.data ?? [];
 
-    return GATEWAY_PROVIDERS.map((provider) => {
+    return GATEWAY_PROVIDERS.filter(
+      (provider) => !hidden.has(integrationKeyForGateway(provider)),
+    ).map((provider) => {
       const row = byProvider.get(provider);
       if (!row) {
         return {
@@ -262,6 +271,7 @@ export const gatewaySaveCredentials = createServerFn({ method: "POST" })
       context as never,
       "gateway.save_credentials",
       "You do not have permission to configure payment gateways.",
+      data.provider,
     );
 
     const saved = await saveGatewayCredentials(db, {
@@ -305,6 +315,7 @@ export const gatewayTestConnection = createServerFn({ method: "POST" })
       context as never,
       "gateway.test",
       "You do not have permission to test payment gateways.",
+      data.provider,
     );
 
     const row = await requireProviderConnection(db, data.provider);
@@ -359,6 +370,7 @@ export const gatewayActivate = createServerFn({ method: "POST" })
       context as never,
       "gateway.activate",
       "You do not have permission to activate payment gateways.",
+      data.provider,
     );
 
     const row = await requireProviderConnection(db, data.provider);

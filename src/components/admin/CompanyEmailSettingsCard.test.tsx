@@ -23,6 +23,14 @@ vi.mock("@/fns/companyEmailSettings", () => ({
   sendCompanyTestEmail: mocks.sendCompanyTestEmail,
 }));
 
+vi.mock("@/hooks/useIntegrationVisibility", () => ({
+  useIntegrationVisibility: () => ({
+    isLoading: false,
+    isError: false,
+    isVisible: () => true,
+  }),
+}));
+
 // The real input uploads to Storage; a plain text box is enough to drive the draft.
 vi.mock("@/components/admin/ImageSourceInput", () => ({
   ImageSourceInput: ({
@@ -171,6 +179,29 @@ describe("CompanyEmailSettingsCard", () => {
     expect(platformRadio.disabled).toBe(true);
     expect(container.textContent).toContain(
       dictionaries.ar["emailSender.option.platformUnavailable"],
+    );
+  });
+
+  it("shows paused badge and note when saved own option is hidden on the platform", async () => {
+    mount({
+      option: "resend",
+      mode: "none",
+      reason: "integration_hidden",
+      from: null,
+      replyTo: "info@company.kw",
+      configured: false,
+      platformAvailable: true,
+      last4: { apiKey: "9876" },
+      savedFrom: { resend: "billing@company.kw" },
+      revision: { option: "resend", resend: 3, smtp: null },
+    });
+    await settle();
+
+    expect(container.textContent).toContain(
+      dictionaries.ar["integrationVisibility.emailPausedBadge"],
+    );
+    expect(container.textContent).toContain(
+      dictionaries.ar["integrationVisibility.emailPausedNote"],
     );
   });
 

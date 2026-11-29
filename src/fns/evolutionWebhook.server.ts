@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
+import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { backfillChatAvatarsInBackground } from "@/fns/evolutionAvatars.server";
 import { buildIngestRow } from "@/fns/evolutionIngestRow";
 import {
@@ -426,6 +427,11 @@ async function routeEvolutionDelivery(request: Request, connectionId: string): P
   }
   if (!instanceMatches(body, owner.instance_name)) {
     return json(401, { error: "Unauthorized" });
+  }
+
+  const hidden = await loadHiddenIntegrations(db);
+  if (hidden.has("whatsapp_evolution")) {
+    return json(403, { error: "INTEGRATION_HIDDEN" });
   }
 
   const event = normalizeEvolutionEvent(body.event);

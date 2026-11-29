@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import { companyClient } from "@/company/companyClient.server";
+import { requireIntegrationVisible } from "@/company/requireIntegration";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { resolveEmailSender } from "@/fns/emailSender.server";
 import { plainTextFrom } from "@/fns/gmailSend";
@@ -138,6 +139,7 @@ export const resendMailboxSend = createServerFn({ method: "POST" })
     });
 
     const companyId = requireRequestCompany().id;
+    await requireIntegrationVisible(companyClient(companyId), "email_resend");
     const from = data.from.trim();
     const senders = await allowedSenders();
     if (!senders.includes(from.toLowerCase())) {

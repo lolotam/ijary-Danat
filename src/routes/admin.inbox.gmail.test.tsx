@@ -20,6 +20,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dictionaries, LOCALE_STORAGE_KEY } from "@/i18n/dictionary";
 import { I18nProvider } from "@/i18n/provider";
 
+vi.mock("@/hooks/useIntegrationVisibility", () => ({
+  useIntegrationVisibility: () => ({
+    isLoading: false,
+    isError: false,
+    isVisible: () => true,
+  }),
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({

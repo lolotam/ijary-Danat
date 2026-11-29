@@ -17,6 +17,7 @@ import {
   useGmailConnection,
   useRunGmailSync,
 } from "@/hooks/useGmailConnection";
+import { useIntegrationVisibility } from "@/hooks/useIntegrationVisibility";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { useI18n } from "@/i18n/provider";
@@ -32,7 +33,8 @@ export const Route = createFileRoute("/admin/settings/integrations")({
   component: IntegrationsPage,
 });
 
-function IntegrationsPage() {
+/** صفحة إعدادات التكاملات للشركة: تخفي أي تكامل مخفي على مستوى المنصة بالكامل. */
+export function IntegrationsPage() {
   const { t, locale } = useI18n();
   const permissions = usePermissions();
   const canManage = permissions.can(PERMISSIONS.SETTINGS_INTEGRATIONS);
@@ -42,7 +44,16 @@ function IntegrationsPage() {
   const { gmail: callbackStatus } = Route.useSearch();
   const navigate = Route.useNavigate();
 
-  const connection = useGmailConnection(!permissions.isLoading && canManage);
+  const visibility = useIntegrationVisibility();
+  const showGmail = visibility.isVisible("gmail");
+  const showPayments =
+    visibility.isVisible("myfatoorah") ||
+    visibility.isVisible("tap") ||
+    visibility.isVisible("upayments");
+  const showWhatsapp =
+    visibility.isVisible("whatsapp_evolution") || visibility.isVisible("whatsapp_cloud_api");
+
+  const connection = useGmailConnection(!permissions.isLoading && canManage && showGmail);
   const connect = useConnectGmail();
   const disconnect = useDisconnectGmail();
   const runGmailSync = useRunGmailSync();
@@ -102,87 +113,97 @@ function IntegrationsPage() {
         subtitle={t("settings.integrations.subtitle")}
       />
 
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0">
-          <div className="space-y-1">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Mail className="size-4" />
-              {t("settings.integrations.gmail")}
-            </CardTitle>
-            <CardDescription>{t("settings.integrations.gmailDescription")}</CardDescription>
-          </div>
-          {status ? (
-            <Badge variant="secondary">{t("settings.integrations.statusConnected")}</Badge>
-          ) : (
-            <Badge variant="outline">{t("settings.integrations.statusDisconnected")}</Badge>
-          )}
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {connection.isLoading ? (
-            <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
-          ) : status ? (
-            <dl className="grid gap-2 text-sm sm:grid-cols-2">
-              <div>
-                <dt className="text-muted-foreground">{t("settings.integrations.mailbox")}</dt>
-                <LtrText as="dd" className="font-medium">
-                  {status.email_address}
-                </LtrText>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">{t("settings.integrations.connectedAt")}</dt>
-                <dd>{dateFormatter.format(new Date(status.connected_at))}</dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">{t("settings.integrations.lastSync")}</dt>
-                <dd>
-                  {status.last_synced_at
-                    ? dateFormatter.format(new Date(status.last_synced_at))
-                    : t("settings.integrations.never")}
-                </dd>
-              </div>
-              {status.last_sync_error ? (
-                <div className="sm:col-span-2">
-                  <dt className="text-muted-foreground">
-                    {t("settings.integrations.lastSyncError")}
-                  </dt>
-                  <dd className="text-destructive">{status.last_sync_error}</dd>
-                </div>
-              ) : null}
-            </dl>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {t("settings.integrations.notConnectedHelp")}
-            </p>
-          )}
+      {!visibility.isLoading && !showGmail && !showPayments && !showWhatsapp ? (
+        <p className="text-sm text-muted-foreground">{t("integrationVisibility.noneAvailable")}</p>
+      ) : null}
 
-          <div className="flex flex-wrap gap-2">
+      {showGmail ? (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0">
+            <div className="space-y-1">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Mail className="size-4" />
+                {t("settings.integrations.gmail")}
+              </CardTitle>
+              <CardDescription>{t("settings.integrations.gmailDescription")}</CardDescription>
+            </div>
             {status ? (
-              <>
-                {canSyncGmail && (
-                  <Button variant="outline" disabled={runGmailSync.isPending} onClick={onSyncNow}>
-                    <RefreshCw
-                      className={`size-4 ${runGmailSync.isPending ? "animate-spin" : ""}`}
-                    />
-                    {t("inbox.gmailSync")}
-                  </Button>
-                )}
-                <Button variant="outline" disabled={disconnect.isPending} onClick={onDisconnect}>
-                  <Link2Off className="size-4" />
-                  {t("settings.integrations.disconnect")}
-                </Button>
-              </>
+              <Badge variant="secondary">{t("settings.integrations.statusConnected")}</Badge>
             ) : (
-              <Button disabled={connect.isPending} onClick={onConnect}>
-                <Link2 className="size-4" />
-                {t("settings.integrations.connect")}
-              </Button>
+              <Badge variant="outline">{t("settings.integrations.statusDisconnected")}</Badge>
             )}
-          </div>
-        </CardContent>
-      </Card>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {connection.isLoading ? (
+              <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
+            ) : status ? (
+              <dl className="grid gap-2 text-sm sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted-foreground">{t("settings.integrations.mailbox")}</dt>
+                  <LtrText as="dd" className="font-medium">
+                    {status.email_address}
+                  </LtrText>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("settings.integrations.connectedAt")}
+                  </dt>
+                  <dd>{dateFormatter.format(new Date(status.connected_at))}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t("settings.integrations.lastSync")}</dt>
+                  <dd>
+                    {status.last_synced_at
+                      ? dateFormatter.format(new Date(status.last_synced_at))
+                      : t("settings.integrations.never")}
+                  </dd>
+                </div>
+                {status.last_sync_error ? (
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">
+                      {t("settings.integrations.lastSyncError")}
+                    </dt>
+                    <dd className="text-destructive">{status.last_sync_error}</dd>
+                  </div>
+                ) : null}
+              </dl>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {t("settings.integrations.notConnectedHelp")}
+              </p>
+            )}
 
-      <PaymentGatewayCard />
-      <WhatsAppCard enabled={!permissions.isLoading && canManage} dateFormatter={dateFormatter} />
+            <div className="flex flex-wrap gap-2">
+              {status ? (
+                <>
+                  {canSyncGmail && (
+                    <Button variant="outline" disabled={runGmailSync.isPending} onClick={onSyncNow}>
+                      <RefreshCw
+                        className={`size-4 ${runGmailSync.isPending ? "animate-spin" : ""}`}
+                      />
+                      {t("inbox.gmailSync")}
+                    </Button>
+                  )}
+                  <Button variant="outline" disabled={disconnect.isPending} onClick={onDisconnect}>
+                    <Link2Off className="size-4" />
+                    {t("settings.integrations.disconnect")}
+                  </Button>
+                </>
+              ) : (
+                <Button disabled={connect.isPending} onClick={onConnect}>
+                  <Link2 className="size-4" />
+                  {t("settings.integrations.connect")}
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {showPayments ? <PaymentGatewayCard /> : null}
+      {showWhatsapp ? (
+        <WhatsAppCard enabled={!permissions.isLoading && canManage} dateFormatter={dateFormatter} />
+      ) : null}
     </div>
   );
 }

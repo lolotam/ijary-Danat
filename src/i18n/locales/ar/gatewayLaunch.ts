@@ -2,8 +2,8 @@
  * مفاتيح الترجمة العربية لإدارة إطلاق بوابات الدفع في الوضع الفعلي (SC-012).
  */
 export const gatewayLaunch: Record<string, string> = {
-  "platform.nav.gateways": "بوابات الدفع",
-  "platformGateways.title": "إطلاق بوابات الدفع",
+  "platform.nav.gateways": "التكاملات وبوابات الدفع",
+  "platformGateways.title": "التكاملات وبوابات الدفع",
   "platformGateways.subtitle":
     "السماح للشركات باستخدام الوضع الفعلي لكل مزوّد بعد استيفاء قائمة التحقق (SC-012).",
   "platformGateways.panelTitle": "حالة التشغيل الفعلي للمزوّدين",

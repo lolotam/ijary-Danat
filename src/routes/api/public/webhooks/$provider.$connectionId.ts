@@ -225,6 +225,9 @@ export async function handleGatewayWebhook(
   return Response.json({ ok: true }, { status: 200 });
 }
 
+// Payment webhooks (along with portal payment callbacks, `payment.settle`, and
+// `paymentReconcileJob`) are intentionally NOT gated by platform integration
+// visibility: a payment the renter already started must still settle (money safety).
 export const Route = createFileRoute("/api/public/webhooks/$provider/$connectionId")({
   server: {
     handlers: {

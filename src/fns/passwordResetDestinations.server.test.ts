@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { INTEGRATION_KEYS, type IntegrationKey } from "@/lib/integrationCatalog";
+
 const mocks = vi.hoisted(() => ({
   resolveEmailSender: vi.fn(),
   loadQrConnection: vi.fn(),
@@ -29,13 +31,25 @@ let tables: {
   notification_templates: Array<Record<string, unknown>>;
 };
 let whatsappModule: boolean;
+let hiddenIntegrations: Set<IntegrationKey>;
 
 /**
  * يبني عميل شركة وهمياً يدعم select/eq/in/maybeSingle على الجداول أعلاه.
  */
 function fakeDb() {
   return {
-    rpc: async () => ({ data: whatsappModule, error: null }),
+    rpc: async (fn: string) => {
+      if (fn === "integration_visibility") {
+        return {
+          data: INTEGRATION_KEYS.map((key) => ({
+            key,
+            visible: !hiddenIntegrations.has(key),
+          })),
+          error: null,
+        };
+      }
+      return { data: whatsappModule, error: null };
+    },
     from(table: keyof typeof tables) {
       let rows = [...tables[table]];
       const chain = {
@@ -76,6 +90,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   tables = { profiles: [profile()], provider_configs: [], notification_templates: [] };
   whatsappModule = true;
+  hiddenIntegrations = new Set();
   mocks.resolveAccountId.mockResolvedValue(USER_ID);
   mocks.resolveEmailSender.mockResolvedValue({ providers: [{ provider: "resend" }] });
   mocks.loadQrConnection.mockResolvedValue({ status: "connected", instance_name: "inst-1" });
@@ -237,6 +252,58 @@ describe("loadCompanyResetChannels", () => {
     whatsappModule = false;
     tables.provider_configs = [
       { provider: "evolution_api", is_enabled: true, config: {}, from_whatsapp: null },
+    ];
+
+    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
+      whatsapp: null,
+    });
+  });
+
+  it("skips a hidden Evolution provider and falls back to an enabled, visible Cloud API", async () => {
+    vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "1234567890");
+    vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token");
+    hiddenIntegrations = new Set(["whatsapp_evolution"]);
+    tables.provider_configs = [
+      { provider: "evolution_api", is_enabled: true, config: {}, from_whatsapp: null },
+      {
+        provider: "whatsapp_cloud_api",
+        is_enabled: true,
+        config: CLOUD_CONFIG,
+        from_whatsapp: null,
+      },
+    ];
+    tables.notification_templates = [
+      {
+        code: "password-reset-code",
+        provider_template_name: "reset_code_v1",
+        provider_param_keys: ["code", "minutes"],
+      },
+    ];
+
+    const { whatsapp } = await loadCompanyResetChannels(fakeDb(), COMPANY_ID);
+
+    expect(whatsapp).toMatchObject({ provider: "whatsapp_cloud_api" });
+  });
+
+  it("hides WhatsApp when all enabled providers are hidden on the platform", async () => {
+    vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "1234567890");
+    vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token");
+    hiddenIntegrations = new Set(["whatsapp_evolution", "whatsapp_cloud_api"]);
+    tables.provider_configs = [
+      { provider: "evolution_api", is_enabled: true, config: {}, from_whatsapp: null },
+      {
+        provider: "whatsapp_cloud_api",
+        is_enabled: true,
+        config: CLOUD_CONFIG,
+        from_whatsapp: null,
+      },
+    ];
+    tables.notification_templates = [
+      {
+        code: "password-reset-code",
+        provider_template_name: "reset_code_v1",
+        provider_param_keys: ["code", "minutes"],
+      },
     ];
 
     await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({

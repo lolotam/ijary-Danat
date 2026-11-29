@@ -1,4 +1,9 @@
-import type { Json, NotificationProvider, Tables } from "@/integrations/supabase/database.types";
+import type {
+  Json,
+  NotificationProvider,
+  NotificationSkipReason,
+  Tables,
+} from "@/integrations/supabase/database.types";
 import type { EmailAttachment } from "@/lib/providers/types";
 
 /**
@@ -29,6 +34,7 @@ export interface ChannelOutcome {
   issues: NotificationIssue[];
   provider: NotificationProvider | null;
   senderAddress: string | null;
+  skipReason?: NotificationSkipReason;
 }
 
 /** ما تحتاجه كل قناة من الإشعار الجاري إرساله. */

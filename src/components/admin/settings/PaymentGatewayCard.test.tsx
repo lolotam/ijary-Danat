@@ -34,6 +34,14 @@ vi.mock("@/fns/gatewaySettings", () => ({
   gatewayDeactivate: mocks.gatewayDeactivate,
 }));
 
+vi.mock("@/hooks/useIntegrationVisibility", () => ({
+  useIntegrationVisibility: () => ({
+    isLoading: false,
+    isError: false,
+    isVisible: () => true,
+  }),
+}));
+
 vi.mock("@/fns/portalPaymentAvailability", () => ({
   PORTAL_PAYMENT_AVAILABILITY_KEY: ["portal-payment-availability"],
   portalPaymentAvailability: vi.fn(),

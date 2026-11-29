@@ -16,6 +16,7 @@ export const NON_COMPANY_TABLES = new Set([
   "platform_password_reset_events",
   "platform_password_reset_inflight",
   "platform_gateway_launch",
+  "platform_integrations",
   "impersonation_sessions",
 ]);
 

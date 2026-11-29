@@ -2,11 +2,20 @@ import type { PoolClient } from "pg";
 
 import { runAsCompanyService } from "@/db/isolation/twoCompanies";
 
-/** نتيجة دوال الاستهلاك الذرّي: الحالة ومعرّف المستخدم عند النجاح فقط. */
+/** نتيجة دوال الاستهلاك الذرّي: الحالة، ومعرّفا المستخدم والمحاولة عند النجاح فقط. */
 export interface ConsumeResult {
   status: string;
   user_id: string | null;
+  attempt_id: string | null;
 }
+
+/** نتيجة استهلاك رابط البريد: نتيجة الاستهلاك ومعرّف الرابط عند النجاح. */
+export interface TokenConsumeResult extends ConsumeResult {
+  token_id: string | null;
+}
+
+/** نتيجة رفض لا تكشف مستخدماً ولا محاولة. */
+export const NO_ATTEMPT = { user_id: null, attempt_id: null } as const;
 
 /**
  * ينشئ طلب رمز استعادة لشركة بصفة Superuser ويعيد معرّفه.
@@ -37,20 +46,92 @@ export async function insertCode(
 }
 
 /**
- * يستدعي دالة التحقق الذرّي بدور `company_service` للشركة المعطاة.
+ * يستدعي دالة التحقق الذرّي بدور `company_service` للشركة المعطاة، مع عنوان IP
+ * اختياري يُكتب في تدقيق القفل.
  */
 export async function consumeAs(
   client: PoolClient,
   companyId: string,
   id: string,
   hash: string,
+  clientIp: string | null = null,
 ): Promise<ConsumeResult> {
   return runAsCompanyService(client, companyId, async () => {
     const { rows } = await client.query<ConsumeResult>(
-      `select * from public.consume_password_reset_code($1, $2)`,
-      [id, hash],
+      `select * from public.consume_password_reset_code($1, $2, $3)`,
+      [id, hash, clientIp],
     );
     return rows[0];
+  });
+}
+
+/**
+ * يستهلك رابط الاستعادة بتجزئته بدور `company_service` ويعيد النتيجة كاملة.
+ */
+export async function consumeTokenAs(
+  client: PoolClient,
+  companyId: string,
+  tokenHash: string,
+): Promise<TokenConsumeResult> {
+  return runAsCompanyService(client, companyId, async () => {
+    const { rows } = await client.query<TokenConsumeResult>(
+      `select * from public.consume_password_reset_token($1)`,
+      [tokenHash],
+    );
+    return rows[0];
+  });
+}
+
+/**
+ * يحرّر حجز «قيد التنفيذ» باسم محاولته بدور `company_service`، ويعيد هل كان لها.
+ */
+export async function releaseAs(
+  client: PoolClient,
+  companyId: string,
+  userId: string,
+  attemptId: string | null,
+): Promise<boolean> {
+  return runAsCompanyService(client, companyId, async () => {
+    const { rows } = await client.query<{ released: boolean }>(
+      `select public.release_password_reset_inflight($1, $2) as released`,
+      [userId, attemptId],
+    );
+    return rows[0].released;
+  });
+}
+
+/**
+ * يحجز كتابة كلمة مرور لمستخدم الشركة بدور `company_service`، ويعيد معرّف المحاولة أو null.
+ */
+export async function reserveWriteAs(
+  client: PoolClient,
+  companyId: string,
+  userId: string,
+): Promise<string | null> {
+  return runAsCompanyService(client, companyId, async () => {
+    const { rows } = await client.query<{ attempt: string | null }>(
+      `select public.reserve_password_write($1) as attempt`,
+      [userId],
+    );
+    return rows[0].attempt;
+  });
+}
+
+/**
+ * يسجّل نتيجة غامضة لمحاولة بدور `company_service`، ويعيد هل سُجّل الانتظار.
+ */
+export async function recordAmbiguousAs(
+  client: PoolClient,
+  companyId: string,
+  userId: string,
+  attemptId: string | null,
+): Promise<boolean> {
+  return runAsCompanyService(client, companyId, async () => {
+    const { rows } = await client.query<{ held: boolean }>(
+      `select public.record_password_reset_ambiguous($1, $2) as held`,
+      [userId, attemptId],
+    );
+    return rows[0].held;
   });
 }
 

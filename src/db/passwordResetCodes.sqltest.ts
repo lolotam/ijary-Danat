@@ -8,6 +8,10 @@ import {
   type ConsumeResult,
   insertCode,
   insertToken,
+  NO_ATTEMPT,
+  recordAmbiguousAs,
+  releaseAs,
+  reserveWriteAs,
 } from "@/db/passwordResetSql.testkit";
 import { actAs, actAsSuperuser, captureRaise, closePool, withRollback } from "@/db/testDb";
 
@@ -41,10 +45,11 @@ describe("password_reset_codes verify (migration 345)", () => {
       expect(await consumeAs(client, A.id, id, "good-hash")).toEqual({
         status: "ok",
         user_id: A.users.admin.id,
+        attempt_id: expect.any(String),
       });
       expect(await consumeAs(client, A.id, id, "good-hash")).toEqual({
         status: "consumed",
-        user_id: null,
+        ...NO_ATTEMPT,
       });
     });
   });
@@ -79,7 +84,7 @@ describe("password_reset_codes verify (migration 345)", () => {
       const id = await insertCode(client, A.id, null, { codeHash: null });
       expect(await consumeAs(client, A.id, id, "anything")).toEqual({
         status: "invalid",
-        user_id: null,
+        ...NO_ATTEMPT,
       });
     });
   });
@@ -99,11 +104,12 @@ describe("password_reset_codes verify (migration 345)", () => {
       expect(visible).toBe(0);
       expect(await consumeAs(client, B.id, id, "good-hash")).toEqual({
         status: "invalid",
-        user_id: null,
+        ...NO_ATTEMPT,
       });
       expect(await consumeAs(client, A.id, id, "good-hash")).toEqual({
         status: "ok",
         user_id: A.users.admin.id,
+        attempt_id: expect.any(String),
       });
     });
   });
@@ -113,15 +119,13 @@ describe("password_reset_codes verify (migration 345)", () => {
       const { A } = await seedTwoCompanies(client);
       const id = await insertCode(client, A.id, A.users.admin.id);
 
-      expect((await consumeAs(client, A.id, id, "good-hash")).status).toBe("ok");
+      const consumed = await consumeAs(client, A.id, id, "good-hash");
+      expect(consumed.status).toBe("ok");
       // The rejected attempt also frees its in-flight reservation, as the app does.
-      await runAsCompanyService(client, A.id, async () => {
-        await client.query(`select public.unconsume_password_reset_code($1)`, [id]);
-        await client.query(`select public.release_password_reset_inflight($1, $2)`, [
-          A.users.admin.id,
-          id,
-        ]);
-      });
+      await runAsCompanyService(client, A.id, () =>
+        client.query(`select public.unconsume_password_reset_code($1)`, [id]),
+      );
+      await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id);
       expect((await consumeAs(client, A.id, id, "good-hash")).status).toBe("ok");
     });
   });
@@ -169,22 +173,22 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
       const consumeToken = (companyId: string) =>
         runAsCompanyService(client, companyId, async () => {
           const { rows } = await client.query<ConsumeResult>(
-            `select status, user_id from public.consume_password_reset_token($1)`,
+            `select status, user_id, attempt_id from public.consume_password_reset_token($1)`,
             ["token-hash-2"],
           );
           return rows[0];
         });
 
       expect((await consumeToken(B.id)).status).toBe("invalid");
-      expect(await consumeToken(A.id)).toEqual({ status: "ok", user_id: A.users.admin.id });
+      const consumed = await consumeToken(A.id);
+      expect(consumed).toEqual({
+        status: "ok",
+        user_id: A.users.admin.id,
+        attempt_id: expect.any(String),
+      });
       // While its own reset is in flight the link reads held; once freed, consumed.
       expect((await consumeToken(A.id)).status).toBe("held");
-      await runAsCompanyService(client, A.id, () =>
-        client.query(`select public.release_password_reset_inflight($1, $2)`, [
-          A.users.admin.id,
-          token,
-        ]),
-      );
+      await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id);
       expect((await consumeToken(A.id)).status).toBe("consumed");
       await actAsSuperuser(client);
       expect(await recoveryState(client, code, token)).toEqual({
@@ -199,9 +203,13 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
       const { A } = await seedTwoCompanies(client);
       const id = await insertCode(client, A.id, A.users.admin.id);
 
-      expect((await consumeAs(client, A.id, id, "good-hash")).status).toBe("ok");
+      const consumed = await consumeAs(client, A.id, id, "good-hash");
+      expect(consumed.status).toBe("ok");
       const reopened = await runAsCompanyService(client, A.id, async () => {
-        await client.query(`select public.record_password_reset_success($1)`, [A.users.admin.id]);
+        await client.query(`select public.finalize_password_reset($1, $2)`, [
+          A.users.admin.id,
+          consumed.attempt_id,
+        ]);
         const { rows } = await client.query<{ reopened: boolean }>(
           `select public.unconsume_password_reset_code($1) as reopened`,
           [id],
@@ -219,9 +227,8 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
       const { A } = await seedTwoCompanies(client);
       const code = await insertCode(client, A.id, A.users.admin.id);
       const token = await insertToken(client, A.id, A.users.admin.id, "token-hash-held");
-      await runAsCompanyService(client, A.id, () =>
-        client.query(`select public.record_password_reset_ambiguous($1)`, [A.users.admin.id]),
-      );
+      const attempt = await reserveWriteAs(client, A.id, A.users.admin.id);
+      expect(await recordAmbiguousAs(client, A.id, A.users.admin.id, attempt)).toBe(true);
 
       expect((await consumeAs(client, A.id, code, "good-hash")).status).toBe("held");
       // A wrong guess during the hold reads like any wrong code (a decoy's answer),
@@ -247,13 +254,14 @@ describe("one recovery wins per user (migration 345, D6/D7)", () => {
     await withRollback(async (client) => {
       const { A, B } = await seedTwoCompanies(client);
       const code = await insertCode(client, A.id, A.users.admin.id);
-      await runAsCompanyService(client, B.id, () =>
-        client.query(`select public.record_password_reset_ambiguous($1)`, [A.users.admin.id]),
+      // A hold logged in company B for the same user id must not reach company A.
+      await client.query(
+        `insert into public.password_reset_events (company_id, kind, account_key)
+         values ($1, 'ambiguous', $2)`,
+        [B.id, A.users.admin.id],
       );
-      await runAsCompanyService(client, A.id, () =>
-        client.query(`select public.record_password_reset_ambiguous($1)`, [A.users.admin.id]),
-      );
-      await actAsSuperuser(client);
+      const attempt = await reserveWriteAs(client, A.id, A.users.admin.id);
+      expect(await recordAmbiguousAs(client, A.id, A.users.admin.id, attempt)).toBe(true);
       await client.query(
         `update public.password_reset_events set created_at = now() - interval '3 minutes'
           where company_id = $1 and kind = 'ambiguous'`,
@@ -391,7 +399,11 @@ describe("browser roles and the platform tables (migration 349)", () => {
         [rows[0].id],
       );
       await actAsSuperuser(client);
-      expect(first.rows[0]).toEqual({ status: "ok", user_id: A.users.admin.id });
+      expect(first.rows[0]).toEqual({
+        status: "ok",
+        user_id: A.users.admin.id,
+        attempt_id: expect.any(String),
+      });
       expect(second.rows[0].status).toBe("consumed");
     });
   });
@@ -407,8 +419,13 @@ describe("browser roles and the platform tables (migration 349)", () => {
         [A.users.admin.id],
       );
       await actAs(client, "service_role");
-      await client.query(`select public.record_platform_password_reset_ambiguous($1)`, [
+      const reserved = await client.query<{ attempt: string }>(
+        `select public.reserve_platform_password_write($1) as attempt`,
+        [A.users.admin.id],
+      );
+      await client.query(`select public.record_platform_password_reset_ambiguous($1, $2)`, [
         A.users.admin.id,
+        reserved.rows[0].attempt,
       ]);
       const held = await client.query<ConsumeResult>(
         `select * from public.consume_platform_password_reset_code($1, 'good-hash')`,

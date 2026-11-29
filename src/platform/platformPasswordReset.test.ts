@@ -38,6 +38,10 @@ const mocks = vi.hoisted(() => ({
     admins: [] as Array<{ user_id: string; is_active: boolean }>,
     rows: [] as PlatformRow[],
     held: new Set<string>(),
+    /** Live reservation per admin: the attempt id that owns it. */
+    inflight: new Map<string, string>(),
+    /** When true every table update fails, to drive the hidden failure paths. */
+    failUpdates: false,
     limited: false,
     /** "kind:key" pairs whose slots are spent, as the platform reserve would answer. */
     spentSlots: new Set<string>(),
@@ -48,19 +52,34 @@ const state = mocks.state;
 
 /**
  * يحاكي `consume_platform_password_reset_code` بقفل بعد 5 محاولات خاطئة،
- * وفترة الانتظار لا تظهر إلا لرمز صحيح.
+ * وفترة الانتظار لا تظهر إلا لرمز صحيح، ومحاولة جديدة بمعرّف جديد عند النجاح.
  */
 function consume(id: string, codeHash: string) {
+  const none = { user_id: null, attempt_id: null };
   const row = state.rows.find((r) => r.id === id);
-  if (!row || row.consumed_at || row.locked_at) return [{ status: "invalid", user_id: null }];
+  if (!row || row.consumed_at || row.locked_at) return [{ status: "invalid", ...none }];
   if (row.user_id && row.code_hash === codeHash) {
-    if (state.held.has(row.user_id)) return [{ status: "held", user_id: null }];
+    if (state.held.has(row.user_id) || state.inflight.has(row.user_id)) {
+      return [{ status: "held", ...none }];
+    }
     row.consumed_at = new Date().toISOString();
-    return [{ status: "ok", user_id: row.user_id }];
+    const attemptId = randomUUID();
+    state.inflight.set(row.user_id, attemptId);
+    return [{ status: "ok", user_id: row.user_id, attempt_id: attemptId }];
   }
   row.attempts += 1;
   if (row.attempts >= 5) row.locked_at = new Date().toISOString();
-  return [{ status: row.locked_at ? "locked" : "invalid", user_id: null }];
+  return [{ status: row.locked_at ? "locked" : "invalid", ...none }];
+}
+
+/**
+ * يحذف حجز المشرف إن كان لهذه المحاولة وحدها؛ true إن حُذف.
+ */
+function dropOwn(args: Record<string, unknown>): boolean {
+  const userId = args.p_user_id as string;
+  if (state.inflight.get(userId) !== args.p_attempt_id) return false;
+  state.inflight.delete(userId);
+  return true;
 }
 
 /**
@@ -114,6 +133,10 @@ function table(name: string) {
     then(resolve: (result: { data: unknown; error: null }) => void) {
       // Rows are matched before the update, as Postgres does, so a
       // compare-and-set on `sends` reports the row it actually changed.
+      if (pendingUpdate && state.failUpdates) {
+        resolve({ data: null, error: { message: "update refused" } } as never);
+        return;
+      }
       const matched = source();
       if (pendingUpdate) for (const row of matched) Object.assign(row, pendingUpdate);
       resolve({ data: matched.map((row) => ({ ...row })), error: null });
@@ -134,6 +157,17 @@ vi.mock("@/integrations/supabase/client.server", () => ({
       }
       if (name === "consume_platform_password_reset_code") {
         return { data: consume(args.p_id as string, args.p_code_hash as string), error: null };
+      }
+      if (
+        name === "finalize_platform_password_reset" ||
+        name === "release_platform_password_reset_inflight"
+      ) {
+        return { data: dropOwn(args), error: null };
+      }
+      if (name === "record_platform_password_reset_ambiguous") {
+        const owned = dropOwn(args);
+        if (owned) mocks.state.held.add(args.p_user_id as string);
+        return { data: owned, error: null };
       }
       if (name === "unconsume_platform_password_reset_code") {
         const row = mocks.state.rows.find((r) => r.id === args.p_id);
@@ -214,13 +248,22 @@ beforeEach(() => {
   state.admins = [{ user_id: ADMIN_ID, is_active: true }];
   state.rows = [];
   state.held = new Set();
+  state.inflight = new Map();
+  state.failUpdates = false;
   state.limited = false;
   state.spentSlots = new Set();
   state.rpcCalls = [];
   slept = [];
   mocks.getUserById.mockResolvedValue({ data: { user: { id: ADMIN_ID, email: ADMIN_EMAIL } } });
   mocks.updateUserById.mockResolvedValue({ error: null });
-  mocks.signOutAuthUser.mockResolvedValue({ error: null });
+  // Logged with the RPCs, so a test can check what ran before what.
+  mocks.signOutAuthUser.mockImplementation(async () => {
+    state.rpcCalls.push({ name: "signOutAuthUser", args: {} });
+    return { error: null };
+  });
+  mocks.writePlatformAudit.mockImplementation(async (entry: { action: string }) => {
+    state.rpcCalls.push({ name: `audit:${entry.action}`, args: {} });
+  });
   mocks.deliverPlatformEmail.mockResolvedValue({ ok: true });
 });
 
@@ -393,18 +436,19 @@ describe("platform reset steps", () => {
 
     await confirmPlatformResetCode(context(), { requestId, code, newPassword: "N3w-passw0rd" });
 
+    const names = state.rpcCalls.map((call) => call.name);
     expect(state.rpcCalls).toContainEqual({
-      name: "release_platform_password_reset_inflight",
-      args: { p_user_id: ADMIN_ID, p_owner_id: requestId },
+      name: "finalize_platform_password_reset",
+      args: { p_user_id: ADMIN_ID, p_attempt_id: expect.any(String) },
     });
-    expect(state.rpcCalls).toContainEqual({
-      name: "revoke_platform_password_reset_codes",
-      args: { p_user_id: ADMIN_ID },
-    });
+    expect(names.indexOf("finalize_platform_password_reset")).toBeLessThan(
+      names.indexOf("signOutAuthUser"),
+    );
+    expect(state.inflight.size).toBe(0);
   });
 
   it("reports success with cleanup_failed when the session revoke fails", async () => {
-    mocks.signOutAuthUser.mockResolvedValue({ error: { message: "down" } });
+    mocks.signOutAuthUser.mockRejectedValue(new Error("GoTrue down"));
     const { requestId, code } = await issueAdminCode();
 
     const result = await confirmPlatformResetCode(context(), {
@@ -420,6 +464,8 @@ describe("platform reset steps", () => {
         after: { cleanup_failed: true },
       }),
     );
+    // Revocation is not skipped by the failed sweep: it already ran.
+    expect(state.rpcCalls.map((call) => call.name)).toContain("finalize_platform_password_reset");
   });
 
   it("refuses a wrong code with the generic invalid-code error", async () => {
@@ -456,8 +502,9 @@ describe("platform reset steps", () => {
     expect(state.rows[0].consumed_at).toBeNull();
     expect(state.rpcCalls).toContainEqual({
       name: "release_platform_password_reset_inflight",
-      args: { p_user_id: ADMIN_ID, p_owner_id: requestId },
+      args: { p_user_id: ADMIN_ID, p_attempt_id: expect.any(String) },
     });
+    expect(state.inflight.size).toBe(0);
   });
 
   it("holds the admin and audits an ambiguous outcome", async () => {
@@ -471,14 +518,45 @@ describe("platform reset steps", () => {
     });
 
     expect(result).toEqual({ ok: false, error: "RESET_FAILED" });
-    expect(state.rpcCalls).toContainEqual({
-      name: "record_platform_password_reset_ambiguous",
-      args: { p_user_id: ADMIN_ID },
-    });
-    expect(mocks.writePlatformAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "platform.password_reset.ambiguous" }),
+    const names = state.rpcCalls.map((call) => call.name);
+    expect(names).toContain("record_platform_password_reset_ambiguous");
+    expect(names.indexOf("record_platform_password_reset_ambiguous")).toBeLessThan(
+      names.indexOf("audit:platform.password_reset.ambiguous"),
     );
+    expect(state.held.has(ADMIN_ID)).toBe(true);
     expect(mocks.signOutAuthUser).not.toHaveBeenCalled();
+  });
+
+  it("keeps the earlier code verifiable when a resend is skipped past the per-admin cap", async () => {
+    const { requestId, code } = await issueAdminCode();
+    const before = { ...state.rows[0] };
+    state.spentSlots.add(`user_send:${ADMIN_ID}`);
+
+    await sendPlatformResetCode(context(), { requestId });
+
+    expect(state.rows[0]).toMatchObject({
+      code_hash: before.code_hash,
+      expires_at: before.expires_at,
+      sends: before.sends + 1,
+    });
+    await expect(
+      confirmPlatformResetCode(context(), { requestId, code, newPassword: "N3w-passw0rd" }),
+    ).resolves.toEqual({ ok: true });
+  });
+
+  it("answers a decoy whose claim fails with the usual acknowledgement after the floor", async () => {
+    const ghost = await startPlatformResetCode(context(), { email: "ghost@ijary.app" });
+    if (!ghost.ok) throw new Error("start failed");
+    state.failUpdates = true;
+    slept = [];
+
+    const result = await sendPlatformResetCode(context(), { requestId: ghost.requestId });
+
+    expect(result).toEqual({ ok: true });
+    expect(slept).toEqual([RESET_RESPONSE_FLOOR_MS]);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringMatching(/^\[password-reset\] .+ failed: DELIVERY_TASK_FAILED$/),
+    );
   });
 });
 

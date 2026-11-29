@@ -60,6 +60,16 @@ vi.mock("@/platform/requirePlatformAdmin.server", () => ({
 
 import { changePlatformAdminPassword } from "./platformPasswordFns";
 
+/** معرّف محاولة الكتابة الذي يعيده الحجز الوهمي. */
+const ATTEMPT_ID = "99999999-9999-4999-8999-999999999999";
+
+/**
+ * أسماء دوال RPC التي استُدعيت بالترتيب.
+ */
+function rpcNames(): string[] {
+  return mocks.rpc.mock.calls.map(([name]) => name as string);
+}
+
 /** يبني رمز JWT اختباري بالحمولة المعطاة. */
 function makeJwt(payload: Record<string, unknown>): string {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -90,7 +100,11 @@ describe("changePlatformAdminPassword", () => {
       error: null,
     });
     mocks.updateUserById.mockResolvedValue({ data: { user: {} }, error: null });
-    mocks.rpc.mockResolvedValue({ data: null, error: null });
+    mocks.rpc.mockImplementation(async (name: string) =>
+      name === "reserve_platform_password_write"
+        ? { data: ATTEMPT_ID, error: null }
+        : { data: true, error: null },
+    );
     mocks.auditInsert.mockResolvedValue({ error: null });
     mocks.adminFrom.mockImplementation((table: string) => {
       if (table === "platform_audit_log") {
@@ -217,6 +231,15 @@ describe("changePlatformAdminPassword", () => {
     expect(updatePayload).toEqual({ password: "new-password-2" });
     expect("email" in updatePayload).toBe(false);
 
+    expect(rpcNames()).toEqual([
+      "reserve_platform_password_write",
+      "finalize_platform_password_reset",
+      "revoke_user_sessions",
+    ]);
+    expect(mocks.rpc).toHaveBeenCalledWith("finalize_platform_password_reset", {
+      p_user_id: adminId,
+      p_attempt_id: ATTEMPT_ID,
+    });
     expect(mocks.rpc).toHaveBeenCalledWith("revoke_user_sessions", { _user_id: adminId });
     expect(mocks.auditInsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -237,7 +260,13 @@ describe("changePlatformAdminPassword", () => {
     mocks.requirePlatformAdmin.mockResolvedValue({ userId: adminId });
     stubBearerRequest(makeJwt({ sub: adminId, aal: "aal2" }));
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "rpc unavailable" } });
+    mocks.rpc.mockImplementation(async (name: string) => {
+      if (name === "reserve_platform_password_write") return { data: ATTEMPT_ID, error: null };
+      if (name === "revoke_user_sessions") {
+        return { data: null, error: { message: "rpc unavailable" } };
+      }
+      return { data: true, error: null };
+    });
 
     const result = await changePlatformAdminPassword({
       data: { currentPassword: "old-password-1", newPassword: "new-password-2" },
@@ -254,13 +283,31 @@ describe("changePlatformAdminPassword", () => {
       }),
     );
     const auditOrder = mocks.auditInsert.mock.invocationCallOrder[0];
-    const rpcOrder = mocks.rpc.mock.invocationCallOrder[0];
-    expect(auditOrder).toBeLessThan(rpcOrder);
+    const revokeOrder =
+      mocks.rpc.mock.invocationCallOrder[rpcNames().indexOf("revoke_user_sessions")];
+    expect(auditOrder).toBeLessThan(revokeOrder);
+    // Open reset codes were already closed by the finalize before the sweep.
+    expect(rpcNames()).toContain("finalize_platform_password_reset");
     expect(errorSpy).toHaveBeenCalled();
     const logged = JSON.stringify(errorSpy.mock.calls);
     expect(logged).not.toContain("old-password-1");
     expect(logged).not.toContain("new-password-2");
     errorSpy.mockRestore();
+  });
+
+  it("answers busy while a recovery of the same admin is in flight, without writing", async () => {
+    const adminId = "88888888-8888-4888-8888-888888888888";
+    mocks.requirePlatformAdmin.mockResolvedValue({ userId: adminId });
+    stubBearerRequest(makeJwt({ sub: adminId, aal: "aal2" }));
+    mocks.rpc.mockResolvedValue({ data: null, error: null });
+
+    const result = await changePlatformAdminPassword({
+      data: { currentPassword: "old-password-1", newPassword: "new-password-2" },
+    });
+
+    expect(result).toEqual({ ok: false, reason: "busy" });
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
+    expect(mocks.auditInsert).not.toHaveBeenCalled();
   });
 
   it("throws on non-credential GoTrue errors without writing password_change_failed", async () => {

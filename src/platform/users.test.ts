@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   createUser: vi.fn(),
   updateUserById: vi.fn(),
   deleteUser: vi.fn(),
-  companyRpc: vi.fn(),
 }));
 
 vi.mock("@supabase/supabase-js", () => ({ createClient: mocks.createClient }));
@@ -28,15 +27,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   },
 }));
 
-vi.mock("@/company/companyClient.server", () => ({
-  companyClient: (companyId: string) => ({
-    rpc: async (name: string, args: unknown) => {
-      mocks.companyRpc(companyId, name, args);
-      return { data: null, error: null };
-    },
-  }),
-}));
-
+import { PASSWORD_WRITE_BUSY } from "@/auth/passwordWriteCodes";
 import { PLATFORM_ADMIN_REQUIRED } from "./requirePlatformAdmin.server";
 import { SLUG_IMMUTABLE, SLUG_INVALID, SLUG_RESERVED, SLUG_TAKEN } from "./slug";
 import {
@@ -57,6 +48,21 @@ import { platformCompanies as englishMessages } from "@/i18n/locales/en/platform
 const ADMIN_ID = "11111111-1111-4111-8111-111111111111";
 const COMPANY_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
+const ATTEMPT_ID = "44444444-4444-4444-8444-444444444444";
+
+/** ردود قاعدة البيانات لإعادة تعيين ناجحة: الحساب موجود والحجز متاح. */
+const RESET_READY: Record<string, QueryOutcome> = {
+  "profiles:select": { data: { id: USER_ID } },
+  reserve_password_write: { data: ATTEMPT_ID },
+  finalize_password_reset: { data: true },
+};
+
+/**
+ * أسماء دوال RPC التي استُدعيت بالترتيب.
+ */
+function rpcNames(): string[] {
+  return mocks.rpc.mock.calls.map(([name]) => name as string);
+}
 
 /** نتيجة استعلام واحدة: ما يرد به، وكم صفاً يعود. */
 interface QueryOutcome {
@@ -179,6 +185,7 @@ describe("the platform refusal codes", () => {
     USER_NOT_FOUND,
     USERNAME_TAKEN,
     EMAIL_TAKEN,
+    PASSWORD_WRITE_BUSY,
   ];
 
   it.each(REFUSAL_CODES)("%s is translated in both locales", (code) => {
@@ -400,16 +407,14 @@ describe("the platform account operations", () => {
 
   describe("platformResetPassword", () => {
     it("forces a password change, revokes the sessions and returns the temporary password once", async () => {
-      const { writes } = installFakeDatabase({
-        "profiles:select": { data: { id: USER_ID } },
-      });
+      const { writes } = installFakeDatabase(RESET_READY);
 
       const result = await platformResetPassword({
         companyId: COMPANY_ID,
         userId: USER_ID,
       });
 
-      expect(result.tempPassword).toBeTruthy();
+      expect(result).toEqual({ userId: USER_ID, tempPassword: expect.any(String) });
       expect(mocks.updateUserById).toHaveBeenCalledWith(
         USER_ID,
         expect.objectContaining({ password: result.tempPassword }),
@@ -424,33 +429,91 @@ describe("the platform account operations", () => {
       expect(JSON.stringify(audits[0].payload)).not.toContain(result.tempPassword);
     });
 
-    it("closes the account's open reset links and codes after the password change", async () => {
-      installFakeDatabase({ "profiles:select": { data: { id: USER_ID } } });
+    it("reserves first, then finalizes (revoking open links and codes) before the second sweep", async () => {
+      installFakeDatabase(RESET_READY);
 
       await platformResetPassword({ companyId: COMPANY_ID, userId: USER_ID });
 
-      expect(mocks.companyRpc).toHaveBeenCalledWith(
-        COMPANY_ID,
-        "revoke_password_reset_credentials",
-        { p_user_id: USER_ID },
-      );
-      const passwordOrder = mocks.updateUserById.mock.invocationCallOrder.at(-1) ?? 0;
-      const revokeOrder = mocks.companyRpc.mock.invocationCallOrder.at(-1) ?? 0;
-      expect(revokeOrder).toBeGreaterThan(passwordOrder);
-    });
-
-    // Security review: a sign-in with the old password between the first
-    // revoke and the password change must not survive the reset.
-    it("revokes the sessions again after the password has changed", async () => {
-      installFakeDatabase({ "profiles:select": { data: { id: USER_ID } } });
-
-      await platformResetPassword({ companyId: COMPANY_ID, userId: USER_ID });
-
-      const revokeCalls = mocks.rpc.mock.calls.filter(([name]) => name === "revoke_user_sessions");
-      expect(revokeCalls).toHaveLength(2);
+      expect(rpcNames()).toEqual([
+        "reserve_password_write",
+        "revoke_user_sessions",
+        "finalize_password_reset",
+        "revoke_user_sessions",
+      ]);
+      expect(mocks.rpc).toHaveBeenCalledWith("reserve_password_write", {
+        p_user_id: USER_ID,
+        p_company_id: COMPANY_ID,
+      });
+      expect(mocks.rpc).toHaveBeenCalledWith("finalize_password_reset", {
+        p_user_id: USER_ID,
+        p_attempt_id: ATTEMPT_ID,
+        p_company_id: COMPANY_ID,
+      });
       const passwordOrder = mocks.updateUserById.mock.invocationCallOrder.at(-1) ?? 0;
       const lastRevokeOrder = mocks.rpc.mock.invocationCallOrder.at(-1) ?? 0;
       expect(lastRevokeOrder).toBeGreaterThan(passwordOrder);
     });
+
+    it("refuses with PASSWORD_WRITE_BUSY before any write while a recovery is in flight", async () => {
+      const { writes } = installFakeDatabase({
+        ...RESET_READY,
+        reserve_password_write: { data: null },
+      });
+
+      await expect(
+        platformResetPassword({ companyId: COMPANY_ID, userId: USER_ID }),
+      ).rejects.toThrow(PASSWORD_WRITE_BUSY);
+      expect(mocks.updateUserById).not.toHaveBeenCalled();
+      expect(rpcNames()).toEqual(["reserve_password_write"]);
+      expect(writeTo(writes, "profiles", "update")).toBeUndefined();
+    });
+
+    /**
+     * يجعل الجولة الثانية من إنهاء الجلسات تفشل، والأولى تنجح.
+     */
+    function failSecondSweep(): void {
+      let sweeps = 0;
+      const base = mocks.rpc.getMockImplementation();
+      mocks.rpc.mockImplementation(async (fn: string, args: unknown) =>
+        fn === "revoke_user_sessions" && ++sweeps === 2
+          ? { data: null, error: { message: "down" } }
+          : base?.(fn, args),
+      );
+    }
+
+    it.each([
+      [
+        "the finalize RPC fails",
+        () =>
+          installFakeDatabase({
+            ...RESET_READY,
+            finalize_password_reset: { error: { message: "down" } },
+          }),
+      ],
+      [
+        "the second sweep fails",
+        () => {
+          const database = installFakeDatabase(RESET_READY);
+          failSecondSweep();
+          return database;
+        },
+      ],
+    ])(
+      "still returns the temporary password with RESET_CLEANUP_FAILED when %s",
+      async (_label, arrange) => {
+        const { writes } = arrange();
+
+        const result = await platformResetPassword({ companyId: COMPANY_ID, userId: USER_ID });
+
+        expect(result).toEqual({
+          userId: USER_ID,
+          tempPassword: expect.any(String),
+          warning: "RESET_CLEANUP_FAILED",
+        });
+        expect(rpcNames().filter((name) => name === "revoke_user_sessions")).toHaveLength(2);
+        const audit = writes.find((write) => write.table === "platform_audit_log");
+        expect(JSON.stringify(audit?.payload)).toContain("cleanup_failed");
+      },
+    );
   });
 });

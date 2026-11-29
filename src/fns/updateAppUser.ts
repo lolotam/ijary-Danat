@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
 import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { assertNotSupportSession } from "@/company/supportSessionGuard";
@@ -13,7 +14,10 @@ import type { AppRole, TablesUpdate } from "@/integrations/supabase/database.typ
 import { syncTenantContact } from "@/fns/syncTenantContact";
 import { isTenantAccountConflict, TENANT_ALREADY_HAS_ACCOUNT } from "@/lib/tenantPortalAccount";
 import { requireRole } from "@/fns/requirePermission";
-import { revokeOpenResetCredentials } from "@/fns/passwordResetAccount.server";
+import {
+  companyPasswordWriteStore,
+  reserveCompanyPasswordWrite,
+} from "@/fns/passwordWriteStore.server";
 import {
   assertUsernameAvailable,
   emailTakenError,
@@ -52,6 +56,54 @@ const schema = z.object({
   /** Managerial multi-tenant switcher rows (`user_tenants`). */
   tenantIds: z.array(z.string().uuid()).optional(),
 });
+
+/** شكل خطأ GoTrue كما يعيده المساعد الإداري. */
+type AuthUpdateError = NonNullable<Awaited<ReturnType<typeof updateAuthUserById>>["error"]>;
+
+/**
+ * يحوّل خطأ GoTrue عند تحديث الحساب إلى الخطأ المفهوم للشاشة (بريد مأخوذ أو رسالة GoTrue).
+ */
+async function throwAuthUpdateError(
+  error: AuthUpdateError,
+  realEmail: string | null,
+): Promise<never> {
+  if (realEmail && isEmailTaken(error)) throw await emailTakenError(realEmail);
+  throw new Error(authErrorMessage(error, "Failed to update the auth user"));
+}
+
+/**
+ * يكتب تحديث الحساب الذي يحمل كلمة مرور تحت حجز الكتابة (D7): يحجز أولاً، ثم يستدعي
+ * GoTrue مرة واحدة، ثم يُنهي (إبطال الروابط والرموز المفتوحة وتحرير الحجز).
+ *
+ * The email, metadata and password stay one GoTrue call, as before. A write
+ * already in flight for the account fails the save with `PASSWORD_WRITE_BUSY`
+ * before anything changes; an ambiguous outcome holds the account and fails
+ * the save with a fixed code.
+ */
+async function writeAuthWithPassword(
+  db: ReturnType<typeof companyClient>,
+  userId: string,
+  authUpdates: Parameters<typeof updateAuthUserById>[1],
+  realEmail: string | null,
+): Promise<void> {
+  // A busy reservation throws `PasswordWriteBusyError`, whose message is the
+  // fixed `PASSWORD_WRITE_BUSY` code the screens map.
+  const attempt = await reserveCompanyPasswordWrite(db, userId);
+  const captured: { error: AuthUpdateError | null } = { error: null };
+  const written = await writePasswordUnderReservation(
+    companyPasswordWriteStore(db, attempt),
+    async () => {
+      const result = await updateAuthUserById(userId, authUpdates);
+      captured.error = result.error;
+      return result;
+    },
+    { scope: "user-update" },
+  );
+  if (written.kind === "ambiguous") throw new Error("PASSWORD_UPDATE_AMBIGUOUS");
+  if (written.kind === "rejected" && captured.error) {
+    await throwAuthUpdateError(captured.error, realEmail);
+  }
+}
 
 export const updateAppUser = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -136,16 +188,12 @@ export const updateAppUser = createServerFn({ method: "POST" })
         ...(data.displayName ? { display_name: data.displayName } : {}),
       };
     }
-    if (Object.keys(authUpdates).length) {
+    if (data.password) {
+      await writeAuthWithPassword(db, data.userId, authUpdates, realEmail);
+    } else if (Object.keys(authUpdates).length) {
       const authRes = await updateAuthUserById(data.userId, authUpdates);
-      if (authRes.error) {
-        if (realEmail && isEmailTaken(authRes.error)) throw await emailTakenError(realEmail);
-        throw new Error(authErrorMessage(authRes.error, "Failed to update the auth user"));
-      }
+      if (authRes.error) await throwAuthUpdateError(authRes.error, realEmail);
     }
-    // A password set by staff closes the account's open reset links and codes,
-    // so none issued before the change can set the password again.
-    if (data.password) await revokeOpenResetCredentials(db, data.userId);
 
     const profileUpdates: TablesUpdate<"profiles"> = {};
     if (data.username) profileUpdates.username = data.username;

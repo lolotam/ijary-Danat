@@ -13,10 +13,10 @@ import {
   type MaskedChannel,
   type ResetChannel,
 } from "@/auth/passwordResetCode.server";
-import { updatePasswordWithOutcome } from "@/auth/passwordUpdateOutcome.server";
+import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
 import { companyClient } from "@/company/companyClient.server";
 import type { RequestCompany } from "@/company/requestCompany.server";
-import { cleanUpAfterReset, holdAmbiguousReset } from "@/fns/passwordResetAccount.server";
+import { auditAmbiguousReset, cleanUpAfterReset } from "@/fns/passwordResetAccount.server";
 import {
   accountDestinations,
   enabledResetChannels,
@@ -31,6 +31,7 @@ import {
   sendResetCodeEmail,
   sendResetCodeWhatsApp,
 } from "@/fns/passwordResetSenders.server";
+import { companyPasswordWriteStore } from "@/fns/passwordWriteStore.server";
 import { brandNameFor } from "@/fns/publicBranding";
 import { readPublicBranding } from "@/fns/publicBranding.server";
 import type { Database, Json } from "@/integrations/supabase/database.types";
@@ -221,8 +222,8 @@ async function loadRecentRequest(
  * Compare-and-set on `sends`, `consumed_at` and `locked_at`: of two concurrent
  * sends for one request only one row update matches, so only its caller
  * delivers; the loser answers the same `{ ok: true }` and sends nothing.
- * Decoys, real sends and a real send skipped by the hidden cap all write the
- * same columns (the hash aside), so the row state never tells them apart.
+ * Decoys, real sends and a first send skipped by the hidden cap all write
+ * the same columns (the hash aside), so the row state never tells them apart.
  * `destination_hint` stays null: the screen's hint comes from the typed
  * identifier, and the stored contact is never masked into the database.
  */
@@ -249,7 +250,35 @@ async function claimSend(
     .is("consumed_at", null)
     .is("locked_at", null)
     .select("id");
-  if (error) throw new Error(`password_reset_codes update failed: ${error.message}`);
+  if (error) throw new Error("password_reset_codes update failed");
+  return (data ?? []).length === 1;
+}
+
+/**
+ * يحجز إرسالاً متخطّى (الحدّ الخفي، أو حساب أو قناة لم تعد صالحة) دون أن يمسّ رمزاً سابقاً.
+ *
+ * A skipped resend must not destroy a code already delivered: when the request
+ * holds a code, only `sends` and `last_sent_at` move (same compare-and-set),
+ * and its hash, channel and expiry stay, so that code still verifies. Only a
+ * request that never had a code gets the hashless placeholder, exactly as a
+ * decoy does.
+ */
+async function claimSkippedSend(
+  db: SupabaseClient<Database>,
+  row: ResetCodeRow,
+  channel: ResetChannel,
+): Promise<boolean> {
+  if (!row.code_hash) return claimSend(db, row, channel, null);
+  const { data, error } = await db
+    .from("password_reset_codes")
+    .update({ last_sent_at: new Date().toISOString(), sends: row.sends + 1 })
+    .eq("company_id", row.company_id)
+    .eq("id", row.id)
+    .eq("sends", row.sends)
+    .is("consumed_at", null)
+    .is("locked_at", null)
+    .select("id");
+  if (error) throw new Error("password_reset_codes update failed");
   return (data ?? []).length === 1;
 }
 
@@ -290,8 +319,8 @@ async function deliverRealCode(
  * Only the selected channel is resolved. The claim writes the new hash BEFORE
  * the provider call, so a code that arrives is always verifiable; a failed
  * delivery leaves an unusable hash behind. A skipped send (hidden cap, account
- * or channel no longer eligible) still claims the row without a hash, so its
- * state matches a real send's.
+ * or channel no longer eligible) still claims the row (`claimSkippedSend`),
+ * keeping a code already delivered.
  */
 async function deliverIfAllowed(
   db: SupabaseClient<Database>,
@@ -301,7 +330,7 @@ async function deliverIfAllowed(
   clientIp: string | null,
 ): Promise<string | null> {
   if (!(await reserveSlot(db, "user_send", row.user_id, clientIp))) {
-    await claimSend(db, row, channel, null);
+    await claimSkippedSend(db, row, channel);
     return ACCOUNT_RATE_LIMITED;
   }
   const profile = await loadResetAccountById(db, row.user_id, row.audience as ResetAudience);
@@ -311,7 +340,7 @@ async function deliverIfAllowed(
       ? accountDestinations(profile, channels).find((d) => d.channel === channel)
       : undefined;
   if (!profile || !channels || !destination) {
-    await claimSend(db, row, channel, null);
+    await claimSkippedSend(db, row, channel);
     return profile ? "CHANNEL_UNAVAILABLE" : "ACCOUNT_UNAVAILABLE";
   }
 
@@ -383,7 +412,10 @@ export async function sendResetCode(
 
       const userId = row.user_id;
       if (!userId || row.consumed_at || row.locked_at) {
-        await claimSend(db, row, input.channel, null);
+        // Same deadline and error handling as a real send: a failed claim
+        // here answers the same `{ ok: true }` after the floor, logged with a
+        // fixed code, never a distinguishable error.
+        await runWithinDeadline("send", () => claimSend(db, row, input.channel, null));
         return { ok: true as const };
       }
       await runWithinDeadline("send", () =>
@@ -396,12 +428,15 @@ export async function sendResetCode(
 }
 
 /**
- * يقرأ حالة الطلب قبل التحقق، ليُعرف هل أقفلته هذه المحاولة تحديداً.
+ * يقرأ قناة الطلب وجمهوره قبل التحقق، لتدقيق النجاح وتوجيه الشخص بعده.
+ *
+ * Read for every request, real or decoy, so the round trips do not depend on
+ * whether an account sits behind the id.
  */
 async function loadRequestState(db: SupabaseClient<Database>, companyId: string, id: string) {
   const { data, error } = await db
     .from("password_reset_codes")
-    .select("user_id, audience, channel, locked_at")
+    .select("audience, channel")
     .eq("company_id", companyId)
     .eq("id", id)
     .maybeSingle();
@@ -410,24 +445,11 @@ async function loadRequestState(db: SupabaseClient<Database>, companyId: string,
 }
 
 /**
- * يحرّر حجز «قيد التنفيذ» الذي كتبه استهلاك هذا الطلب، بعد نتيجة محسومة من GoTrue.
- *
- * Owned by the request id, so a slow caller never frees a newer recovery's
- * reservation. A failure is only logged: the reservation expires on its own
- * after `password_reset_inflight_ttl()`.
+ * يعيد فتح الطلب بعد رفض قاطع من GoTrue ليحاول الشخص بكلمة مرور أخرى (D7).
  */
-async function releaseInflight(
-  db: SupabaseClient<Database>,
-  userId: string,
-  ownerId: string,
-): Promise<void> {
-  const released = await db.rpc("release_password_reset_inflight", {
-    p_user_id: userId,
-    p_owner_id: ownerId,
-  });
-  if (released.error) {
-    console.error("release_password_reset_inflight failed:", released.error.message);
-  }
+async function reopenRejectedCode(db: SupabaseClient<Database>, requestId: string): Promise<void> {
+  const restored = await db.rpc("unconsume_password_reset_code", { p_id: requestId });
+  if (restored.error) throw new Error("unconsume_password_reset_code failed");
 }
 
 /**
@@ -435,9 +457,11 @@ async function releaseInflight(
  *
  * Every refusal of the code (wrong, expired, locked, consumed, decoy) is the
  * one `RESET_CODE_INVALID`, so the screen always offers "request a new code".
- * A definitive GoTrue rejection gives the consume back and frees the in-flight
- * reservation; an ambiguous outcome keeps the consume and turns the
- * reservation into the 2-minute hold.
+ * The lockout audit is written by the consume RPC itself, so a real request
+ * and a decoy cost the same round trips here. After the consume, the order
+ * is `writePasswordUnderReservation`'s: finalize first on success, reopen
+ * then release on a definitive refusal, the owner-checked hold before any
+ * audit on an ambiguous outcome.
  */
 export async function confirmResetCode(
   context: ResetCodeContext,
@@ -451,47 +475,33 @@ export async function confirmResetCode(
   const consumed = await db.rpc("consume_password_reset_code", {
     p_id: input.requestId,
     p_code_hash: hashResetCode(input.requestId, input.code),
+    p_client_ip: clientIp,
   });
-  if (consumed.error) {
-    throw new Error(`consume_password_reset_code failed: ${consumed.error.message}`);
-  }
+  if (consumed.error) throw new Error("consume_password_reset_code failed");
   const result = (consumed.data ?? [])[0];
   if (result?.status === "held") return { ok: false, error: "RESET_HELD" };
-  if (result?.status !== "ok" || !result.user_id) {
-    if (result?.status === "locked" && !before.locked_at && before.user_id) {
-      await auditReset(db, "auth.password_reset.lockout", before.user_id, { client_ip: clientIp });
-    }
+  if (result?.status !== "ok" || !result.user_id || !result.attempt_id) {
     return { ok: false, error: "RESET_CODE_INVALID" };
   }
 
   const userId = result.user_id;
-  const via = before.channel ?? "email";
-  const outcome = await updatePasswordWithOutcome(() =>
-    updateAuthUserById(userId, { password: input.newPassword }),
+  const via = before.channel === "whatsapp" ? "whatsapp" : "email";
+  const written = await writePasswordUnderReservation(
+    companyPasswordWriteStore(db, { userId, attemptId: result.attempt_id }),
+    () => updateAuthUserById(userId, { password: input.newPassword }),
+    { scope: "password-reset", onRejected: () => reopenRejectedCode(db, input.requestId) },
   );
-  if (outcome.kind === "rejected") {
-    const restored = await db.rpc("unconsume_password_reset_code", { p_id: input.requestId });
-    if (restored.error)
-      console.error("unconsume_password_reset_code failed:", restored.error.message);
-    await releaseInflight(db, userId, input.requestId);
-    return { ok: false, error: "RESET_PASSWORD_REJECTED" };
-  }
-  if (outcome.kind === "ambiguous") {
-    console.error("[password-reset] ambiguous password update:", outcome.message);
-    await holdAmbiguousReset(db, userId, via === "whatsapp" ? "whatsapp" : "email");
+  if (written.kind === "rejected") return { ok: false, error: "RESET_PASSWORD_REJECTED" };
+  if (written.kind === "ambiguous") {
+    await auditAmbiguousReset(db, userId, via);
     return { ok: false, error: "RESET_FAILED" };
   }
 
-  const recorded = await db.rpc("record_password_reset_success", { p_user_id: userId });
-  if (recorded.error) {
-    console.error("record_password_reset_success failed:", recorded.error.message);
-  }
-  await releaseInflight(db, userId, input.requestId);
   const { cleanupFailed } = await cleanUpAfterReset(db, userId);
   await auditReset(db, "auth.password_reset.success", userId, {
     via,
     client_ip: clientIp,
-    ...(cleanupFailed ? { cleanup_failed: true } : {}),
+    ...(cleanupFailed || written.revokeFailed ? { cleanup_failed: true } : {}),
   });
   return { ok: true, portalAccount: before.audience === "renter" };
 }

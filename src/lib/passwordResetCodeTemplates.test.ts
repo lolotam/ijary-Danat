@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  boundedSenderName,
   isPasswordResetCodeText,
   passwordResetCodeEmail,
   passwordResetCodeWhatsApp,
   RESET_CODE_REDACTED_BODY,
+  SENDER_NAME_FALLBACK,
   storedWhatsAppBody,
 } from "@/lib/passwordResetCodeTemplates";
 
@@ -82,6 +84,42 @@ describe("password reset code WhatsApp text", () => {
   ])("does not flag a hand-typed text that only shares the prefix: %s", (text) => {
     expect(isPasswordResetCodeText(text)).toBe(false);
   });
+});
+
+describe("sender name bounds", () => {
+  const cases = [
+    ["empty", "", SENDER_NAME_FALLBACK],
+    ["whitespace only", " \n\t ", SENDER_NAME_FALLBACK],
+    ["200 characters", "أ".repeat(200), "أ".repeat(200)],
+    ["201 characters", "ب".repeat(201), "ب".repeat(200)],
+    ["very long", "Danat ".repeat(100), "Danat ".repeat(100).slice(0, 200)],
+  ] as const;
+
+  it.each(cases)("bounds a %s name to 1..200 characters", (_label, input, expected) => {
+    expect(boundedSenderName(input)).toBe(expected);
+  });
+
+  const perLocale = cases.flatMap(([label, input]) =>
+    (["ar", "en"] as const).map((locale) => [label, locale, input] as const),
+  );
+
+  it.each(perLocale)(
+    "keeps the %s name's WhatsApp text recognisable as a code (%s)",
+    (_label, locale, senderName) => {
+      const text = passwordResetCodeWhatsApp({ locale, senderName, code: "042913" });
+
+      expect(isPasswordResetCodeText(text)).toBe(true);
+    },
+  );
+
+  it.each(perLocale)(
+    "puts the bounded %s name in the email text (%s)",
+    (_label, locale, senderName) => {
+      const { text } = passwordResetCodeEmail({ locale, senderName, code: "042913" });
+
+      expect(text).toContain(` ${boundedSenderName(senderName)}`);
+    },
+  );
 });
 
 describe("storedWhatsAppBody", () => {

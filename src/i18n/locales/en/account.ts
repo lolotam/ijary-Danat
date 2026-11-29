@@ -59,6 +59,8 @@ export const account: Record<string, string> = {
   "account.platformPassword.error.mismatch": "Passwords do not match.",
   "account.platformPassword.error.wrongPassword": "Current password is incorrect.",
   "account.platformPassword.error.rateLimited": "Too many attempts. Try again later.",
+  "account.platformPassword.error.busy":
+    "Another change of this password is in progress. Try again in a few minutes.",
   "account.platformPassword.error.generic": "Could not change password. Please try again.",
 
   "account.2fa.title": "Two-step verification",

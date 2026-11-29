@@ -57,6 +57,7 @@ import { parseUserConflict } from "@/lib/userConflicts";
 
 const USER = "11111111-1111-1111-1111-111111111111";
 const ADMIN = "22222222-2222-2222-2222-222222222222";
+const PASSWORD_ATTEMPT = "44444444-4444-4444-8444-444444444444";
 
 /**
  * Records every `user_roles` call, distinguishing delete role lists from the
@@ -310,14 +311,39 @@ describe("updateAppUser tenant-links protection", () => {
     expect(getUserTenantsInsertCount()).toBe(0);
   });
 
-  it("closes the account's open reset links and codes when the password changes", async () => {
+  it("reserves, writes once, then finalizes (closing open reset links and codes)", async () => {
     trackProfileAndTenants();
+    mocks.rpc.mockImplementation(async (name: string) =>
+      name === "reserve_password_write"
+        ? { data: PASSWORD_ATTEMPT, error: null }
+        : { data: true, error: null },
+    );
 
     await callUpdate({ password: "new-password-123" });
 
-    expect(mocks.rpc).toHaveBeenCalledWith("revoke_password_reset_credentials", {
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual([
+      "reserve_password_write",
+      "finalize_password_reset",
+      "write_audit",
+    ]);
+    expect(mocks.rpc).toHaveBeenCalledWith("finalize_password_reset", {
       p_user_id: USER,
+      p_attempt_id: PASSWORD_ATTEMPT,
     });
+    expect(mocks.updateUserById).toHaveBeenCalledTimes(1);
+    expect(mocks.rpc.mock.invocationCallOrder[1]).toBeGreaterThan(
+      mocks.updateUserById.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("fails with PASSWORD_WRITE_BUSY before any GoTrue write while a recovery is in flight", async () => {
+    trackProfileAndTenants();
+    mocks.rpc.mockResolvedValue({ data: null, error: null });
+
+    await expect(callUpdate({ password: "new-password-123" })).rejects.toThrow(
+      "PASSWORD_WRITE_BUSY",
+    );
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
   });
 
   it("leaves reset links and codes alone when the password is not sent", async () => {

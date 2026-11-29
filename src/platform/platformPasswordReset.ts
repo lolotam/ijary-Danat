@@ -9,7 +9,7 @@ import {
   type FloorClock,
   type MaskedChannel,
 } from "@/auth/passwordResetCode.server";
-import { updatePasswordWithOutcome } from "@/auth/passwordUpdateOutcome.server";
+import { writePasswordUnderReservation } from "@/auth/passwordWrite.server";
 import { brandNameFor, PLATFORM_BRANDING } from "@/fns/publicBranding";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Database, Json } from "@/integrations/supabase/database.types";
@@ -18,7 +18,7 @@ import { passwordResetCodeEmail, RESET_CODE_TTL_MINUTES } from "@/lib/passwordRe
 import { writePlatformAudit } from "@/platform/audit";
 import { signOutAuthUser } from "@/platform/authAdmin.server";
 import { deliverPlatformEmail } from "@/platform/platformEmail";
-import { revokeOpenPlatformResetCodes } from "@/platform/platformPassword.server";
+import { platformPasswordWriteStore } from "@/platform/platformPasswordWriteStore.server";
 
 /**
  * استعادة كلمة مرور مشرف المنصة برمز من 6 أرقام على بريده، بمُرسِل المنصة فقط (spec B1، B7).
@@ -218,7 +218,28 @@ async function claimPlatformSend(row: PlatformResetRow, codeHash: string | null)
     .is("consumed_at", null)
     .is("locked_at", null)
     .select("id");
-  if (error) throw new Error(`platform_password_reset_codes update failed: ${error.message}`);
+  if (error) throw new Error("platform_password_reset_codes update failed");
+  return (data ?? []).length === 1;
+}
+
+/**
+ * يحجز إرسالاً متخطّى لطلب المنصة دون أن يمسّ رمزاً سابقاً، كما في الشركة.
+ *
+ * With a code already on the request only `sends` and `last_sent_at` move, so
+ * that code still verifies; a request that never had one gets the hashless
+ * placeholder.
+ */
+async function claimSkippedPlatformSend(row: PlatformResetRow): Promise<boolean> {
+  if (!row.code_hash) return claimPlatformSend(row, null);
+  const { data, error } = await supabaseAdmin
+    .from("platform_password_reset_codes")
+    .update({ last_sent_at: new Date().toISOString(), sends: row.sends + 1 })
+    .eq("id", row.id)
+    .eq("sends", row.sends)
+    .is("consumed_at", null)
+    .is("locked_at", null)
+    .select("id");
+  if (error) throw new Error("platform_password_reset_codes update failed");
   return (data ?? []).length === 1;
 }
 
@@ -226,21 +247,21 @@ async function claimPlatformSend(row: PlatformResetRow, codeHash: string | null)
  * ينفّذ خطوات تسليم رمز المشرف الحقيقي بالترتيب، ويعيد رمز فشل ثابتاً أو null.
  *
  * The hidden cap, the roster recheck and the address read all run here, behind
- * the deadline; a skipped send still claims the row without a hash.
+ * the deadline; a skipped send still claims the row and keeps an earlier code.
  */
 async function deliverPlatformCode(
   row: PlatformResetRow & { user_id: string },
   clientIp: string | null,
 ): Promise<string | null> {
   if (!(await reservePlatformSlot("user_send", row.user_id, clientIp))) {
-    await claimPlatformSend(row, null);
+    await claimSkippedPlatformSend(row);
     return ACCOUNT_RATE_LIMITED;
   }
   const email = (await isActivePlatformAdmin(row.user_id))
     ? (await supabaseAdmin.auth.admin.getUserById(row.user_id)).data.user?.email
     : undefined;
   if (!email) {
-    await claimPlatformSend(row, null);
+    await claimSkippedPlatformSend(row);
     return "ACCOUNT_UNAVAILABLE";
   }
   const code = generateResetCode();
@@ -305,7 +326,8 @@ export async function sendPlatformResetCode(
       }
       const userId = row.user_id;
       if (!userId || row.consumed_at || row.locked_at) {
-        await claimPlatformSend(row, null);
+        // Same deadline and error handling as a real send (company flow alike).
+        await runWithinDeadline("platform send", () => claimPlatformSend(row, null));
         return { ok: true as const };
       }
       await runWithinDeadline("platform send", () =>
@@ -318,46 +340,30 @@ export async function sendPlatformResetCode(
 }
 
 /**
- * يحرّر حجز «قيد التنفيذ» الذي كتبه استهلاك هذا الطلب. يُسجَّل الفشل فقط.
+ * ينهي جلسات المشرف بعد أن قبل GoTrue كلمة المرور وبعد الإنهاء، ولا يرمي أبداً.
+ *
+ * Open codes are already revoked by `finalize_platform_password_reset`, which
+ * runs first; a failed sign-out is logged with a fixed code and reported.
  */
-async function releasePlatformInflight(userId: string, ownerId: string): Promise<void> {
-  const released = await supabaseAdmin.rpc("release_platform_password_reset_inflight", {
-    p_user_id: userId,
-    p_owner_id: ownerId,
-  });
-  if (released.error) {
-    console.error("release_platform_password_reset_inflight failed:", released.error.message);
+async function signOutAfterPlatformReset(userId: string): Promise<boolean> {
+  try {
+    const signedOut = await signOutAuthUser(userId);
+    if (!signedOut.error) return false;
+  } catch {
+    // Reported below with the same fixed code.
   }
+  console.error("[platform-password-reset] SESSION_REVOKE_FAILED");
+  return true;
 }
 
 /**
- * ينهي جلسات المشرف ويُبطل طلباته المفتوحة بعد أن قبل GoTrue كلمة المرور، ولا يرمي أبداً.
- *
- * The password already changed, so a failed step is logged and reported to
- * the caller, which audits the success with `cleanup_failed: true`.
+ * يعيد فتح طلب المنصة بعد رفض قاطع من GoTrue.
  */
-async function cleanUpAfterPlatformReset(userId: string): Promise<boolean> {
-  let failed = false;
-  try {
-    const signedOut = await signOutAuthUser(userId);
-    if (signedOut.error) throw new Error(signedOut.error.message);
-  } catch (error) {
-    failed = true;
-    console.error(
-      "[platform-password-reset] session revoke failed:",
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-  try {
-    await revokeOpenPlatformResetCodes(userId);
-  } catch (error) {
-    failed = true;
-    console.error(
-      "[platform-password-reset] code revoke failed:",
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-  return failed;
+async function reopenRejectedPlatformCode(requestId: string): Promise<void> {
+  const restored = await supabaseAdmin.rpc("unconsume_platform_password_reset_code", {
+    p_id: requestId,
+  });
+  if (restored.error) throw new Error("unconsume_platform_password_reset_code failed");
 }
 
 /**
@@ -365,7 +371,9 @@ async function cleanUpAfterPlatformReset(userId: string): Promise<boolean> {
  *
  * `updateUserById` is called directly rather than through
  * `updateAuthUserById`, which would overwrite a super admin's real login
- * email with a synthetic one. MFA factors are deliberately left alone.
+ * email with a synthetic one. MFA factors are deliberately left alone. The
+ * lockout audit is written by the consume RPC; the request is read first for
+ * every id, real or decoy, so the round trips stay the same.
  */
 export async function confirmPlatformResetCode(
   context: PlatformResetContext,
@@ -379,66 +387,42 @@ export async function confirmPlatformResetCode(
 > {
   const before = await supabaseAdmin
     .from("platform_password_reset_codes")
-    .select("user_id, locked_at")
+    .select("id")
     .eq("id", input.requestId)
     .maybeSingle();
-  if (before.error)
-    throw new Error(`platform_password_reset_codes read failed: ${before.error.message}`);
+  if (before.error) throw new Error("platform_password_reset_codes read failed");
   if (!before.data) return { ok: false, error: "RESET_CODE_INVALID" };
 
   const consumed = await supabaseAdmin.rpc("consume_platform_password_reset_code", {
     p_id: input.requestId,
     p_code_hash: hashResetCode(input.requestId, input.code),
+    p_client_ip: context.clientIp,
   });
-  if (consumed.error) {
-    throw new Error(`consume_platform_password_reset_code failed: ${consumed.error.message}`);
-  }
+  if (consumed.error) throw new Error("consume_platform_password_reset_code failed");
   const result = (consumed.data ?? [])[0];
   if (result?.status === "held") return { ok: false, error: "RESET_HELD" };
-  if (result?.status !== "ok" || !result.user_id) {
-    if (result?.status === "locked" && !before.data.locked_at && before.data.user_id) {
-      await auditPlatformReset(
-        "platform.password_reset.lockout",
-        before.data.user_id,
-        context.clientIp,
-      );
-    }
+  if (result?.status !== "ok" || !result.user_id || !result.attempt_id) {
     return { ok: false, error: "RESET_CODE_INVALID" };
   }
 
   const userId = result.user_id;
-  const outcome = await updatePasswordWithOutcome(() =>
-    supabaseAdmin.auth.admin.updateUserById(userId, { password: input.newPassword }),
+  const written = await writePasswordUnderReservation(
+    platformPasswordWriteStore({ userId, attemptId: result.attempt_id }),
+    () => supabaseAdmin.auth.admin.updateUserById(userId, { password: input.newPassword }),
+    {
+      scope: "platform-password-reset",
+      onRejected: () => reopenRejectedPlatformCode(input.requestId),
+    },
   );
-  if (outcome.kind === "rejected") {
-    const restored = await supabaseAdmin.rpc("unconsume_platform_password_reset_code", {
-      p_id: input.requestId,
-    });
-    if (restored.error)
-      console.error("unconsume_platform_password_reset_code failed:", restored.error.message);
-    await releasePlatformInflight(userId, input.requestId);
-    return { ok: false, error: "RESET_PASSWORD_REJECTED" };
-  }
-  if (outcome.kind === "ambiguous") {
-    console.error("[platform-password-reset] ambiguous password update:", outcome.message);
+  if (written.kind === "rejected") return { ok: false, error: "RESET_PASSWORD_REJECTED" };
+  if (written.kind === "ambiguous") {
     await auditPlatformReset("platform.password_reset.ambiguous", userId, context.clientIp);
-    const held = await supabaseAdmin.rpc("record_platform_password_reset_ambiguous", {
-      p_user_id: userId,
-    });
-    if (held.error)
-      console.error("record_platform_password_reset_ambiguous failed:", held.error.message);
     return { ok: false, error: "RESET_FAILED" };
   }
 
-  const recorded = await supabaseAdmin.rpc("record_platform_password_reset_success", {
-    p_user_id: userId,
-  });
-  if (recorded.error)
-    console.error("record_platform_password_reset_success failed:", recorded.error.message);
-  await releasePlatformInflight(userId, input.requestId);
-  const cleanupFailed = await cleanUpAfterPlatformReset(userId);
+  const signOutFailed = await signOutAfterPlatformReset(userId);
   await auditPlatformReset("platform.password_reset.success", userId, context.clientIp, {
-    ...(cleanupFailed ? { cleanup_failed: true } : {}),
+    ...(signOutFailed || written.revokeFailed ? { cleanup_failed: true } : {}),
   });
   return { ok: true };
 }

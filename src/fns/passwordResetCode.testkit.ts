@@ -1,3 +1,4 @@
+import type { FloorClock } from "@/auth/passwordResetCode.server";
 import { randomUUID } from "node:crypto";
 
 /**
@@ -7,11 +8,52 @@ import { randomUUID } from "node:crypto";
  * Only the database is faked. Every read and write is filtered by the company
  * the client was opened for, standing in for RLS, so a request id minted on
  * one company's host is invisible on another's. The RPCs mirror migrations
- * 345 and 348: rate-limit slots, the atomic consume with its 5-attempt lock, the
- * ambiguous hold, and success/unconsume bookkeeping.
+ * 345 and 348: rate-limit slots, the atomic consume with its 5-attempt lock
+ * and lockout audit, the per-attempt reservation (finalize, release, hold) and
+ * unconsume bookkeeping.
  *
  * The `.testkit.ts` suffix keeps this out of the vitest include glob.
  */
+
+/**
+ * يبني ساعة لا يمضي فيها وقت، فيكون كل انتظار هو الحدّ الأدنى كاملاً، ويبلّغ كل انتظار.
+ */
+export function frozenClock(onSleep: (ms: number) => void): FloorClock {
+  return {
+    now: () => 0,
+    sleep: async (ms) => {
+      onSleep(ms);
+    },
+  };
+}
+
+/** شركة الاختبار التي يُطلب منها الرمز. */
+export const COMPANY = {
+  id: "11111111-1111-4111-8111-111111111111",
+  slug: "danat",
+  status: "active" as const,
+  host: "danat.localhost",
+};
+/** شركة ثانية لا يجوز أن يعمل فيها رمز الأولى. */
+export const OTHER_COMPANY = {
+  ...COMPANY,
+  id: "22222222-2222-4222-8222-222222222222",
+  slug: "other",
+};
+/** المستخدم الحقيقي خلف المعرّف "owner". */
+export const USER_ID = "33333333-3333-4333-8333-333333333333";
+/** الحساب الذي تعيده قراءة المعرّف "owner". */
+export const ACCOUNT = {
+  id: USER_ID,
+  email: "owner@danat.com",
+  phone: "51234567",
+  locale: "ar" as const,
+};
+/** قناتا البريد وواتساب متاحتان معاً. */
+export const BOTH_CHANNELS = {
+  email: true,
+  whatsapp: { provider: "evolution_api", instanceName: "i1" },
+};
 
 /** صف طلب استعادة في الذاكرة. */
 export interface CodeRow {
@@ -55,11 +97,16 @@ export const codeState = {
   /** كل حجز طُلب، بنوعه ومفتاحه. */
   reservations: [] as { kind: SlotKind; key: string }[],
   heldUsers: new Set<string>(),
-  succeeded: [] as string[],
+  /** حجز «قيد التنفيذ» القائم لكل مستخدم: معرّف المحاولة التي تملكه. */
+  inflight: new Map<string, string>(),
+  /** كل إنهاء ناجح (إبطال ثم تحرير)، بالمستخدم والمحاولة. */
+  finalized: [] as { userId: string; attemptId: string }[],
   unconsumed: [] as string[],
-  /** كل تحرير لحجز «قيد التنفيذ»، بالمستخدم والمالك. */
-  released: [] as { userId: string; ownerId: string }[],
+  /** كل تحرير لحجز «قيد التنفيذ»، بالمستخدم والمحاولة. */
+  released: [] as { userId: string; attemptId: string }[],
   openedFor: [] as string[],
+  /** حين يكون true يفشل كل تحديث للجدول، لاختبار مسارات الفشل المخفية. */
+  failUpdates: false,
 };
 
 /**
@@ -71,10 +118,12 @@ export function resetCodeState(): void {
   codeState.limited = new Map();
   codeState.reservations = [];
   codeState.heldUsers = new Set();
-  codeState.succeeded = [];
+  codeState.inflight = new Map();
+  codeState.finalized = [];
   codeState.unconsumed = [];
   codeState.released = [];
   codeState.openedFor = [];
+  codeState.failUpdates = false;
 }
 
 /**
@@ -178,7 +227,10 @@ function codesTable(companyId: string) {
           filters[key] = value;
           return chain;
         },
-        select: async () => ({ data: apply().map((row) => ({ id: row.id })), error: null }),
+        select: async () =>
+          codeState.failUpdates
+            ? { data: null, error: { message: "update refused" } }
+            : { data: apply().map((row) => ({ id: row.id })), error: null },
         then(resolve: (result: { error: null }) => void) {
           apply();
           resolve({ error: null });
@@ -190,34 +242,60 @@ function codesTable(companyId: string) {
 }
 
 /**
- * يحاكي `consume_password_reset_code`: تحقق ذري مع قفل بعد 5 محاولات خاطئة،
- * وفترة الانتظار لا تظهر إلا لرمز صحيح.
+ * يحاكي `consume_password_reset_code`: تحقق ذري مع قفل بعد 5 محاولات خاطئة يُدقَّق داخل SQL،
+ * وفترة الانتظار لا تظهر إلا لرمز صحيح، ومحاولة جديدة بمعرّف جديد عند النجاح.
  */
-function consume(companyId: string, id: string, codeHash: string) {
+function consume(companyId: string, id: string, codeHash: string, clientIp: string | null) {
+  const none = { user_id: null, attempt_id: null };
   const row = matching(companyId, { id })[0];
-  if (!row) return [{ status: "invalid", user_id: null }];
-  if (row.consumed_at) return [{ status: "consumed", user_id: null }];
-  if (row.locked_at) return [{ status: "locked", user_id: null }];
+  if (!row) return [{ status: "invalid", ...none }];
+  if (row.consumed_at) return [{ status: "consumed", ...none }];
+  if (row.locked_at) return [{ status: "locked", ...none }];
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) {
-    return [{ status: "expired", user_id: null }];
+    return [{ status: "expired", ...none }];
   }
   if (row.user_id && row.code_hash && row.code_hash === codeHash) {
-    if (codeState.heldUsers.has(row.user_id)) return [{ status: "held", user_id: null }];
+    if (codeState.heldUsers.has(row.user_id) || codeState.inflight.has(row.user_id)) {
+      return [{ status: "held", ...none }];
+    }
     row.consumed_at = new Date().toISOString();
-    return [{ status: "ok", user_id: row.user_id }];
+    const attemptId = randomUUID();
+    codeState.inflight.set(row.user_id, attemptId);
+    return [{ status: "ok", user_id: row.user_id, attempt_id: attemptId }];
   }
   row.attempts += 1;
   if (row.attempts >= MAX_ATTEMPTS) {
     row.locked_at = new Date().toISOString();
-    return [{ status: "locked", user_id: null }];
+    if (row.user_id) {
+      codeState.audits.push({
+        company_id: companyId,
+        p_action: "auth.password_reset.lockout",
+        p_entity_id: row.user_id,
+        p_after: { client_ip: clientIp },
+        p_result: "success",
+        p_error_code: null,
+      });
+    }
+    return [{ status: "locked", ...none }];
   }
-  return [{ status: "invalid", user_id: null }];
+  return [{ status: "invalid", ...none }];
+}
+
+/**
+ * يحذف حجز المستخدم إن كان لهذه المحاولة وحدها؛ true إن حُذف.
+ */
+function dropOwn(userId: string, attemptId: string): boolean {
+  if (codeState.inflight.get(userId) !== attemptId) return false;
+  codeState.inflight.delete(userId);
+  return true;
 }
 
 /**
  * يحاكي دوال SQL التي يستدعيها مسار الرمز.
  */
 function rpc(companyId: string, name: string, args: Record<string, unknown>) {
+  const userId = args.p_user_id as string;
+  const attemptId = args.p_attempt_id as string;
   switch (name) {
     case "reserve_password_reset_slot":
       return { data: reserve(args.p_kind as SlotKind, args.p_account_key as string), error: null };
@@ -226,7 +304,12 @@ function rpc(companyId: string, name: string, args: Record<string, unknown>) {
       return { data: null, error: null };
     case "consume_password_reset_code":
       return {
-        data: consume(companyId, args.p_id as string, args.p_code_hash as string),
+        data: consume(
+          companyId,
+          args.p_id as string,
+          args.p_code_hash as string,
+          (args.p_client_ip as string | null) ?? null,
+        ),
         error: null,
       };
     case "unconsume_password_reset_code": {
@@ -235,15 +318,21 @@ function rpc(companyId: string, name: string, args: Record<string, unknown>) {
       codeState.unconsumed.push(args.p_id as string);
       return { data: null, error: null };
     }
-    case "release_password_reset_inflight":
-      codeState.released.push({
-        userId: args.p_user_id as string,
-        ownerId: args.p_owner_id as string,
-      });
-      return { data: null, error: null };
-    case "record_password_reset_success":
-      codeState.succeeded.push(args.p_user_id as string);
-      return { data: null, error: null };
+    case "finalize_password_reset": {
+      const owned = dropOwn(userId, attemptId);
+      if (owned) codeState.finalized.push({ userId, attemptId });
+      return { data: owned, error: null };
+    }
+    case "release_password_reset_inflight": {
+      const owned = dropOwn(userId, attemptId);
+      if (owned) codeState.released.push({ userId, attemptId });
+      return { data: owned, error: null };
+    }
+    case "record_password_reset_ambiguous": {
+      const owned = dropOwn(userId, attemptId);
+      if (owned) codeState.heldUsers.add(userId);
+      return { data: owned, error: null };
+    }
     default:
       return { data: null, error: { message: `unexpected rpc ${name}` } };
   }

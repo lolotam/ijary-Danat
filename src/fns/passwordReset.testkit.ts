@@ -97,10 +97,16 @@ export const resetState = {
   }>,
   /** مستخدمون في مهلة انتظار بعد نتيجة غير محسومة (D7). */
   heldUsers: new Set<string>(),
-  /** مستخدمون سُجِّل لهم نجاح إعادة التعيين. */
-  succeeded: [] as string[],
-  /** كل تحرير لحجز «قيد التنفيذ»، بالمستخدم والمالك. */
-  released: [] as Array<{ userId: string; ownerId: string }>,
+  /** حجز «قيد التنفيذ» القائم لكل مستخدم: معرّف المحاولة التي تملكه. */
+  inflight: new Map<string, string>(),
+  /** كل إنهاء ناجح (إبطال ثم تحرير)، بالمستخدم والمحاولة. */
+  finalized: [] as Array<{ userId: string; attemptId: string }>,
+  /** كل تحرير لحجز «قيد التنفيذ»، بالمستخدم والمحاولة. */
+  released: [] as Array<{ userId: string; attemptId: string }>,
+  /** دوال RPC تُرجع خطأً عمداً لاختبار مسارات الفشل. */
+  failingRpcs: new Set<string>(),
+  /** ترتيب استدعاءات الحجز وGoTrue، لاختبار أن الإبطال يسبق التحرير والجلسات. */
+  calls: [] as string[],
   /** مستخدمون أُبطلت روابطهم ورموزهم المفتوحة بعد تغيير كلمة المرور. */
   revokedFor: [] as string[],
 };
@@ -295,25 +301,67 @@ function fakeTable(table: string, companyId: string) {
 function consumeToken(
   companyId: string,
   tokenHash: string,
-): Array<{ status: string; user_id: string | null; token_id: string | null }> {
+): Array<{
+  status: string;
+  user_id: string | null;
+  token_id: string | null;
+  attempt_id: string | null;
+}> {
+  const none = { user_id: null, token_id: null, attempt_id: null };
   const token = resetState.tokens.find(
     (row) => row.company_id === companyId && row.token_hash === tokenHash,
   );
-  if (!token) return [{ status: "invalid", user_id: null, token_id: null }];
-  if (resetState.heldUsers.has(token.user_id)) {
-    return [{ status: "held", user_id: null, token_id: null }];
-  }
-  if (token.used_at) return [{ status: "consumed", user_id: null, token_id: null }];
-  if (token.expires_at <= new Date().toISOString()) {
-    return [{ status: "expired", user_id: null, token_id: null }];
-  }
+  if (!token) return [{ status: "invalid", ...none }];
+  if (isHeld(token.user_id)) return [{ status: "held", ...none }];
+  if (token.used_at) return [{ status: "consumed", ...none }];
+  if (token.expires_at <= new Date().toISOString()) return [{ status: "expired", ...none }];
   const now = new Date().toISOString();
   for (const row of resetState.tokens) {
     if (row.company_id === companyId && row.user_id === token.user_id && !row.used_at) {
       row.used_at = now;
     }
   }
-  return [{ status: "ok", user_id: token.user_id, token_id: token.id }];
+  return [
+    { status: "ok", user_id: token.user_id, token_id: token.id, attempt_id: begin(token.user_id) },
+  ];
+}
+
+/**
+ * يخبر هل للمستخدم حجز قائم أو فترة انتظار، كما يفعل `password_reset_held`.
+ */
+function isHeld(userId: string): boolean {
+  return resetState.heldUsers.has(userId) || resetState.inflight.has(userId);
+}
+
+/**
+ * يبدأ محاولة جديدة بمعرّف جديد ويحجز بها المستخدم، كما يفعل `begin_password_reset_inflight`.
+ */
+function begin(userId: string): string {
+  const attemptId = crypto.randomUUID();
+  resetState.inflight.set(userId, attemptId);
+  return attemptId;
+}
+
+/**
+ * يحذف حجز المستخدم إن كان لهذه المحاولة وحدها؛ true إن حُذف.
+ */
+function dropOwn(userId: string, attemptId: string): boolean {
+  if (resetState.inflight.get(userId) !== attemptId) return false;
+  resetState.inflight.delete(userId);
+  return true;
+}
+
+/**
+ * يُبطل روابط المستخدم المفتوحة في الشركة، كما يفعل `revoke_password_reset_credentials`.
+ */
+function revokeOpen(companyId: string, userId: string): void {
+  const now = new Date().toISOString();
+  for (const row of resetState.tokens) {
+    if (row.company_id === companyId && row.user_id === userId && !row.used_at) {
+      row.expires_at = now;
+    }
+  }
+  resetState.revokedFor.push(userId);
 }
 
 /**
@@ -323,6 +371,33 @@ function fakeClient(companyId: string) {
   return {
     from: (table: string) => fakeTable(table, companyId),
     rpc: async (name: string, args: Record<string, unknown>) => {
+      if (resetState.failingRpcs.has(name)) {
+        return { data: null, error: { message: `${name} failed` } };
+      }
+      const userId = String(args.p_user_id);
+      const attemptId = String(args.p_attempt_id);
+      if (name === "reserve_password_write") {
+        resetState.calls.push(name);
+        return { data: isHeld(userId) ? null : begin(userId), error: null };
+      }
+      if (name === "finalize_password_reset") {
+        resetState.calls.push(name);
+        revokeOpen(companyId, userId);
+        if (dropOwn(userId, attemptId)) resetState.finalized.push({ userId, attemptId });
+        return { data: true, error: null };
+      }
+      if (name === "release_password_reset_inflight") {
+        resetState.calls.push(name);
+        const freed = dropOwn(userId, attemptId);
+        if (freed) resetState.released.push({ userId, attemptId });
+        return { data: freed, error: null };
+      }
+      if (name === "record_password_reset_ambiguous") {
+        resetState.calls.push(name);
+        const held = dropOwn(userId, attemptId);
+        if (held) resetState.heldUsers.add(userId);
+        return { data: held, error: null };
+      }
       if (name === "find_profiles_by_phone_digits") {
         const digits = String(args._digits ?? "");
         const rows = resetState.profiles
@@ -345,37 +420,12 @@ function fakeClient(companyId: string) {
       if (name === "consume_password_reset_token") {
         return { data: consumeToken(companyId, String(args.p_token_hash)), error: null };
       }
-      if (name === "record_password_reset_success") {
-        resetState.succeeded.push(String(args.p_user_id));
-        return { data: null, error: null };
-      }
-      if (name === "release_password_reset_inflight") {
-        resetState.released.push({
-          userId: String(args.p_user_id),
-          ownerId: String(args.p_owner_id),
-        });
-        return { data: null, error: null };
-      }
       if (name === "unconsume_password_reset_token") {
         const token = resetState.tokens.find(
           (row) => row.company_id === companyId && row.id === args.p_token_id && row.used_at,
         );
         if (token) token.used_at = null;
         return { data: Boolean(token), error: null };
-      }
-      if (name === "revoke_password_reset_credentials") {
-        const now = new Date().toISOString();
-        for (const row of resetState.tokens) {
-          if (row.company_id === companyId && row.user_id === args.p_user_id && !row.used_at) {
-            row.expires_at = now;
-          }
-        }
-        resetState.revokedFor.push(String(args.p_user_id));
-        return { data: null, error: null };
-      }
-      if (name === "record_password_reset_ambiguous") {
-        resetState.heldUsers.add(String(args.p_user_id));
-        return { data: null, error: null };
       }
       if (name === "write_audit") {
         resetState.audits.push({
@@ -448,8 +498,14 @@ export function requestCompanyModule() {
  */
 export function authAdminModule() {
   return {
-    updateAuthUserById: resetBoundary.updateAuthUserById,
-    signOutAuthUser: resetBoundary.signOutAuthUser,
+    updateAuthUserById: (...args: unknown[]) => {
+      resetState.calls.push("updateAuthUserById");
+      return resetBoundary.updateAuthUserById(...args);
+    },
+    signOutAuthUser: (...args: unknown[]) => {
+      resetState.calls.push("signOutAuthUser");
+      return resetBoundary.signOutAuthUser(...args);
+    },
   };
 }
 
@@ -495,8 +551,11 @@ export function resetFixtures() {
   resetState.jobs = [];
   resetState.audits = [];
   resetState.heldUsers = new Set();
-  resetState.succeeded = [];
+  resetState.inflight = new Map();
+  resetState.finalized = [];
   resetState.released = [];
+  resetState.failingRpcs = new Set();
+  resetState.calls = [];
   resetState.revokedFor = [];
   process.env.SUPABASE_URL = "http://localhost:54321";
   process.env.SUPABASE_ANON_KEY = "anon-test-key";

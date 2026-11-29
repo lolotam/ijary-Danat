@@ -360,11 +360,14 @@ tests assert that this function is the only `public` function that deletes from
   signed-in changes (the renter portal's `src/fns/changeOwnPassword.ts` and
   the staff `changeOwnPassword` in `src/fns/passwordReset.ts`), a staff edit that sets a password (`updateAppUser`),
   the super admin's reset of a company user (`platformResetPassword`), and,
-  for super admins, `changePlatformPassword` and the platform code reset.
-  Company paths call `revoke_password_reset_credentials` and platform paths
-  `revoke_platform_password_reset_codes`; each runs under the per-user lock
-  and logs a `reset` event, so an earlier consume can never be reopened after
-  the change.
+  for super admins, `changePlatformAdminPassword` and the platform code reset.
+  Company paths call `finalize_password_reset` and platform paths
+  `finalize_platform_password_reset` right after GoTrue accepts the password.
+  Each finalize first revokes (`revoke_password_reset_credentials` /
+  `revoke_platform_password_reset_codes`, under the per-user lock, logging a
+  `reset` event so an earlier consume can never be reopened after the change),
+  then releases only its own attempt's reservation, in one transaction. The
+  revoke runs even when the caller outlived its reservation.
 - **D7 (B5).** Confirm order: per-user `pg_advisory_xact_lock` on the user
   id (shared by the code flow and `confirmPasswordReset`, so two confirmations
   for one user never run their password updates concurrently) → atomic consume
@@ -388,16 +391,44 @@ tests assert that this function is the only `public` function that deletes from
   ends with the consume's transaction, before the GoTrue call, so it cannot
   serialize two password updates on its own. Each successful consume (code or
   link) therefore also writes one `password_reset_inflight` row per user
-  (`platform_password_reset_inflight` for super admins), owned by the request
-  or token id. While that row is live every other consume of the user returns
-  `held`. The owner releases it after a success or after a definitive
-  rejection (where the link is reopened too, by
-  `unconsume_password_reset_token`); an ambiguous outcome replaces it with the
-  2-minute hold. If the process dies in between, the row expires on its own
-  after `password_reset_inflight_ttl()` (60 s, above the 10 s GoTrue timeout;
-  a SQL test ties the two). Every consume also rechecks the account at the
-  moment of use — an active company profile, or an active `platform_admins`
-  row — and the send step rechecks it before delivering.
+  (`platform_password_reset_inflight` for super admins), owned by a fresh
+  attempt uuid that the consume returns (`attempt_id`); a code or link
+  reopened and consumed again gets a new one, so a delayed release of the
+  first attempt never touches the second. **Every** password writer reserves
+  the same row before writing: the signed-in changes, `updateAppUser` and
+  `platformResetPassword` call `reserve_password_write`, and
+  `changePlatformAdminPassword` calls `reserve_platform_password_write`. While the
+  row is live (or a hold is), every consume returns `held` and every reserve
+  returns null, which the app answers with `PASSWORD_WRITE_BUSY` before
+  writing anything. After a definitive rejection the attempt releases its
+  own row (the link or code is reopened too); an ambiguous outcome first
+  turns its own row into the 2-minute hold, then audits; neither touches a
+  row a newer attempt owns. If the process dies in between, the row expires
+  on its own after `password_reset_inflight_ttl()` (60 s). Every consume also
+  rechecks the account at the moment of use — an active company profile, or
+  an active `platform_admins` row — and the send step rechecks it before
+  delivering.
+  Amended in PR B review — database write fence: a timed-out request does
+  not stop GoTrue committing, so the reservation row also carries a write
+  permit (`write_permit_until`, `password_write_permit_ttl()` = 30 s). The
+  `guard_password_write` trigger (BEFORE UPDATE on `auth.users`, only when
+  `encrypted_password` changes) lets the change through only on a live permit
+  of that user and consumes the permit in the same statement; otherwise it
+  raises `PASSWORD_WRITE_NOT_PERMITTED`, GoTrue answers 5xx and the attempt
+  reads ambiguous. A released or ambiguous attempt has no permit left, so its
+  late write cannot land. A SQL test orders the bounds: GoTrue timeout (10 s)
+  < permit (30 s) < reservation (60 s). Residual case: GoTrue writes carry no
+  attempt id, so a write delayed past its own permit can still use a newer
+  attempt's permit; that newer attempt's own write then fails as ambiguous,
+  and a completed reset is never overwritten.
+  Amended in PR B review — finalize order after GoTrue accepts: finalize
+  (revoke, then release its own reservation) → session sign-out → the
+  `must_change_password` flag → audit. A failed finalize, sign-out or flag
+  write logs a fixed code (`CREDENTIAL_REVOKE_FAILED`,
+  `SESSION_REVOKE_FAILED`, `FLAG_CLEAR_FAILED`) and sets `cleanup_failed`;
+  the later steps still run. `platformResetPassword` returns the temporary
+  password with the fixed warning `RESET_CLEANUP_FAILED` in that case, and
+  its second session sweep runs even if the revocation threw.
 - **D8 (C3).** `company_subscriptions` has an immutability trigger raising on
   DELETE. Every `BEFORE DELETE` guard on a company-scoped table is inventoried;
   each allows the delete only when the transaction-local setting

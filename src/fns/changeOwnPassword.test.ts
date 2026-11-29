@@ -9,7 +9,12 @@ const mocks = vi.hoisted(() => {
       handler: null as unknown as (input: { data: unknown; context: unknown }) => Promise<unknown>,
     },
   );
-  return { serverFunction, updateUserById: vi.fn(), companyRpc: vi.fn() };
+  return {
+    serverFunction,
+    updateUserById: vi.fn(),
+    companyRpc: vi.fn(),
+    profile: null as { company_id: string } | null,
+  };
 });
 
 vi.mock("@tanstack/react-start", () => ({
@@ -33,6 +38,19 @@ vi.mock("@/company/requestCompany.server", () => ({
 }));
 vi.mock("@/company/companyClient.server", () => ({
   companyClient: (companyId: string) => ({
+    from: () => {
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () => ({
+          data: mocks.profile
+            ? { ...mocks.profile, must_change_password: false, email: null, username: "r" }
+            : null,
+          error: null,
+        }),
+      };
+      return chain;
+    },
     rpc: (name: string, args: unknown) => mocks.companyRpc(companyId, name, args),
   }),
 }));
@@ -41,6 +59,7 @@ import { changeOwnPassword } from "./changeOwnPassword";
 
 const USER = "11111111-1111-1111-1111-111111111111";
 const COMPANY = "33333333-3333-4333-8333-333333333333";
+const ATTEMPT = "44444444-4444-4444-8444-444444444444";
 
 /**
  * يضبط سياق الطلب الذي يمرّره وسيط المصادقة إلى الدالة.
@@ -49,21 +68,37 @@ function signedInAs(claims: Record<string, unknown>) {
   mocks.serverFunction.context = { userId: USER, claims };
 }
 
+/**
+ * أسماء دوال RPC التي استُدعيت بالترتيب.
+ */
+function rpcNames(): string[] {
+  return mocks.companyRpc.mock.calls.map(([, name]) => name as string);
+}
+
 describe("changeOwnPassword (T201 F1)", () => {
   beforeEach(() => {
+    mocks.profile = { company_id: COMPANY };
     mocks.updateUserById.mockReset().mockResolvedValue({ data: {}, error: null });
-    mocks.companyRpc.mockReset().mockResolvedValue({ data: null, error: null });
+    mocks.companyRpc
+      .mockReset()
+      .mockImplementation(async (_company: string, name: string) =>
+        name === "reserve_password_write"
+          ? { data: ATTEMPT, error: null }
+          : { data: true, error: null },
+      );
   });
 
-  it("changes the signed-in user's own password through the admin path", async () => {
+  it("changes the signed-in user's own password under a reservation, then finalizes", async () => {
     signedInAs({ sub: USER });
 
     await expect(changeOwnPassword({ data: { password: "new-password-1" } })).resolves.toEqual({
       ok: true,
     });
     expect(mocks.updateUserById).toHaveBeenCalledWith(USER, { password: "new-password-1" });
-    expect(mocks.companyRpc).toHaveBeenCalledWith(COMPANY, "revoke_password_reset_credentials", {
+    expect(rpcNames()).toEqual(["reserve_password_write", "finalize_password_reset"]);
+    expect(mocks.companyRpc).toHaveBeenCalledWith(COMPANY, "finalize_password_reset", {
       p_user_id: USER,
+      p_attempt_id: ATTEMPT,
     });
   });
 
@@ -76,13 +111,38 @@ describe("changeOwnPassword (T201 F1)", () => {
     expect(mocks.updateUserById).not.toHaveBeenCalled();
   });
 
-  it("surfaces a GoTrue refusal instead of reporting success", async () => {
+  it("refuses an account outside the request company before any write", async () => {
     signedInAs({ sub: USER });
-    mocks.updateUserById.mockResolvedValue({ data: null, error: { message: "weak password" } });
+    mocks.profile = { company_id: "55555555-5555-4555-8555-555555555555" };
+
+    await expect(changeOwnPassword({ data: { password: "new-password-1" } })).rejects.toThrow(
+      "Unauthorized",
+    );
+    expect(mocks.companyRpc).not.toHaveBeenCalled();
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
+  });
+
+  it("answers PASSWORD_WRITE_BUSY while a recovery of the account is in flight", async () => {
+    signedInAs({ sub: USER });
+    mocks.companyRpc.mockResolvedValue({ data: null, error: null });
+
+    await expect(changeOwnPassword({ data: { password: "new-password-1" } })).resolves.toEqual({
+      ok: false,
+      error: "PASSWORD_WRITE_BUSY",
+    });
+    expect(mocks.updateUserById).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a GoTrue refusal and releases its own reservation", async () => {
+    signedInAs({ sub: USER });
+    mocks.updateUserById.mockResolvedValue({
+      data: null,
+      error: { message: "weak password", status: 422 },
+    });
 
     await expect(changeOwnPassword({ data: { password: "new-password-1" } })).rejects.toThrow(
       "weak password",
     );
-    expect(mocks.companyRpc).not.toHaveBeenCalled();
+    expect(rpcNames()).toEqual(["reserve_password_write", "release_password_reset_inflight"]);
   });
 });

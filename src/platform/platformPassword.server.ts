@@ -17,16 +17,15 @@ export async function readPlatformAdminEmail(userId: string): Promise<string> {
 }
 
 /**
- * يحدّث كلمة مرور مشرف المنصة في GoTrue دون المساس بحقل البريد الإلكتروني.
+ * يطلب من GoTrue تحديث كلمة مرور مشرف المنصة دون المساس بحقل البريد، ويعيد ردّه كما هو.
  *
  * Never calls `updateAuthUserById`, because that helper overwrites `email`
  * with a synthetic address and would lock a super admin out of their panel.
+ * The answer is returned, not thrown, so `writePasswordUnderReservation`
+ * classifies it (ok, definitive refusal, ambiguous) like every other writer.
  */
-export async function updatePlatformAdminPassword(userId: string, password: string): Promise<void> {
-  const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password });
-  if (error) {
-    throw new Error(error.message);
-  }
+export function updatePlatformAdminPassword(userId: string, password: string) {
+  return supabaseAdmin.auth.admin.updateUserById(userId, { password });
 }
 
 /**
@@ -65,17 +64,4 @@ export async function verifyPlatformAdminPassword(
 
   await client.auth.signOut({ scope: "local" }).catch(() => undefined);
   return true;
-}
-
-/**
- * يُبطل كل طلبات استعادة كلمة مرور المشرف المفتوحة بعد أي تغيير لكلمة مروره.
- *
- * Called by the code reset and by the signed-in password change, so a code
- * issued before the change cannot set the password afterwards.
- */
-export async function revokeOpenPlatformResetCodes(userId: string): Promise<void> {
-  const { error } = await supabaseAdmin.rpc("revoke_platform_password_reset_codes", {
-    p_user_id: userId,
-  });
-  if (error) throw new Error(`revoke_platform_password_reset_codes failed: ${error.message}`);
 }

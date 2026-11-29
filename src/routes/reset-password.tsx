@@ -12,6 +12,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getHostSignInPath, type HostSignInPath } from "@/company/hostSignIn";
+import { PASSWORD_WRITE_BUSY } from "@/auth/passwordWriteCodes";
 import { changeOwnPassword, confirmPasswordReset, requestPasswordReset } from "@/fns/passwordReset";
 import { useI18n } from "@/i18n/provider";
 import { supabase } from "@/integrations/supabase/client";
@@ -144,6 +145,7 @@ function ResetPasswordPage() {
           }
           return t("passwordReset.invalidCurrentPassword");
         }
+        if (result.error === PASSWORD_WRITE_BUSY) return t("passwordReset.busy");
         return t("passwordReset.failed");
       }
       setPortalAccount(next === "/portal");

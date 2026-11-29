@@ -27,6 +27,7 @@ import { type UserWithRoles } from "@/hooks/useUsers";
 import { useUserTenants } from "@/hooks/useUserTenants";
 import { useI18n } from "@/i18n/provider";
 import type { AppRole } from "@/integrations/supabase/database.types";
+import { PASSWORD_WRITE_BUSY } from "@/auth/passwordWriteCodes";
 import { updateAppUser } from "@/fns/updateAppUser";
 import { extractErrorMessage } from "@/lib/extractErrorMessage";
 import { describeUserError } from "@/lib/userConflicts";
@@ -205,7 +206,11 @@ export function EditUserDialog({
     } catch (err) {
       // A duplicate username/email/mobile arrives tagged; it is shown in the
       // admin's language with the field to change, not as raw server text.
-      toast.error(describeUserError(extractErrorMessage(err), t));
+      // A recovery of the same account in flight refuses the password write.
+      const message = extractErrorMessage(err);
+      toast.error(
+        message === PASSWORD_WRITE_BUSY ? t("passwordReset.busy") : describeUserError(message, t),
+      );
     } finally {
       setPending(false);
     }

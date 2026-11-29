@@ -23,8 +23,9 @@
 --     log in the rolling windows and inserts the event, all in one call (D5).
 --     The visible send limit is keyed on the identifier hash for real and
 --     decoy requests alike; the per-user cap is a separate 'user_send' kind.
---   - `password_reset_inflight` holds one row per user while a consumed code
---     or link is waiting on the GoTrue password update (D7). A transaction
+--   - `password_reset_inflight` holds one row per user while any password
+--     write of that user is in flight: a consumed code or link, a signed-in
+--     change, or a password set by staff or a super admin (D7). A transaction
 --     advisory lock ends when the consume RPC commits, before that update
 --     runs; this row outlives it, so a request created and delivered while the
 --     first update is still in flight cannot race it. It carries its own
@@ -161,10 +162,15 @@ create policy password_reset_events_service_role_all on public.password_reset_ev
 create table if not exists public.password_reset_inflight (
   company_id     uuid not null references public.companies(id) on delete cascade,
   user_id        uuid not null,
-  -- The code request or link token whose consume took the reservation; only
-  -- that owner releases it, so a slow caller never frees a newer one.
+  -- A fresh attempt id minted by the call that took the reservation (never
+  -- the credential id, which a reopened code or link reuses); only that
+  -- attempt finalizes or releases it, so a slow caller never frees a newer one.
   owner_id       uuid not null,
   reserved_until timestamptz not null,
+  -- The password write permit of this attempt (D7, migration 350): while it
+  -- is live the `auth.users` guard lets exactly one password write of the
+  -- user through and clears it in the same statement. Null once used.
+  write_permit_until timestamptz,
   primary key (company_id, user_id),
   foreign key (company_id, user_id)
     references public.profiles (company_id, id) on delete cascade

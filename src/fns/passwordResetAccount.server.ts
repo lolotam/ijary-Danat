@@ -6,8 +6,8 @@ import { signOutAuthUser } from "@/platform/authAdmin.server";
 
 /**
  * أدوات الحساب المشتركة بين استعادة كلمة المرور بالرابط وبالرمز: حلّ المعرّف داخل
- * شركة المضيف، وإزالة وسم التغيير الإجباري، وإبطال روابط الاستعادة ورموزها المفتوحة،
- * والتنظيف بعد نجاح الاستعادة.
+ * شركة المضيف، وإزالة وسم التغيير الإجباري، وتدقيق النتيجة الغامضة، والتنظيف بعد
+ * نجاح الاستعادة.
  *
  * Moved out of `passwordReset.ts` so the code flow (`passwordResetCode.server.ts`)
  * resolves accounts and cleans up after a reset with exactly the same rules as
@@ -48,21 +48,39 @@ export async function resolveAccountId(
   return matches.length === 1 ? matches[0].id : null;
 }
 
+/** بيانات ملف المستخدم المطلوبة للتحقق من الشركة ووسم التغيير الإجباري. */
+export interface CallerProfile {
+  mustChangePassword: boolean;
+  email: string | null;
+  username: string | null;
+}
+
 /**
- * يُبطل كل روابط الاستعادة ورموزها المفتوحة لهذا المستخدم في شركة الطلب بعد تغيير كلمة مروره.
+ * يتحقق من انتماء المستخدم المسجَّل دخوله إلى شركة المضيف ويعيد وسم التغيير الإجباري ومعرّفاته.
  *
- * Open reset links and code requests die the moment a password actually
- * changes, whichever path changed it: a link or code issued before a forced
- * first-sign-in change must not still be able to set the password afterwards.
- * `revoke_password_reset_credentials` (migration 350) also logs a 'reset'
- * event, so an earlier consume can no longer be reopened.
+ * Reads `profiles.company_id` through the RLS-scoped `companyClient`; a bearer
+ * token belonging to another company returns no row and is refused with the
+ * same generic `Unauthorized` error as `requireSupabaseAuth`.
  */
-export async function revokeOpenResetCredentials(
+export async function assertProfileInCompany(
   db: SupabaseClient<Database>,
+  companyId: string,
   userId: string,
-): Promise<void> {
-  const { error } = await db.rpc("revoke_password_reset_credentials", { p_user_id: userId });
-  if (error) throw new Error(`revoke_password_reset_credentials failed: ${error.message}`);
+): Promise<CallerProfile> {
+  const { data, error } = await db
+    .from("profiles")
+    .select("company_id, must_change_password, email, username")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw new Error("profiles lookup failed: PROFILE_LOOKUP_FAILED");
+  if (!data || data.company_id !== companyId) {
+    throw new Error("Unauthorized");
+  }
+  return {
+    mustChangePassword: data.must_change_password,
+    email: data.email,
+    username: data.username,
+  };
 }
 
 /**
@@ -88,15 +106,13 @@ export async function clearMustChangePassword(
 }
 
 /**
- * يسجّل نتيجة غير محسومة لتحديث كلمة المرور ويفعّل مهلة الانتظار للمستخدم (D7).
+ * يدقّق نتيجة غير محسومة لتحديث كلمة المرور بعد أن سُجّلت فترة الانتظار (D7).
  *
- * GoTrue may still write the password after a timeout or a 5xx, so for the
- * next minutes every consume of this user with a valid code or link answers
- * `held` instead of letting it race the late write (a wrong code still answers
- * invalid, so the hold is no oracle). The audit row is written first:
- * if the hold itself fails, the ambiguous outcome is still on record.
+ * The hold itself is persisted first, by `writePasswordUnderReservation`
+ * (owner-checked, migration 348); this audit row only records it, so a slow
+ * or failed audit write can never delay or skip the hold.
  */
-export async function holdAmbiguousReset(
+export async function auditAmbiguousReset(
   db: SupabaseClient<Database>,
   userId: string,
   via: "email" | "whatsapp" | "link",
@@ -110,9 +126,7 @@ export async function holdAmbiguousReset(
     p_result: "failure",
     p_error_code: "PASSWORD_UPDATE_AMBIGUOUS",
   });
-  if (audit.error) console.error("ambiguous reset audit failed:", audit.error.message);
-  const held = await db.rpc("record_password_reset_ambiguous", { p_user_id: userId });
-  if (held.error) console.error("record_password_reset_ambiguous failed:", held.error.message);
+  if (audit.error) console.error("[password-reset] AMBIGUOUS_AUDIT_FAILED");
 }
 
 /** نتيجة التنظيف بعد الاستعادة: هل فشلت خطوة، ورابط المستأجر إن قُرئ. */
@@ -122,13 +136,12 @@ export interface ResetCleanup {
 }
 
 /**
- * ينهي الحساب بعد أن قبل GoTrue كلمة المرور الجديدة: الجلسات، ووسم التغيير الإجباري،
- * والروابط والرموز المفتوحة. لا يرمي أبداً.
+ * ينهي الحساب بعد أن قبل GoTrue كلمة المرور وبعد إنهاء الحجز: الجلسات ووسم التغيير
+ * الإجباري. لا يرمي أبداً.
  *
- * Shared by the code flow and the emailed-link flow. The password has already
- * changed, so a failed step must not turn the answer into an error (D7): each
- * step is tried, a failure is logged, and the caller audits the success with
- * `cleanup_failed: true`.
+ * Open links and codes are already revoked by the finalize RPC, which runs
+ * first; these two steps can no longer skip it. Each is tried, a failure is
+ * logged with a fixed code, and the caller audits with `cleanup_failed`.
  */
 export async function cleanUpAfterReset(
   db: SupabaseClient<Database>,
@@ -137,29 +150,25 @@ export async function cleanUpAfterReset(
   const result: ResetCleanup = { cleanupFailed: false, tenantId: null };
   const steps: Array<[string, () => Promise<void>]> = [
     [
-      "session revoke",
+      "SESSION_REVOKE_FAILED",
       async () => {
         const signedOut = await signOutAuthUser(userId);
-        if (signedOut.error) throw new Error(signedOut.error.message);
+        if (signedOut.error) throw new Error("sign-out failed");
       },
     ],
     [
-      "flag clear",
+      "FLAG_CLEAR_FAILED",
       async () => {
         result.tenantId = (await clearMustChangePassword(db, userId)).tenantId;
       },
     ],
-    ["credential revoke", () => revokeOpenResetCredentials(db, userId)],
   ];
-  for (const [label, step] of steps) {
+  for (const [code, step] of steps) {
     try {
       await step();
-    } catch (error) {
+    } catch {
       result.cleanupFailed = true;
-      console.error(
-        `[password-reset] ${label} after reset failed:`,
-        error instanceof Error ? error.message : String(error),
-      );
+      console.error(`[password-reset] ${code}`);
     }
   }
   return result;

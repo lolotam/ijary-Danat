@@ -38,6 +38,11 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // event for the company of the row they changed, and they own the row's
   // company — so the function names it instead of reading it from the session.
   "enqueue_job_for_company",
+  // Password write fence (D7, migration 350): a BEFORE UPDATE trigger on
+  // auth.users fired by GoTrue's own role, with no company context. It only
+  // clears the live write permit of the row's own user (user ids are global)
+  // and is executable by no API role.
+  "guard_password_write",
 ]);
 
 interface DefinerRow {

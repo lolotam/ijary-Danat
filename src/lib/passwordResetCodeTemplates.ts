@@ -45,6 +45,26 @@ export function singleLineSenderName(name: string): string {
   return name.replace(/\s+/gu, " ").trim();
 }
 
+/** أقصى طول لاسم المُرسِل في رسالة الرمز، وهو نفس حد خانة الاسم في فحص الصدى أدناه. */
+export const SENDER_NAME_MAX_LENGTH = 200;
+
+/** الاسم الثابت الذي يُستخدم حين يكون اسم المُرسِل فارغاً بعد التنظيف. */
+export const SENDER_NAME_FALLBACK = "IJARY";
+
+/**
+ * يُرجع اسم المُرسِل سطراً واحداً بطول 1 إلى 200 حرف: يقصّ الطويل ويستبدل الفارغ بالاسم الثابت.
+ *
+ * The echo check matches the name slot with `.{1,200}`, so a longer name, or
+ * an empty one, would build a text the check misses and the code would be
+ * stored unredacted in the WhatsApp inbox. Length counts code points, the
+ * same unit as the `u`-flag regex.
+ */
+export function boundedSenderName(name: string): string {
+  const single = singleLineSenderName(name);
+  const cut = Array.from(single).slice(0, SENDER_NAME_MAX_LENGTH).join("").trim();
+  return cut || SENDER_NAME_FALLBACK;
+}
+
 /** بريد الرمز الجاهز للإرسال. */
 export interface ResetCodeEmail {
   subject: string;
@@ -61,7 +81,7 @@ export interface ResetCodeEmail {
  */
 export function passwordResetCodeEmail(input: ResetCodeMessageInput): ResetCodeEmail {
   const { locale, code } = input;
-  const senderName = singleLineSenderName(input.senderName);
+  const senderName = boundedSenderName(input.senderName);
   const isAr = locale === "ar";
   const subject = isAr ? "رمز إعادة تعيين كلمة المرور" : "Your password reset code";
   const name = escapeHtml(senderName);
@@ -88,7 +108,7 @@ export function passwordResetCodeEmail(input: ResetCodeMessageInput): ResetCodeE
  */
 export function passwordResetCodeWhatsApp(input: ResetCodeMessageInput): string {
   const { locale, code } = input;
-  const senderName = singleLineSenderName(input.senderName);
+  const senderName = boundedSenderName(input.senderName);
   return locale === "ar"
     ? `${RESET_CODE_WHATSAPP_PREFIX.ar} ${senderName}: ${code}. صالح لمدة ${RESET_CODE_TTL_MINUTES} دقائق. لا تشاركه مع أحد.`
     : `${RESET_CODE_WHATSAPP_PREFIX.en} ${senderName}: ${code}. Valid for ${RESET_CODE_TTL_MINUTES} minutes. Do not share it with anyone.`;
@@ -102,7 +122,10 @@ export function passwordResetCodeWhatsApp(input: ResetCodeMessageInput): string 
  * builder above produces keeps ordinary chats untouched. The name slot is
  * bounded so a long chat that merely starts with the prefix is not matched.
  */
-const RESET_CODE_AFTER_PREFIX = /^ .{1,200}?: \d{6}(?!\d)/u;
+const RESET_CODE_AFTER_PREFIX = new RegExp(
+  String.raw`^ .{1,${SENDER_NAME_MAX_LENGTH}}?: \d{6}(?!\d)`,
+  "u",
+);
 
 /**
  * يخبر هل النص رسالة رمز استعادة، ليُحجب صداها قبل تخزينه في صندوق واتساب (D2).

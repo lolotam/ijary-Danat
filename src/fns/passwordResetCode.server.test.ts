@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RESET_RESPONSE_FLOOR_MS, type FloorClock } from "@/auth/passwordResetCode.server";
+import { RESET_RESPONSE_FLOOR_MS } from "@/auth/passwordResetCode.server";
 import {
+  ACCOUNT,
+  BOTH_CHANNELS,
   codeState,
+  COMPANY,
   exhaustSlots,
   fakeCompanyClient,
+  frozenClock,
+  OTHER_COMPANY,
   resetCodeState,
+  USER_ID,
 } from "@/fns/passwordResetCode.testkit";
 
 const mocks = vi.hoisted(() => ({
@@ -17,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   sendResetCodeWhatsApp: vi.fn(),
   updateAuthUserById: vi.fn(),
   cleanUpAfterReset: vi.fn(),
-  holdAmbiguousReset: vi.fn(),
+  auditAmbiguousReset: vi.fn(),
 }));
 
 vi.mock("@/company/companyClient.server", () => ({
@@ -37,7 +43,7 @@ vi.mock("@/fns/passwordResetSenders.server", () => ({
 }));
 vi.mock("@/fns/passwordResetAccount.server", () => ({
   cleanUpAfterReset: mocks.cleanUpAfterReset,
-  holdAmbiguousReset: mocks.holdAmbiguousReset,
+  auditAmbiguousReset: mocks.auditAmbiguousReset,
 }));
 vi.mock("@/platform/authAdmin.server", () => ({
   updateAuthUserById: mocks.updateAuthUserById,
@@ -49,37 +55,14 @@ vi.mock("@/fns/publicBranding.server", () => ({
 const { confirmResetCode, sendResetCode, startResetCode } =
   await import("@/fns/passwordResetCode.server");
 
-const COMPANY = {
-  id: "11111111-1111-4111-8111-111111111111",
-  slug: "danat",
-  status: "active" as const,
-  host: "danat.localhost",
-};
-const OTHER_COMPANY = { ...COMPANY, id: "22222222-2222-4222-8222-222222222222", slug: "other" };
-const USER_ID = "33333333-3333-4333-8333-333333333333";
-const ACCOUNT = { id: USER_ID, email: "owner@danat.com", phone: "51234567", locale: "ar" as const };
-const BOTH_CHANNELS = { email: true, whatsapp: { provider: "evolution_api", instanceName: "i1" } };
-
 let slept: number[];
 let logged: string[];
-
-/**
- * يبني ساعة لا يمضي فيها وقت، فيكون كل انتظار هو الحدّ الأدنى كاملاً.
- */
-function frozenClock(): FloorClock {
-  return {
-    now: () => 0,
-    sleep: async (ms) => {
-      slept.push(ms);
-    },
-  };
-}
 
 /**
  * يبني سياق طلب على مضيف الشركة المعطاة.
  */
 function contextFor(company = COMPANY) {
-  return { company, clientIp: "203.0.113.9", clock: frozenClock() };
+  return { company, clientIp: "203.0.113.9", clock: frozenClock((ms) => slept.push(ms)) };
 }
 
 /**
@@ -392,6 +375,45 @@ describe("sendResetCode", () => {
   });
 });
 
+describe("skipped and decoy claims", () => {
+  it("keeps the earlier code verifiable when a resend is skipped past the hidden cap", async () => {
+    const { requestId, code } = await issueRealCode();
+    const before = { ...codeState.rows[0] };
+    exhaustSlots("user_send", USER_ID);
+
+    await sendResetCode(contextFor(), { requestId, channel: "whatsapp" });
+
+    expect(codeState.rows[0]).toMatchObject({
+      code_hash: before.code_hash,
+      channel: before.channel,
+      expires_at: before.expires_at,
+      sends: before.sends + 1,
+    });
+    const result = await confirmResetCode(contextFor(), {
+      requestId,
+      code,
+      newPassword: "N3w-passw0rd",
+    });
+    expect(result).toEqual({ ok: true, portalAccount: false });
+  });
+
+  it("answers a decoy whose claim fails with the same acknowledgement, logged by code", async () => {
+    const ghost = await startResetCode(contextFor(), { identifier: "ghost", audience: "staff" });
+    if (!ghost.ok) throw new Error("start failed");
+    codeState.failUpdates = true;
+    slept = [];
+
+    const result = await sendResetCode(contextFor(), {
+      requestId: ghost.requestId,
+      channel: "email",
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(slept).toEqual([RESET_RESPONSE_FLOOR_MS]);
+    expect(logged).toContain("[password-reset] send failed: DELIVERY_TASK_FAILED");
+  });
+});
+
 describe("confirmResetCode", () => {
   it("sets the new password, frees the reservation, then cleans the account up", async () => {
     const { requestId, code } = await issueRealCode();
@@ -404,9 +426,9 @@ describe("confirmResetCode", () => {
 
     expect(result).toEqual({ ok: true, portalAccount: false });
     expect(mocks.updateAuthUserById).toHaveBeenCalledWith(USER_ID, { password: "N3w-passw0rd" });
-    expect(codeState.released).toEqual([{ userId: USER_ID, ownerId: requestId }]);
+    expect(codeState.finalized).toEqual([{ userId: USER_ID, attemptId: expect.any(String) }]);
+    expect(codeState.inflight.size).toBe(0);
     expect(mocks.cleanUpAfterReset).toHaveBeenCalledWith(expect.anything(), USER_ID);
-    expect(codeState.succeeded).toEqual([USER_ID]);
     expect(codeState.audits.at(-1)).toMatchObject({
       p_action: "auth.password_reset.success",
       p_after: { via: "email", client_ip: "203.0.113.9" },
@@ -459,8 +481,12 @@ describe("confirmResetCode", () => {
       await confirmResetCode(contextFor(), { requestId, code: "000000", newPassword: "N3w-pass" });
     }
 
+    // The lockout audit is written inside the consume RPC (migration 348);
+    // the handler must not add a second row of its own.
     const lockouts = codeState.audits.filter((a) => a.p_action === "auth.password_reset.lockout");
-    expect(lockouts).toHaveLength(1);
+    expect(lockouts).toEqual([
+      expect.objectContaining({ p_entity_id: USER_ID, p_after: { client_ip: "203.0.113.9" } }),
+    ]);
   });
 
   it("maps a held account to the try-again-later error", async () => {
@@ -502,7 +528,8 @@ describe("confirmResetCode", () => {
     expect(result).toEqual({ ok: false, error: "RESET_PASSWORD_REJECTED" });
     expect(codeState.unconsumed).toEqual([requestId]);
     expect(codeState.rows[0].consumed_at).toBeNull();
-    expect(codeState.released).toEqual([{ userId: USER_ID, ownerId: requestId }]);
+    expect(codeState.released).toEqual([{ userId: USER_ID, attemptId: expect.any(String) }]);
+    expect(codeState.finalized).toEqual([]);
   });
 
   it("keeps the code spent and holds the account on an ambiguous outcome", async () => {
@@ -516,9 +543,11 @@ describe("confirmResetCode", () => {
     });
 
     expect(result).toEqual({ ok: false, error: "RESET_FAILED" });
-    expect(mocks.holdAmbiguousReset).toHaveBeenCalledWith(expect.anything(), USER_ID, "email");
+    expect(codeState.heldUsers.has(USER_ID)).toBe(true);
+    expect(mocks.auditAmbiguousReset).toHaveBeenCalledWith(expect.anything(), USER_ID, "email");
     expect(codeState.unconsumed).toEqual([]);
     expect(codeState.released).toEqual([]);
+    expect(codeState.finalized).toEqual([]);
     expect(mocks.cleanUpAfterReset).not.toHaveBeenCalled();
   });
 

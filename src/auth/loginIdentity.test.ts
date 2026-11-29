@@ -84,17 +84,32 @@ describe("classifyIdentifier", () => {
 });
 
 describe("kuwaitE164", () => {
-  test.each(["51234567", "+965 5123 4567", "00965-51234567", "965 51234567"])(
-    "normalizes %s to +96551234567",
-    (input) => {
-      expect(kuwaitE164(input)).toBe("+96551234567");
-    },
-  );
+  test.each([
+    ["51234567", "bare 8 digits"],
+    ["+965 5123 4567", "+965 with spaces"],
+    ["00965-51234567", "00965 with a dash"],
+    ["965 51234567", "965 without +"],
+    ["(965) 5123.4567", "parentheses and a dot"],
+    ["  +96551234567  ", "surrounding whitespace"],
+  ])("normalizes %s (%s) to +96551234567", (input) => {
+    expect(kuwaitE164(input)).toBe("+96551234567");
+  });
 
-  test.each(["1234567", "+44 7700 900123", "9655123456789", "", null])(
-    "refuses %s, which is not a Kuwaiti mobile",
-    (input) => {
-      expect(kuwaitE164(input)).toBeNull();
-    },
-  );
+  test.each([
+    ["1234567", "too few digits"],
+    ["9655123456789", "too many digits"],
+    ["+44 7700 900123", "another country"],
+    ["+1 234 567 89", "foreign + prefix totalling 8 national digits"],
+    ["0044 5123 4567", "foreign 00 prefix"],
+    ["+965 5123 456", "+965 with 7 digits"],
+    ["abc51234567", "letters before the number"],
+    ["5123x4567", "letter inside the number"],
+    ["5123/4567", "slash is not a separator"],
+    ["51+234567", "+ not at the start"],
+    ["5123	4567", "a tab is not a separator"],
+    ["", "empty"],
+    [null, "null"],
+  ])("refuses %s (%s)", (input: string | null, _label: string) => {
+    expect(kuwaitE164(input)).toBeNull();
+  });
 });

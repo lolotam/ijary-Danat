@@ -6,44 +6,16 @@ import { runAsCompanyService, seedTwoCompanies } from "@/db/isolation/twoCompani
 import {
   addPlatformAdmin,
   consumeAs,
+  consumeTokenAs,
   type ConsumeResult,
   insertCode,
   insertToken,
+  NO_ATTEMPT,
+  releaseAs,
 } from "@/db/passwordResetSql.testkit";
 import { actAs, actAsSuperuser, closePool, withRollback } from "@/db/testDb";
 
 afterAll(closePool);
-
-/**
- * يستهلك رابط الاستعادة بتجزئته بدور `company_service` ويعيد الحالة.
- */
-async function consumeTokenAs(
-  client: PoolClient,
-  companyId: string,
-  tokenHash: string,
-): Promise<string> {
-  return runAsCompanyService(client, companyId, async () => {
-    const { rows } = await client.query<{ status: string }>(
-      `select status from public.consume_password_reset_token($1)`,
-      [tokenHash],
-    );
-    return rows[0].status;
-  });
-}
-
-/**
- * يحرّر حجز «قيد التنفيذ» باسم مالكه بدور `company_service`، كما يفعل الخادم.
- */
-async function releaseAs(
-  client: PoolClient,
-  companyId: string,
-  userId: string,
-  ownerId: string,
-): Promise<void> {
-  await runAsCompanyService(client, companyId, () =>
-    client.query(`select public.release_password_reset_inflight($1, $2)`, [userId, ownerId]),
-  );
-}
 
 /**
  * ينشئ طلب رمز منصة صالحاً لعشر دقائق بصفة Superuser ويعيد معرّفه.
@@ -95,27 +67,28 @@ describe("the in-flight reservation (migration 348, D7)", () => {
 
       expect(await consumeAs(client, A.id, second, "good-hash")).toEqual({
         status: "held",
-        user_id: null,
+        ...NO_ATTEMPT,
       });
-      expect(await consumeTokenAs(client, A.id, "token-inflight")).toBe("held");
+      expect((await consumeTokenAs(client, A.id, "token-inflight")).status).toBe("held");
     });
   });
 
-  test("only its owner frees it; once freed the next consume passes", async () => {
+  test("only its attempt frees it; once freed the next consume passes", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const first = await insertCode(client, A.id, A.users.admin.id);
       const second = await insertCode(client, A.id, A.users.admin.id);
-      expect((await consumeAs(client, A.id, first, "good-hash")).status).toBe("ok");
+      const consumed = await consumeAs(client, A.id, first, "good-hash");
+      expect(consumed.status).toBe("ok");
       await client.query(
         `update public.password_reset_codes set consumed_at = null where id = $1`,
         [second],
       );
 
-      await releaseAs(client, A.id, A.users.admin.id, second);
+      expect(await releaseAs(client, A.id, A.users.admin.id, first)).toBe(false);
       expect((await consumeAs(client, A.id, second, "good-hash")).status).toBe("held");
 
-      await releaseAs(client, A.id, A.users.admin.id, first);
+      expect(await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id)).toBe(true);
       expect((await consumeAs(client, A.id, second, "good-hash")).status).toBe("ok");
     });
   });
@@ -168,7 +141,7 @@ describe("consume rechecks the request and the account (migrations 348-350)", ()
         [id],
       );
 
-      expect(result).toEqual({ status: "invalid", user_id: null });
+      expect(result).toEqual({ status: "invalid", ...NO_ATTEMPT });
       expect(rows[0].attempts).toBe(1);
     });
   });
@@ -184,9 +157,9 @@ describe("consume rechecks the request and the account (migrations 348-350)", ()
 
       expect(await consumeAs(client, A.id, id, "good-hash")).toEqual({
         status: "invalid",
-        user_id: null,
+        ...NO_ATTEMPT,
       });
-      expect(await consumeTokenAs(client, A.id, "token-inactive")).toBe("invalid");
+      expect((await consumeTokenAs(client, A.id, "token-inactive")).status).toBe("invalid");
     });
   });
 
@@ -203,11 +176,12 @@ describe("consume rechecks the request and the account (migrations 348-350)", ()
 
       expect(await consumePlatformAs(client, dropped, "good-hash")).toEqual({
         status: "invalid",
-        user_id: null,
+        ...NO_ATTEMPT,
       });
       expect(await consumePlatformAs(client, kept, "good-hash")).toEqual({
         status: "ok",
         user_id: A.users.admin.id,
+        attempt_id: expect.any(String),
       });
     });
   });
@@ -218,22 +192,20 @@ describe("link compensation and revoke after a password change (migration 350)",
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const token = await insertToken(client, A.id, A.users.admin.id, "token-reopen");
-      expect(await consumeTokenAs(client, A.id, "token-reopen")).toBe("ok");
+      const consumed = await consumeTokenAs(client, A.id, "token-reopen");
+      expect(consumed.status).toBe("ok");
 
       const reopened = await runAsCompanyService(client, A.id, async () => {
         const { rows } = await client.query<{ reopened: boolean }>(
           `select public.unconsume_password_reset_token($1) as reopened`,
           [token],
         );
-        await client.query(`select public.release_password_reset_inflight($1, $2)`, [
-          A.users.admin.id,
-          token,
-        ]);
         return rows[0].reopened;
       });
+      await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id);
 
       expect(reopened).toBe(true);
-      expect(await consumeTokenAs(client, A.id, "token-reopen")).toBe("ok");
+      expect((await consumeTokenAs(client, A.id, "token-reopen")).status).toBe("ok");
     });
   });
 
@@ -241,8 +213,9 @@ describe("link compensation and revoke after a password change (migration 350)",
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const used = await insertCode(client, A.id, A.users.admin.id);
-      expect((await consumeAs(client, A.id, used, "good-hash")).status).toBe("ok");
-      await releaseAs(client, A.id, A.users.admin.id, used);
+      const consumed = await consumeAs(client, A.id, used, "good-hash");
+      expect(consumed.status).toBe("ok");
+      await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id);
       const open = await insertCode(client, A.id, A.users.admin.id);
       await insertToken(client, A.id, A.users.admin.id, "token-revoked");
 
@@ -259,7 +232,7 @@ describe("link compensation and revoke after a password change (migration 350)",
 
       expect(reopened).toBe(false);
       expect((await consumeAs(client, A.id, open, "good-hash")).status).toBe("consumed");
-      expect(await consumeTokenAs(client, A.id, "token-revoked")).toBe("expired");
+      expect((await consumeTokenAs(client, A.id, "token-revoked")).status).toBe("expired");
     });
   });
 

@@ -2686,7 +2686,11 @@ export interface Database {
           p_patch: Json;
           p_actor_id: string;
         };
-        Returns: Database["public"]["Tables"]["companies"]["Row"];
+        /**
+         * `returns public.companies`: PostgREST may send a composite row as a
+         * one-element array, so it is typed as one and read with `.single()`.
+         */
+        Returns: Database["public"]["Tables"]["companies"]["Row"][];
       };
       /** Migration 346 — يستعيد شركة مؤرشفة ويكتب سجل تدقيقها في المعاملة نفسها؛ لـ service_role فقط. */
       platform_restore_company: {

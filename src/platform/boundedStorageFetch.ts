@@ -39,9 +39,12 @@ function isRemoval(input: RequestInfo | URL, init: RequestInit | undefined): boo
  * still be deleting and the attempt must stay open in the database. A
  * failed list or read changes no file, so it fails the operation without
  * keeping the attempt open. A request refused before it was sent is not
- * counted, since nothing reached Storage. The caller's own signal, from
- * `init` or else from a `Request` input (as `fetch` reads it), still cancels
- * the request: the budget signal is added to it, never put in its place.
+ * counted, since nothing reached Storage; that includes a caller signal
+ * already aborted before dispatch. The caller's own signal, from `init` or,
+ * only when `init.signal` is undefined, from a `Request` input (as `fetch`
+ * reads it), still cancels the request: the budget signal is added to it,
+ * never put in its place. An explicit `init.signal: null` leaves the budget
+ * signal alone.
  */
 export function createBoundedStorageFetch(
   deadline: number,
@@ -55,7 +58,12 @@ export function createBoundedStorageFetch(
     if (budget.signal.aborted || Date.now() >= deadline) {
       throw new Error(COMPANY_DELETION_ATTEMPT_EXPIRED);
     }
-    const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
+    // `fetch` reads the Request's signal only when `init.signal` is undefined;
+    // an explicit `null` there drops it, so only the budget applies.
+    const callerSignal =
+      init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : null;
+    // Already cancelled: never sent, so nothing reached Storage to confirm.
+    if (callerSignal?.aborted) throw callerSignal.reason;
     const signal = callerSignal ? AbortSignal.any([callerSignal, budget.signal]) : budget.signal;
     const removal = isRemoval(input, init);
     let response: Response;

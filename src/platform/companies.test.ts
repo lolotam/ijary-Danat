@@ -122,9 +122,23 @@ function installFakeDatabase(responses: Record<string, QueryOutcome> = {}): {
     return chain;
   });
 
-  mocks.rpc.mockImplementation(async (fn: string) => {
+  // Like PostgREST, a row-returning function answers with an array unless the
+  // call asks for one object with `.single()`.
+  mocks.rpc.mockImplementation((fn: string) => {
     const outcome = outcomeFor(fn);
-    return { data: outcome.data ?? null, error: outcome.error ?? null };
+    const answer = { data: outcome.data ?? null, error: outcome.error ?? null };
+    const single = () => {
+      if (answer.error || !Array.isArray(answer.data)) return Promise.resolve(answer);
+      return Promise.resolve(
+        answer.data.length === 1
+          ? { data: answer.data[0], error: null }
+          : {
+              data: null,
+              error: { message: "JSON object requested, multiple (or no) rows returned" },
+            },
+      );
+    };
+    return Object.assign(Promise.resolve(answer), { single: vi.fn(single) });
   });
 
   return { writes };
@@ -388,7 +402,7 @@ describe("the platform company operations", () => {
   describe("platformUpdateCompany", () => {
     it("sends only the edited fields, the loaded version and the admin to one database call", async () => {
       const { writes } = installFakeDatabase({
-        platform_update_company: { data: { ...COMPANY_ROW, name_en: "Acme Holding" } },
+        platform_update_company: { data: [{ ...COMPANY_ROW, name_en: "Acme Holding" }] },
       });
 
       const result = await platformUpdateCompany({
@@ -399,6 +413,8 @@ describe("the platform company operations", () => {
       });
 
       expect(result.nameEn).toBe("Acme Holding");
+      // The row comes back as PostgREST sends it, a one-row array; its version must survive.
+      expect(result.updatedAt).toBe(LOADED_VERSION);
       expect(mocks.rpc).toHaveBeenCalledWith("platform_update_company", {
         p_company_id: COMPANY_ID,
         p_expected_updated_at: LOADED_VERSION,
@@ -410,7 +426,7 @@ describe("the platform company operations", () => {
     });
 
     it("still sends a save with nothing to change, so the database checks its version", async () => {
-      installFakeDatabase({ platform_update_company: { data: COMPANY_ROW } });
+      installFakeDatabase({ platform_update_company: { data: [COMPANY_ROW] } });
 
       await platformUpdateCompany({ companyId: COMPANY_ID, expectedUpdatedAt: LOADED_VERSION });
 

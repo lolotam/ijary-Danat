@@ -246,6 +246,61 @@ describe("the platform company page with a possibly stale row", () => {
     expect(actionsDisabled()).toEqual(ACTIONS.map(() => false));
   });
 
+  it("locks the version whose save conflicted after the route left it, until A's reload lands", async () => {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    const pendingSave = deferred<typeof companyA>();
+    const pendingB = deferred<typeof companyA>();
+    const pendingA = deferred<typeof companyA>();
+    state.fetchPlatformCompany
+      .mockResolvedValueOnce(companyA)
+      .mockReturnValueOnce(pendingB.promise)
+      .mockReturnValueOnce(pendingA.promise);
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+    showRoute(COMPANY_A);
+    await settle();
+
+    typeInto("#platform-company-name-en", "Acme Old");
+    await act(async () => button("common.save").click());
+    showRoute(COMPANY_B);
+    await act(async () => pendingSave.reject(new Error("COMPANY_UPDATE_CONFLICT")));
+    await settle();
+    showRoute(COMPANY_A);
+    await settle();
+
+    expect(document.querySelector("h1")?.textContent).toBe(companyA.nameAr);
+    expect(actionsDisabled()).toEqual(ACTIONS.map(() => true));
+
+    await act(async () =>
+      pendingA.resolve({ ...companyA, updatedAt: "2026-01-03T00:00:00+00:00" }),
+    );
+    await settle();
+    expect(actionsDisabled()).toEqual(ACTIONS.map(() => false));
+  });
+
+  it("keeps the mark of a newer row on screen when an older save's conflict lands late", async () => {
+    const companyA = suspendedCompany(COMPANY_A, "Acme");
+    const newer = { ...companyA, updatedAt: "2026-01-03T00:00:00+00:00" };
+    const pendingSave = deferred<typeof companyA>();
+    state.fetchPlatformCompany
+      .mockResolvedValueOnce(companyA)
+      .mockResolvedValueOnce(newer)
+      .mockRejectedValueOnce(new Error("REFRESH_FAILED"))
+      .mockReturnValueOnce(new Promise<never>(() => undefined));
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+    showRoute(COMPANY_A);
+    await settle();
+
+    typeInto("#platform-company-name-en", "Acme Old");
+    await act(async () => button("common.save").click());
+    await failDeleteSoTheCompanyReloads();
+    await failDeleteSoTheCompanyReloads();
+    await act(async () => pendingSave.reject(new Error("COMPANY_UPDATE_CONFLICT")));
+    await settle();
+
+    expect(actionsDisabled()).toEqual(ACTIONS.map(() => true));
+    expect(document.body.textContent).toContain("REFRESH_FAILED");
+  });
+
   it("sends no request for a save with nothing edited", async () => {
     state.fetchPlatformCompany.mockResolvedValue(suspendedCompany(COMPANY_A, "Acme"));
     showRoute(COMPANY_A);

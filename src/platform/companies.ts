@@ -374,12 +374,16 @@ export async function platformUpdateCompany(input: {
     throw new Error(SLUG_IMMUTABLE);
   }
 
-  const { data, error } = await supabaseAdmin.rpc("platform_update_company", {
-    p_company_id: update.companyId,
-    p_expected_updated_at: update.expectedUpdatedAt,
-    p_patch: companyPatchFromInput(update),
-    p_actor_id: admin.userId,
-  });
+  // A composite-returning function can come back as a one-row array; `.single()`
+  // asks PostgREST for the row itself, so the version is never read off an array.
+  const { data, error } = await supabaseAdmin
+    .rpc("platform_update_company", {
+      p_company_id: update.companyId,
+      p_expected_updated_at: update.expectedUpdatedAt,
+      p_patch: companyPatchFromInput(update),
+      p_actor_id: admin.userId,
+    })
+    .single();
 
   if (error) {
     const code = UPDATE_COMPANY_ERROR_CODES.find((candidate) => error.message.includes(candidate));

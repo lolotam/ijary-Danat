@@ -239,8 +239,11 @@ export function PlatformCompanyDetailPage() {
    * The answer is dropped, and the company read again, when the draft was
    * rebuilt since the save started (the route left the company and came back).
    * The save carries the loaded row's `updatedAt`; the server refuses it with
-   * `COMPANY_UPDATE_CONFLICT` once another write moved the row; the row is
-   * then marked stale at once and the page reads the company again. A save
+   * `COMPANY_UPDATE_CONFLICT` once another write moved the row; the version
+   * it was built on is then marked stale at once, even after the route moved
+   * away, so returning to it before a read succeeds keeps its actions locked,
+   * and the page reads the company again if it is still the route's. A late
+   * refusal never replaces the mark of a newer row on screen. A save
    * with no edited field sends nothing, and no save starts on a stale row.
    * The saved notice waits until no field edited meanwhile is left unsaved.
    * Only the latest save on the current draft may set the error, the saved
@@ -305,15 +308,16 @@ export function PlatformCompanyDetailPage() {
       // An edit typed while the save was in flight is still unsaved.
       if (isLatestSave() && editedFields.current.size === 0) setSaved(true);
     } catch (cause) {
-      // The row moved on since this save's version: it is stale until a read
-      // of what is stored now succeeds, so the next save is built on that.
-      if (
-        isRouteCompany(startedFor) &&
-        cause instanceof Error &&
-        cause.message === COMPANY_UPDATE_CONFLICT
-      ) {
-        setStale({ id: company.id, updatedAt: company.updatedAt, refreshError: null });
-        void load(startedFor);
+      // The version this save was built on is stale until a read of what is
+      // stored now succeeds, even if the route left the company meanwhile; a
+      // mark already on a newer row on screen is kept.
+      if (cause instanceof Error && cause.message === COMPANY_UPDATE_CONFLICT) {
+        const rejected = { id: company.id, updatedAt: company.updatedAt, refreshError: null };
+        const shown = companyRef.current;
+        setStale((current) =>
+          isStaleRow(current, shown) && !isStaleRow(rejected, shown) ? current : rejected,
+        );
+        if (isRouteCompany(startedFor)) void load(startedFor);
       }
       if (isLatestSave()) setSaveError(platformErrorMessage(t, cause));
     } finally {

@@ -164,4 +164,35 @@ describe("createBoundedStorageFetch", () => {
 
     expect(requests.allRemovalsConfirmed()).toBe(false);
   });
+
+  it("drops the signal of a Request input when init sets signal to null", async () => {
+    const base = vi.fn(async () => new Response(null));
+    const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
+    const caller = new AbortController();
+    caller.abort(new Error("CALLER_CANCELLED"));
+
+    const response = await requests.fetch(
+      new Request(REMOVE_URL, { ...REMOVE, signal: caller.signal }),
+      { signal: null },
+    );
+    requests.close();
+
+    expect(response.ok).toBe(true);
+    expect(requests.allRemovalsConfirmed()).toBe(true);
+  });
+
+  it("refuses a removal whose signal is already aborted without counting it", async () => {
+    const base = vi.fn(async () => new Response(null));
+    const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
+    const caller = new AbortController();
+    caller.abort(new Error("CALLER_CANCELLED"));
+
+    await expect(requests.fetch(REMOVE_URL, { ...REMOVE, signal: caller.signal })).rejects.toThrow(
+      "CALLER_CANCELLED",
+    );
+    requests.close();
+
+    expect(base).not.toHaveBeenCalled();
+    expect(requests.allRemovalsConfirmed()).toBe(true);
+  });
 });

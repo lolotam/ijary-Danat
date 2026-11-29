@@ -259,8 +259,10 @@ with a reload button is shown; only a company never loaded on the page gets
 the full-page error. Until a reload succeeds, save, suspend or activate,
 archive or restore, delete, retry and cancel the deletion are disabled,
 since the row on screen may be out of date. A save refused with
-`COMPANY_UPDATE_CONFLICT` marks the row the same way at once, before its
-reload lands. The mark names the row (company id and `updatedAt`): leaving
+`COMPANY_UPDATE_CONFLICT` marks the row it was built on the same way at
+once, before its reload lands, even if the route has left that company
+meanwhile; a late refusal never replaces the mark of a newer row on screen.
+The mark names the row (company id and `updatedAt`): leaving
 the company and coming back while its reload is pending keeps it, and only a
 load that succeeds clears it; the save handler checks it too. A change of locale does not
 reload the page or end a pending save.
@@ -342,7 +344,8 @@ p_actor_id)` runs the same checks under the row lock, then sets
    Its `fetch` is bounded by the cleanup budget, 10 minutes from before begin
    (`COMPANY_DELETION_CLEANUP_BUDGET_MS`): no request starts after it, and a
    request still open then is aborted (storage-js `remove` takes no signal, so
-   the bound sits in the client's `global.fetch`). Past the budget, also
+   the bound sits in the client's `global.fetch`; a caller's own signal still
+   cancels, and one already aborted rejects before sending, uncounted). Past the budget, also
    checked again once cleanup returns and before the final delete, the
    attempt fails with `COMPANY_DELETION_ATTEMPT_EXPIRED`: the company row is
    not deleted, but public files may already have been removed. If any

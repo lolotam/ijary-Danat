@@ -252,6 +252,11 @@ services:
   ijary-web:
     build:
       context: ../..
+      args:
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+      # Mounted for the build step only (see the Dockerfile); never a build arg.
+      secrets:
+        - SENTRY_AUTH_TOKEN
     restart: unless-stopped
     depends_on:
       - ijary-kong
@@ -277,6 +282,9 @@ services:
       TRUST_FORWARDED_HOST: "false"
       APP_BASE_URL: https://ijary.app
       PUBLIC_APP_URL: https://ijary.app
+      # Sentry server DSN. Build args do not reach the runtime stage, so the
+      # documented fallback to VITE_SENTRY_DSN is resolved here, not in the app.
+      SENTRY_DSN: ${SENTRY_DSN:-${VITE_SENTRY_DSN:-}}
     # The root and admin hosts are Dokploy domains (Let's Encrypt). Company
     # hosts `<slug>.ijary.app` are matched here by one regexp router at a
     # lower priority; Cloudflare proxies them, so Traefik's default
@@ -323,6 +331,9 @@ services:
       TRUST_FORWARDED_HOST: "false"
       APP_BASE_URL: https://ijary.app
       PUBLIC_APP_URL: https://ijary.app
+      # Sentry server DSN. Build args do not reach the runtime stage, so the
+      # documented fallback to VITE_SENTRY_DSN is resolved here, not in the app.
+      SENTRY_DSN: ${SENTRY_DSN:-${VITE_SENTRY_DSN:-}}
 
 volumes:
   ijary_db_data:
@@ -334,3 +345,7 @@ volumes:
 networks:
   dokploy-network:
     external: true
+
+secrets:
+  SENTRY_AUTH_TOKEN:
+    environment: SENTRY_AUTH_TOKEN

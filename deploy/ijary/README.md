@@ -65,33 +65,33 @@ Lovable preview uses `SELF_SUPABASE_*` aliases (`SELF_SUPABASE_URL`, `SELF_SUPAB
 
 ### Optional server integrations
 
-| Variable(s)                                                                                                               | Purpose                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `TRUST_FORWARDED_HOST`                                                                                                    | Whether host resolution trusts the forwarded host header.                                          |
-| `APP_BASE_URL`                                                                                                            | Public origin for gateway redirects and the Evolution webhook URL.                                 |
-| `PUBLIC_APP_URL`                                                                                                          | Public origin used in portal emails and generated documents.                                       |
-| `MYFATOORAH_API_KEY`, `MYFATOORAH_WEBHOOK_SECRET`, `MYFATOORAH_BASE_URL`                                                  | Platform MyFatoorah credentials, webhook verification and API environment.                         |
-| `PLATFORM_EMAIL_PROVIDER`, `PLATFORM_EMAIL_FROM`, `PLATFORM_RESEND_WEBHOOK_SECRET`                                        | Platform default sender and its webhook.                                                           |
-| `RESEND_API_KEY`, `RESEND_FROM`                                                                                           | Resend credentials and sender address.                                                             |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`                                                           | SMTP credentials and sender address.                                                               |
-| `META_APP_ID`, `META_APP_SECRET`, `META_EMBEDDED_SIGNUP_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN`, `META_GRAPH_API_VERSION` | Meta Cloud API app, Embedded Signup, webhook verification and Graph version.                       |
-| `EVOLUTION_API_URL`, `EVOLUTION_API_KEY`                                                                                  | Platform Evolution server for WhatsApp QR connections. `stack.compose.yml` sets both.              |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`                                                                              | Cloudflare zone and token for the custom-hostname flow. Both are required together.                |
-| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`                                                            | Google OAuth app for the Gmail inbox connection.                                                   |
-| `GMAIL_REFRESH_TOKEN`, `GMAIL_SYNC_ADDRESS`, `GMAIL_SYNC_WINDOW`                                                          | Fallback mailbox, sync identity and sync look-back window.                                         |
-| `SENTRY_DSN`                                                                                                              | Server-side Sentry fallback when the build-time value is absent.                                   |
-| `CHROMIUM_PATH`                                                                                                           | Chromium binary used to render PDFs. The `Dockerfile` sets it in the shared `chromium-base` stage. |
+| Variable(s)                                                                                                               | Purpose                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `TRUST_FORWARDED_HOST`                                                                                                    | Whether host resolution trusts the forwarded host header.                                                  |
+| `APP_BASE_URL`                                                                                                            | Public origin for gateway redirects and the Evolution webhook URL.                                         |
+| `PUBLIC_APP_URL`                                                                                                          | Public origin used in portal emails and generated documents.                                               |
+| `MYFATOORAH_API_KEY`, `MYFATOORAH_WEBHOOK_SECRET`, `MYFATOORAH_BASE_URL`                                                  | Platform MyFatoorah credentials, webhook verification and API environment.                                 |
+| `PLATFORM_EMAIL_PROVIDER`, `PLATFORM_EMAIL_FROM`, `PLATFORM_RESEND_WEBHOOK_SECRET`                                        | Platform default sender and its webhook.                                                                   |
+| `RESEND_API_KEY`, `RESEND_FROM`                                                                                           | Resend credentials and sender address.                                                                     |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`                                                           | SMTP credentials and sender address.                                                                       |
+| `META_APP_ID`, `META_APP_SECRET`, `META_EMBEDDED_SIGNUP_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN`, `META_GRAPH_API_VERSION` | Meta Cloud API app, Embedded Signup, webhook verification and Graph version.                               |
+| `EVOLUTION_API_URL`, `EVOLUTION_API_KEY`                                                                                  | Platform Evolution server for WhatsApp QR connections. `stack.compose.yml` sets both.                      |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`                                                                              | Cloudflare zone and token for the custom-hostname flow. Both are required together.                        |
+| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`                                                            | Google OAuth app for the Gmail inbox connection.                                                           |
+| `GMAIL_REFRESH_TOKEN`, `GMAIL_SYNC_ADDRESS`, `GMAIL_SYNC_WINDOW`                                                          | Fallback mailbox, sync identity and sync look-back window.                                                 |
+| `SENTRY_DSN`                                                                                                              | Server-side Sentry DSN. `stack.compose.yml` sets it for web and worker, falling back to `VITE_SENTRY_DSN`. |
+| `CHROMIUM_PATH`                                                                                                           | Chromium binary used to render PDFs. The `Dockerfile` sets it in the shared `chromium-base` stage.         |
 
 Several names are paired by `superRefine` in `src/lib/env.server.ts`: a sender provider needs its `FROM` address, Resend needs its API key, SMTP needs its host, a Meta app id or signup config needs the app secret, Evolution URL needs its key, and each Cloudflare name needs the other. Set the pairs together or leave both unset.
 
 ### Build-time and test-only names
 
-| Variable(s)                                                                        | Purpose                                                                        |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`                               | Build arguments in the `Dockerfile`; browser fallback config.                  |
-| `VITE_SENTRY_DSN`, `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`, `VITE_PUBLIC_POSTHOG_HOST` | Optional build arguments; empty values leave those integrations disabled.      |
-| `SENTRY_AUTH_TOKEN`                                                                | Optional BuildKit secret for source-map upload; never an env var or build arg. |
-| `SKIP_ENV_VALIDATION`, `VITEST`                                                    | Test-only validation bypasses; do not set them in a deployment.                |
+| Variable(s)                                                                        | Purpose                                                                                                                                                                                       |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`                               | Build arguments in the `Dockerfile`; browser fallback config.                                                                                                                                 |
+| `VITE_SENTRY_DSN`, `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`, `VITE_PUBLIC_POSTHOG_HOST` | Optional build arguments; empty values leave those integrations disabled. `stack.compose.yml` passes `VITE_SENTRY_DSN` to the `ijary-web` build.                                              |
+| `SENTRY_AUTH_TOKEN`                                                                | Optional BuildKit secret for source-map upload; never an env var or build arg. `stack.compose.yml` mounts it into the `ijary-web` build; uploads go to Sentry org `lolotam`, project `ijary`. |
+| `SKIP_ENV_VALIDATION`, `VITEST`                                                    | Test-only validation bypasses; do not set them in a deployment.                                                                                                                               |
 
 ### Worker and Supabase environment
 

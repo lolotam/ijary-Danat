@@ -309,14 +309,21 @@ export function PlatformCompanyDetailPage() {
       if (isLatestSave() && editedFields.current.size === 0) setSaved(true);
     } catch (cause) {
       // The version this save was built on is stale until a read of what is
-      // stored now succeeds, even if the route left the company meanwhile; a
-      // mark already on a newer row on screen is kept.
+      // stored now succeeds, even if the route left the company meanwhile. A
+      // mark already on a newer row on screen is kept, and so is one already
+      // on this very version: it may carry a failed refresh's error, which
+      // still explains the lock until a reload succeeds.
       if (cause instanceof Error && cause.message === COMPANY_UPDATE_CONFLICT) {
         const rejected = { id: company.id, updatedAt: company.updatedAt, refreshError: null };
         const shown = companyRef.current;
-        setStale((current) =>
-          isStaleRow(current, shown) && !isStaleRow(rejected, shown) ? current : rejected,
-        );
+        setStale((current) => {
+          if (isStaleRow(current, shown) && !isStaleRow(rejected, shown)) return current;
+          const sameVersion =
+            current !== null &&
+            sameCompanyId(current.id, rejected.id) &&
+            current.updatedAt === rejected.updatedAt;
+          return sameVersion ? current : rejected;
+        });
         if (isRouteCompany(startedFor)) void load(startedFor);
       }
       if (isLatestSave()) setSaveError(platformErrorMessage(t, cause));

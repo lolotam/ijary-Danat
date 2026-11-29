@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import {
   isDefinitivePermitRejection,
   PASSWORD_PERMIT_FAILED,
+  PasswordPermitFailedError,
   PasswordPermitRejectedError,
   PasswordWriteBusyError,
   type PasswordWriteStore,
@@ -126,7 +127,7 @@ describe("writePasswordUnderReservation", () => {
     expect(loggedLines().join("\n")).not.toContain("relation does not exist");
   });
 
-  it("logs PASSWORD_PERMIT_FAILED, reopens, releases, and throws without holding or signing out when permit is definitively rejected", async () => {
+  it("revokes permit, logs PASSWORD_PERMIT_FAILED, reopens, releases, and throws PasswordPermitFailedError without holding or signing out when permit is definitively rejected", async () => {
     const { store, calls } = fakeStore({ permit: new PasswordPermitRejectedError() });
     const run = vi.fn(async () => ({ error: null }));
     const onRejected = vi.fn(async () => {
@@ -139,11 +140,35 @@ describe("writePasswordUnderReservation", () => {
 
     await expect(
       writePasswordUnderReservation(store, run, { scope: "t", onRejected, signOutOnAmbiguous }),
-    ).rejects.toThrow(PASSWORD_PERMIT_FAILED);
+    ).rejects.toBeInstanceOf(PasswordPermitFailedError);
 
     expect(run).not.toHaveBeenCalled();
     expect(signOutOnAmbiguous).not.toHaveBeenCalled();
-    expect(calls).toEqual(["permit", "reopen", "release"]);
+    expect(calls).toEqual(["permit", "revokePermit", "reopen", "release"]);
+    expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
+  });
+
+  it("treats a definitive permit rejection whose revoke returns false as ambiguous: holds, sweeps, never reopens", async () => {
+    const { store, calls } = fakeStore({
+      permit: new PasswordPermitRejectedError(),
+      revokePermit: false,
+    });
+    const run = vi.fn(async () => ({ error: null }));
+    const onRejected = vi.fn(async () => {
+      calls.push("reopen");
+    });
+    const signOutOnAmbiguous = vi.fn(async () => {
+      calls.push("sign-out");
+      return { error: null };
+    });
+
+    await expect(
+      writePasswordUnderReservation(store, run, { scope: "t", onRejected, signOutOnAmbiguous }),
+    ).resolves.toEqual({ kind: "ambiguous" });
+
+    expect(run).not.toHaveBeenCalled();
+    expect(onRejected).not.toHaveBeenCalled();
+    expect(calls).toEqual(["permit", "revokePermit", "hold", "sign-out"]);
     expect(loggedLines()).toContain(`[t] ${PASSWORD_PERMIT_FAILED}`);
   });
 
@@ -344,8 +369,35 @@ describe("isDefinitivePermitRejection", () => {
   test.each([
     { label: "SQLSTATE permission error 42501", error: { code: "42501" }, expected: true },
     { label: "SQLSTATE raise exception P0001", error: { code: "P0001" }, expected: true },
-    { label: "SQLSTATE query canceled 57014", error: { code: "57014" }, expected: true },
+    { label: "SQLSTATE serialization failure 40001", error: { code: "40001" }, expected: true },
+    {
+      label: "SQLSTATE object not in prerequisite state 55000",
+      error: { code: "55000" },
+      expected: true,
+    },
+    {
+      label: "SQLSTATE invalid text representation 22P02",
+      error: { code: "22P02" },
+      expected: true,
+    },
     { label: "PostgREST error PGRST202", error: { code: "PGRST202" }, expected: true },
+    { label: "PostgREST JWT error PGRST301", error: { code: "PGRST301" }, expected: true },
+    { label: "SQLSTATE query canceled 57014", error: { code: "57014" }, expected: false },
+    { label: "SQLSTATE admin shutdown 57P01", error: { code: "57P01" }, expected: false },
+    {
+      label: "SQLSTATE statement completion unknown 40003",
+      error: { code: "40003" },
+      expected: false,
+    },
+    { label: "SQLSTATE insufficient resources 53100", error: { code: "53100" }, expected: false },
+    { label: "SQLSTATE internal error XX000", error: { code: "XX000" }, expected: false },
+    {
+      label: "SQLSTATE in failed sql transaction 25P02",
+      error: { code: "25P02" },
+      expected: false,
+    },
+    { label: "PostgREST connection error PGRST001", error: { code: "PGRST001" }, expected: false },
+    { label: "PostgREST row-count error PGRST116", error: { code: "PGRST116" }, expected: false },
     { label: "SQLSTATE connection exception 08006", error: { code: "08006" }, expected: false },
     { label: "empty code", error: { code: "" }, expected: false },
     { label: "undefined code", error: { code: undefined }, expected: false },

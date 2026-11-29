@@ -14,7 +14,11 @@ import {
   type ResetChannel,
 } from "@/auth/passwordResetCode.server";
 import { type ResetSendClaim, resetSendClaimOutcome } from "@/auth/passwordResetClaim.server";
-import { PasswordWriteBusyError, writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import {
+  PasswordPermitFailedError,
+  PasswordWriteBusyError,
+  writePasswordUnderReservation,
+} from "@/auth/passwordWrite.server";
 import { companyClient } from "@/company/companyClient.server";
 import type { RequestCompany } from "@/company/requestCompany.server";
 import { auditAmbiguousReset, cleanUpAfterReset } from "@/fns/passwordResetAccount.server";
@@ -561,6 +565,9 @@ export async function confirmResetCode(
     // The reservation expired or was taken over before the permit: nothing
     // was written.
     if (error instanceof PasswordWriteBusyError) return { ok: false, error: "RESET_HELD" };
+    // Definitive permit rejection already reopened the code and released the
+    // reservation without writing anything, so no ambiguous audit is needed.
+    if (error instanceof PasswordPermitFailedError) return { ok: false, error: "RESET_FAILED" };
     throw error;
   }
   if (written.kind === "rejected") return { ok: false, error: "RESET_PASSWORD_REJECTED" };

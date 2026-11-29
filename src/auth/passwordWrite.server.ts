@@ -26,14 +26,16 @@ export { PASSWORD_WRITE_BUSY };
  *     ambiguous;
  *   - failed permit: a definitive rejection (`PasswordPermitRejectedError`)
  *     means PostgREST answered only after Postgres rolled the transaction
- *     back, so no permit exists and no late issuance can land; it logs
- *     `PASSWORD_PERMIT_FAILED`, reopens the credential (`onRejected`),
- *     releases the reservation, and throws without sweeping sessions. Any
- *     other error is treated as ambiguous, reopens nothing and never calls
- *     GoTrue: the RPC may still be running (it may not even hold the user
- *     lock yet), so `revokePermit` cannot fence a late issuance (which may
- *     also set `must_change_password`); instead, the owner-checked hold
- *     deletes the reservation under the user lock so a late call grants
+ *     back (or before it ran); as defence in depth `revokePermit` is still
+ *     checked first, and only when it returns `true` does it log
+ *     `PASSWORD_PERMIT_FAILED`, reopen the credential (`onRejected`), release
+ *     the reservation, and throw `PasswordPermitFailedError` without sweeping
+ *     sessions. If `revokePermit` returns `false` or throws, or for any other
+ *     permit error, the outcome is treated as ambiguous, reopens nothing and
+ *     never calls GoTrue: the RPC may still be running (it may not even hold
+ *     the user lock yet), so `revokePermit` cannot fence a late issuance
+ *     (which may also set `must_change_password`); instead, the owner-checked
+ *     hold deletes the reservation under the user lock so a late call grants
  *     nothing, and the session sweep clears existing sessions;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
  *     slow audit write can never delay it, then, only when the hold was
@@ -58,6 +60,14 @@ export class PasswordWriteBusyError extends Error {
   }
 }
 
+/** خطأ يُرمى حين يرفض تصريح الكتابة رفضاً قاطعاً وتُعاد تهيئة بيانات الاستعادة بأمان. */
+export class PasswordPermitFailedError extends Error {
+  constructor(options?: ErrorOptions) {
+    super(PASSWORD_PERMIT_FAILED, options);
+    this.name = "PasswordPermitFailedError";
+  }
+}
+
 /** خطأ يُرمى حين يرفض PostgREST أو قاعدة البيانات إصدار تصريح الكتابة رفضاً قاطعاً دون التزام. */
 export class PasswordPermitRejectedError extends Error {
   constructor() {
@@ -66,21 +76,45 @@ export class PasswordPermitRejectedError extends Error {
   }
 }
 
+const DEFINITIVE_SQLSTATE_CLASSES = new Set(["22", "23", "28", "42", "55", "P0"]);
+const DEFINITIVE_SQLSTATE_CODES = new Set(["40001", "40P01"]);
+const DEFINITIVE_PGRST_CODES = new Set([
+  "PGRST100",
+  "PGRST101",
+  "PGRST102",
+  "PGRST103",
+  "PGRST104",
+  "PGRST105",
+  "PGRST106",
+  "PGRST107",
+  "PGRST108",
+  "PGRST202",
+  "PGRST203",
+  "PGRST301",
+  "PGRST302",
+]);
+
 /**
- * يتحقق من أن خطأ تصريح الكتابة رفضٌ قاطع لم يلتزم فيه استدعاء القاعدة، لا انقطاعٌ ملتبس.
+ * يتحقق وفق قائمة سماح من أن خطأ تصريح الكتابة رفضٌ قاطع لم يلتزم فيه استدعاء القاعدة، لا انقطاعٌ ملتبس.
  *
- * A PostgREST error response carrying a SQLSTATE or `PGRST*` code arrives only
- * after Postgres rolled the transaction back (or before it ran); class `08`
- * connection exceptions are excluded because the connection may drop after
- * commit, and empty/missing codes or gateway errors remain unknown outcomes.
+ * Uses an allowlist (fail closed) because treating an ambiguous outcome as
+ * definitive reopens the credential without a hold or session sweep (fail open).
+ * Only SQLSTATE classes raised inside the transaction (`22`, `23`, `28`, `42`,
+ * `55`, `P0`), server-rolled-back concurrency errors (`40001`, `40P01`), and
+ * pre-execution PostgREST request/schema/JWT errors (`PGRST100`..`PGRST108`,
+ * `PGRST202`, `PGRST203`, `PGRST301`, `PGRST302`) are definitive. Unknown
+ * outcomes such as `40003` (`statement_completion_unknown`), classes `08`, `53`,
+ * `57`, `58`, `XX`, `PGRST0xx` connection errors, and `PGRST116` (post-call
+ * row-count check) stay ambiguous.
  */
 export function isDefinitivePermitRejection(
   error: { code?: string | null } | null | undefined,
 ): boolean {
   const code = error?.code;
   if (!code) return false;
-  if (code.startsWith("PGRST")) return true;
-  return /^[0-9A-Z]{5}$/.test(code) && !code.startsWith("08");
+  if (DEFINITIVE_PGRST_CODES.has(code)) return true;
+  if (!/^[0-9A-Z]{5}$/.test(code)) return false;
+  return DEFINITIVE_SQLSTATE_CODES.has(code) || DEFINITIVE_SQLSTATE_CLASSES.has(code.slice(0, 2));
 }
 
 /** عمليات الحجز حول استدعاء GoTrue، مربوطة بمستخدم ومحاولة واحدة. */
@@ -176,9 +210,10 @@ export async function releaseReservationQuietly(
  * caller answers busy.
  *
  * A `PasswordPermitRejectedError` means PostgREST answered only after
- * Postgres rolled the transaction back, so no permit exists and no late
- * issuance can land; reopening the code/link and releasing is safe and the
- * sessions must not be swept.
+ * Postgres rolled the transaction back (or before it ran). As defence in
+ * depth `revokePermit` is checked first: only when it confirms `true` is it
+ * safe to reopen the code/link, release, and throw `PasswordPermitFailedError`
+ * without sweeping sessions; otherwise `"failed"` routes to `settleAmbiguous`.
  *
  * Any other thrown error leaves the RPC outcome unknown: it may still be
  * running (not yet holding the user lock), so `revokePermit` cannot fence
@@ -196,9 +231,11 @@ async function issuePermit(
     permitted = await store.permit();
   } catch (error) {
     if (error instanceof PasswordPermitRejectedError) {
+      const revoked = await runStep(scope, "PASSWORD_PERMIT_REVOKE_FAILED", store.revokePermit);
+      if (revoked !== true) return "failed";
       logStepFailure(scope, PASSWORD_PERMIT_FAILED);
       await compensate(store, scope, options.onRejected);
-      throw new Error(PASSWORD_PERMIT_FAILED, { cause: error });
+      throw new PasswordPermitFailedError({ cause: error });
     }
     return "failed";
   }

@@ -10,7 +10,11 @@ import {
   type MaskedChannel,
 } from "@/auth/passwordResetCode.server";
 import { type ResetSendClaim, resetSendClaimOutcome } from "@/auth/passwordResetClaim.server";
-import { PasswordWriteBusyError, writePasswordUnderReservation } from "@/auth/passwordWrite.server";
+import {
+  PasswordPermitFailedError,
+  PasswordWriteBusyError,
+  writePasswordUnderReservation,
+} from "@/auth/passwordWrite.server";
 import { brandNameFor, PLATFORM_BRANDING } from "@/fns/publicBranding";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Database, Json } from "@/integrations/supabase/database.types";
@@ -429,6 +433,9 @@ export async function confirmPlatformResetCode(
   } catch (error) {
     // The reservation expired or was taken over before the permit.
     if (error instanceof PasswordWriteBusyError) return { ok: false, error: "RESET_HELD" };
+    // Definitive permit rejection already reopened the code and released the
+    // reservation without writing anything, so no ambiguous audit is needed.
+    if (error instanceof PasswordPermitFailedError) return { ok: false, error: "RESET_FAILED" };
     throw error;
   }
   if (written.kind === "rejected") return { ok: false, error: "RESET_PASSWORD_REJECTED" };

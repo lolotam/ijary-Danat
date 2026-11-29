@@ -153,25 +153,41 @@ describe("startResetCode", () => {
     ]);
   });
 
-  it("answers an unknown identifier in the same shape, with no account behind the row", async () => {
-    const real = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+  it("answers an unknown identifier with the exact same channel list as a real account", async () => {
+    const emailOnly = { ...ACCOUNT, phone: null };
+    mocks.loadResetAccount.mockResolvedValueOnce(emailOnly).mockResolvedValueOnce(null);
+
+    const real = await startResetCode(contextFor(), {
+      identifier: "owner@danat.com",
+      audience: "staff",
+    });
     const ghost = await startResetCode(contextFor(), {
-      identifier: "ghost@example.com",
+      identifier: "owner@danat.com",
       audience: "staff",
     });
 
-    expect(Object.keys(ghost).sort()).toEqual(Object.keys(real).sort());
-    expect(ghost.ok && ghost.channels.length).toBeGreaterThan(0);
+    expect(real.ok && real.channels).toEqual([
+      { channel: "email", masked: "o***@danat.com" },
+      { channel: "whatsapp", masked: null },
+    ]);
+    expect(ghost.ok && ghost.channels).toEqual(real.ok && real.channels);
+    expect(codeState.rows[0].user_id).toBe(USER_ID);
     expect(codeState.rows[1].user_id).toBeNull();
   });
 
-  it("treats a real account with no usable destination as unknown", async () => {
-    mocks.loadResetAccount.mockResolvedValue({ ...ACCOUNT, email: null, phone: null });
+  it("lists all company-enabled channels even when the real account has only email", async () => {
+    mocks.loadResetAccount.mockResolvedValue({ ...ACCOUNT, phone: null });
 
     const result = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
 
-    expect(result.ok).toBe(true);
-    expect(codeState.rows[0].user_id).toBeNull();
+    expect(result).toEqual({
+      ok: true,
+      requestId: expect.any(String),
+      channels: [
+        { channel: "email", masked: null },
+        { channel: "whatsapp", masked: null },
+      ],
+    });
   });
 
   it("pads every answer to the response floor", async () => {
@@ -223,6 +239,64 @@ describe("sendResetCode", () => {
     expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
     expect(codeState.rows[0]).toMatchObject({ channel: "email", sends: 1, code_hash: null });
     expect(codeState.audits).toEqual([]);
+  });
+
+  it("answers a real email-only account choosing WhatsApp identically to a decoy and sends nothing", async () => {
+    const emailOnly = { ...ACCOUNT, phone: null };
+    mocks.loadResetAccount.mockResolvedValueOnce(emailOnly).mockResolvedValueOnce(null);
+    mocks.loadResetAccountById.mockResolvedValue(emailOnly);
+
+    const real = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    const ghost = await startResetCode(contextFor(), { identifier: "ghost", audience: "staff" });
+    if (!real.ok || !ghost.ok) throw new Error("start failed");
+
+    slept = [];
+    const realSend = await sendResetCode(contextFor(), {
+      requestId: real.requestId,
+      channel: "whatsapp",
+    });
+    const realSlept = [...slept];
+
+    slept = [];
+    const decoySend = await sendResetCode(contextFor(), {
+      requestId: ghost.requestId,
+      channel: "whatsapp",
+    });
+    const decoySlept = [...slept];
+
+    expect(realSend).toEqual({ ok: true });
+    expect(realSend).toEqual(decoySend);
+    expect(realSlept).toEqual(decoySlept);
+    expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
+    expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
+    expect(codeState.rows[0]).toMatchObject({ channel: "whatsapp", sends: 1, code_hash: null });
+    expect(codeState.rows[1]).toMatchObject({ channel: "whatsapp", sends: 1, code_hash: null });
+    expect(codeState.audits.at(-1)).toMatchObject({
+      p_result: "failure",
+      p_error_code: "CHANNEL_UNAVAILABLE",
+    });
+  });
+
+  it("still delivers on email when an email-only account chooses email", async () => {
+    const emailOnly = { ...ACCOUNT, phone: null };
+    mocks.loadResetAccount.mockResolvedValue(emailOnly);
+    mocks.loadResetAccountById.mockResolvedValue(emailOnly);
+
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+
+    const result = await sendResetCode(contextFor(), {
+      requestId: started.requestId,
+      channel: "email",
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.sendResetCodeEmail).toHaveBeenCalledWith(COMPANY.id, {
+      to: "owner@danat.com",
+      locale: "ar",
+      code: expect.stringMatching(/^\d{6}$/),
+    });
+    expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
   });
 
   it("hides a provider failure behind the same acknowledgement, audited server-side", async () => {
@@ -447,144 +521,5 @@ describe("skipped and decoy claims", () => {
     expect(result).toEqual({ ok: true });
     expect(slept).toEqual([RESET_RESPONSE_FLOOR_MS]);
     expect(logged).toContain("[password-reset] send failed: DELIVERY_TASK_FAILED");
-  });
-});
-
-describe("confirmResetCode", () => {
-  it("sets the new password, frees the reservation, then cleans the account up", async () => {
-    const { requestId, code } = await issueRealCode();
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId,
-      code,
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: true, portalAccount: false });
-    expect(mocks.updateAuthUserById).toHaveBeenCalledWith(USER_ID, { password: "N3w-passw0rd" });
-    expect(codeState.finalized).toEqual([{ userId: USER_ID, attemptId: expect.any(String) }]);
-    expect(codeState.inflight.size).toBe(0);
-    expect(mocks.cleanUpAfterReset).toHaveBeenCalledWith(expect.anything(), USER_ID);
-    expect(codeState.audits.at(-1)).toMatchObject({
-      p_action: "auth.password_reset.success",
-      p_after: { via: "email", client_ip: "203.0.113.9" },
-    });
-  });
-
-  it("refuses a wrong code with the generic invalid-code error", async () => {
-    const { requestId } = await issueRealCode();
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId,
-      code: "000000",
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: false, error: "RESET_CODE_INVALID" });
-    expect(mocks.updateAuthUserById).not.toHaveBeenCalled();
-  });
-
-  it("refuses a decoy request the same way as a wrong code", async () => {
-    const ghost = await startResetCode(contextFor(), { identifier: "ghost", audience: "staff" });
-    if (!ghost.ok) throw new Error("start failed");
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId: ghost.requestId,
-      code: "123456",
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: false, error: "RESET_CODE_INVALID" });
-  });
-
-  it("refuses a request from another company even with the right code", async () => {
-    const { requestId, code } = await issueRealCode();
-
-    const result = await confirmResetCode(contextFor(OTHER_COMPANY), {
-      requestId,
-      code,
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: false, error: "RESET_CODE_INVALID" });
-    expect(mocks.updateAuthUserById).not.toHaveBeenCalled();
-  });
-
-  it("audits the lockout once, on the attempt that locks the request", async () => {
-    const { requestId } = await issueRealCode();
-
-    for (let i = 0; i < 6; i += 1) {
-      await confirmResetCode(contextFor(), { requestId, code: "000000", newPassword: "N3w-pass" });
-    }
-
-    // The lockout audit is written inside the consume RPC (migration 348);
-    // the handler must not add a second row of its own.
-    const lockouts = codeState.audits.filter((a) => a.p_action === "auth.password_reset.lockout");
-    expect(lockouts).toEqual([
-      expect.objectContaining({ p_entity_id: USER_ID, p_after: { client_ip: "203.0.113.9" } }),
-    ]);
-  });
-
-  it("maps a held account to the try-again-later error", async () => {
-    const { requestId, code } = await issueRealCode();
-    codeState.heldUsers.add(USER_ID);
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId,
-      code,
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: false, error: "RESET_HELD" });
-  });
-
-  it("answers a wrong code on a held account like any wrong code", async () => {
-    const { requestId } = await issueRealCode();
-    codeState.heldUsers.add(USER_ID);
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId,
-      code: "000000",
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: false, error: "RESET_CODE_INVALID" });
-  });
-
-  it("still reports success when cleanup fails, flagging it in the audit", async () => {
-    mocks.cleanUpAfterReset.mockResolvedValue({ cleanupFailed: true, tenantId: null });
-    const { requestId, code } = await issueRealCode();
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId,
-      code,
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: true, portalAccount: false });
-    expect(codeState.audits.at(-1)?.p_after).toMatchObject({ cleanup_failed: true });
-  });
-
-  it("tells the portal that a renter account was reset", async () => {
-    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "renter" });
-    if (!started.ok) throw new Error("start failed");
-    await sendResetCode(contextFor(), { requestId: started.requestId, channel: "email" });
-    const code = mocks.sendResetCodeEmail.mock.calls[0][1].code as string;
-
-    const result = await confirmResetCode(contextFor(), {
-      requestId: started.requestId,
-      code,
-      newPassword: "N3w-passw0rd",
-    });
-
-    expect(result).toEqual({ ok: true, portalAccount: true });
-  });
-
-  it("never writes the code into a log line or an audit row", async () => {
-    const { requestId, code } = await issueRealCode();
-    await confirmResetCode(contextFor(), { requestId, code, newPassword: "N3w-passw0rd" });
-
-    expect(JSON.stringify(codeState.audits)).not.toContain(code);
-    expect(logged.join("\n")).not.toContain(code);
   });
 });

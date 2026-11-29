@@ -138,9 +138,13 @@ Company pages are company hosts only (A1 covers `/auth/*`; `/portal/*` already).
    rules; ambiguous match = no match), requiring an active profile of the right
    audience (staff page: staff account; renter page: `profiles.tenant_id` set).
    Super admin: active `platform_admins` row whose `auth.users.email` equals the
-   input. The response is always `{ requestId, channels: [{ channel, masked }] }`.
-2. **Choose channel** — the screen lists masked destinations
-   (`w***@gmail.com`, `****1234`); the user picks one; server sends a code.
+   input. The response is always `{ requestId, channels: [{ channel, masked }] }`,
+   listing every channel the company has enabled (`enabledResetChannels`),
+   whether the identifier matches an account or not.
+2. **Choose channel** — the screen lists all channels the company has enabled
+   with hints derived solely from the typed identifier (`w***@gmail.com`,
+   `****1234`, or generic labels); the user picks one; server sends a code if
+   the account exists and has a usable destination on that channel.
 3. **Verify + new password** — user enters the 6-digit code and the new password
    (with confirmation, same strength rule as the existing password change). On
    success the password is updated, every session of that user is revoked, and
@@ -148,30 +152,34 @@ Company pages are company hosts only (A1 covers `/auth/*`; `/portal/*` already).
 
 ### B3. Channel availability
 
-- **Email** shown when the account has a real email (staff: `profiles.email`;
-  renter: `profiles.email`, else `tenants.email`; super admin: auth email) and,
-  for companies, the company email option resolves to a sender (PR A). Synthetic
-  `@auth.ijary.invalid` / `@users.local` addresses never count.
-- **WhatsApp** shown when the account has a phone (staff: `profiles.phone`;
-  renter: `tenants.whatsapp`, else `tenants.mobile`, else `profiles.phone`), the
-  company `whatsapp` module is enabled, and the company has an enabled WhatsApp
-  provider that can deliver free text now: Evolution with an active connected
-  session, or Cloud API only when a `password-reset-code` template mapping
-  exists. Otherwise hidden.
-- A channel the company has not enabled, or the account has no destination for,
-  is hidden.
+- At step 1 (identify), a channel is listed whenever the **company** has it
+  enabled (`enabledResetChannels`):
+  - **Email**: the company email option resolves to a sender (PR A).
+  - **WhatsApp**: the company `whatsapp` module is enabled, and the company has
+    an enabled WhatsApp provider that can deliver free text now: Evolution with
+    an active connected session, or Cloud API only when a
+    `password-reset-code` template mapping exists.
+- At step 2 (send), delivery happens only when the account also has a usable
+  destination on the chosen channel:
+  - **Email**: a real email (`profiles.email`; super admin: auth email).
+    Synthetic `@auth.ijary.invalid` / `@users.local` addresses never count.
+  - **WhatsApp**: a Kuwaiti E.164 phone (`profiles.phone` — never
+    `tenants.email` / `whatsapp` / `mobile`, per D3).
+- If the user picks a channel the account has no usable destination for,
+  nothing is sent, and every observable outcome is identical to a decoy send.
 
 ### B4. Same response for unknown accounts
 
 For an unknown, inactive, ambiguous or wrong-audience identifier the server
 still creates a request row (with `user_id null`) and returns a `requestId`
-plus **decoy** masked destinations, computed deterministically from an HMAC of
-the normalized identifier so repeated attempts look identical. When the
-identifier itself is an email or a phone, the decoy mask for that channel is the
-mask of the typed value, which is exactly what a real account would show.
-Decoy channels follow the company's enabled channels. Sending to a decoy does
-nothing but returns the same success shape; verifying always fails with the
-generic "الرمز غير صحيح أو منتهي".
+plus the **exact same** channel list as a real account: every channel the
+company has enabled (`enabledResetChannels`), with hints computed solely from
+the typed identifier (`identifierHints`). When the identifier itself is an
+email or a phone, the hint for that channel is the mask of the typed value;
+otherwise it is `null` (generic label), which is identical to what a real
+account shows. Sending to a decoy (or to a channel a real account lacks) does
+nothing and returns the same `{ ok: true }` acknowledgement and timing floor;
+verifying always fails with the generic "الرمز غير صحيح أو منتهي".
 
 ### B5. Code rules
 
@@ -435,21 +443,24 @@ tests assert that this function is the only `public` function that deletes from
 - **D3 (B3).** Renter destinations are account-bound only: `profiles.email`
   and `profiles.phone`. `tenants.email` / `whatsapp` / `mobile` are never used
   for recovery.
-- **D4 (B4).** Decoy channel sets are chosen deterministically from the HMAC
-  (email only / WhatsApp only / both, restricted to channels the company has
-  enabled), so the number of channels is not a tell. Send failures, decoy sends
-  and real sends return the same acknowledgement `{ ok: true }`; failures are
-  logged without the code. Residual risk (channel set for a real account is
-  stable, decoy set is stable too) is accepted and stated in the PR.
-  Amended in PR B review (deviation from B4 and B2): masks come only from the
-  typed identifier, never from the stored contact. A typed email is masked as
-  typed on the email channel, a typed phone on the WhatsApp channel; every
-  other channel, and every channel for a typed username, carries no mask and
-  the screen shows the generic label «البريد المسجّل» / «واتساب المسجّل».
-  Real and decoy answers are therefore built from the same input and cannot
-  differ. `destination_hint` is always written as null. WhatsApp is offered
-  and sent only for a stored Kuwait E.164 number, and the send uses that
-  normalized number.
+- **D4 (B4).** Updated 2026-11-29 (owner decision after PR #9 / CodeRabbit
+  review: "نعرض كل الطرق للكل"): the identify response lists **all** channels the
+  company has enabled (`identifierHints(identifier, enabledResetChannels(channels))`),
+  identically for real accounts and unknown identifiers — no per-account
+  channel filtering and no HMAC decoy channel-set selection. Masks come only
+  from the typed identifier, never from the stored contact: a typed email is
+  masked as typed on the email channel, a typed phone on the WhatsApp channel;
+  every other channel, and every channel for a typed username, carries `null`
+  and the screen shows the generic label «البريد المسجّل» / «واتساب المسجّل».
+  `destination_hint` is always written as `null`. If the user then chooses a
+  channel the real account has no usable destination for, nothing is sent, and
+  every observable outcome (response `{ ok: true }`, HTTP status, timing path
+  via `runWithinDeadline` + `withResponseFloor`, no code hash written unless an
+  earlier send already wrote one) is identical to sending to a decoy.
+  WhatsApp is delivered only for a stored Kuwait E.164 number, and the send
+  uses that normalized number. Send failures, decoy sends, unavailable-channel
+  sends and real sends all return `{ ok: true }`; failures are logged without
+  the code.
 - **D5 (B5).** Rate limits are reserved atomically before any send: one SQL
   function `reserve_password_reset_slot` takes
   `pg_advisory_xact_lock` on the account key (user id, or identifier hash for
@@ -699,6 +710,11 @@ Open points raised in PR review, settled by the owner:
 7. **Migration 349 length.** `db/migrations/349_platform_password_reset_codes.sql`
    stays over the 600-line ceiling as a documented exception, since it is
    unreleased and splitting it would need a new migration number.
+8. **All enabled channels shown to everyone (D4, PR #9 / CodeRabbit).**
+   "نعرض كل الطرق للكل": the identify step always returns every channel the
+   company has enabled (`enabledResetChannels`), identically for real and
+   unknown identifiers; choosing a channel a real account lacks behaves
+   identically to a decoy send.
 
 ## Out of scope
 

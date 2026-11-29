@@ -1,7 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
-  decoyChannels,
   generateResetCode,
   hashResetCode,
   hashResetIdentifier,
@@ -144,11 +143,13 @@ async function auditReset(
 }
 
 /**
- * الخطوة الأولى: يحلّ المعرّف داخل شركة المضيف ويعيد طلباً ووجهات مخفية حقيقية أو وهمية.
+ * الخطوة الأولى: يحلّ المعرّف داخل شركة المضيف ويعيد طلباً وقائمة القنوات المفعّلة للشركة.
  *
- * A real account with no usable destination is answered as a decoy too: its
- * row carries no user id, so nothing can ever be sent or verified for it,
- * while the screen looks exactly like any other answer.
+ * Both real and unknown identifiers receive the exact same channel list:
+ * `identifierHints(input.identifier, enabledResetChannels(channels))` (D4).
+ * Whether the account actually has a usable destination on a chosen channel
+ * is checked only in `sendResetCode`, where a missing destination behaves
+ * identically to a decoy.
  */
 export async function startResetCode(
   context: ResetCodeContext,
@@ -169,20 +170,13 @@ export async function startResetCode(
 
       const channels = await loadCompanyResetChannels(db, company.id);
       const account = await loadResetAccount(db, input.identifier, input.audience);
-      const destinations = account ? accountDestinations(account, channels) : [];
-      const isReal = account !== null && destinations.length > 0;
-      const masked = isReal
-        ? identifierHints(
-            input.identifier,
-            destinations.map(({ channel }) => channel),
-          )
-        : decoyChannels(identifierHash, input.identifier, enabledResetChannels(channels));
+      const masked = identifierHints(input.identifier, enabledResetChannels(channels));
 
       const { data, error } = await db
         .from("password_reset_codes")
         .insert({
           company_id: company.id,
-          user_id: isReal ? account.id : null,
+          user_id: account?.id ?? null,
           audience: input.audience,
           identifier_hash: identifierHash,
           client_ip: clientIp,

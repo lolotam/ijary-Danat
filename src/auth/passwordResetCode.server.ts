@@ -5,7 +5,7 @@ import { classifyIdentifier, nationalPhoneDigits } from "@/auth/loginIdentity";
 
 /**
  * قواعد رمز استعادة كلمة المرور المشتركة بين الشركات والمنصة: التوليد، والبصمة،
- * وبصمة المعرّف، والوجهات الوهمية، والحدّ الأدنى لزمن الرد (spec B4–B6).
+ * وبصمة المعرّف، وتلميحات القنوات، والحدّ الأدنى لزمن الرد (spec B4–B6).
  *
  * Only `HMAC-SHA256(key, requestId || code)` ever reaches the database; the
  * key is derived with HKDF from `INTEGRATIONS_MASTER_KEY`, so a dump of the
@@ -143,31 +143,6 @@ export function identifierHints(
     }
     return { channel, masked: null };
   });
-}
-
-/**
- * يختار قنوات الوجهات الوهمية لمعرّف لا يطابق حساباً، بشكل ثابت لكل معرّف (spec B4، D4).
- *
- * The channel set (email only, WhatsApp only, both) is chosen from the HMAC
- * among the channels the company has enabled, so the number of channels is
- * not a tell; the hints come from `identifierHints`, exactly as for a real
- * account.
- */
-export function decoyChannels(
-  identifierHash: string,
-  identifier: string,
-  enabled: readonly ResetChannel[],
-): MaskedChannel[] {
-  const seed = Buffer.from(hmacHex(`decoy:${identifierHash}`), "hex");
-  const hasEmail = enabled.includes("email");
-  const hasWhatsApp = enabled.includes("whatsapp");
-  let chosen: ResetChannel[];
-  if (hasEmail && hasWhatsApp) {
-    chosen = [["email"], ["whatsapp"], ["email", "whatsapp"]][seed[0] % 3] as ResetChannel[];
-  } else {
-    chosen = hasEmail ? ["email"] : hasWhatsApp ? ["whatsapp"] : [];
-  }
-  return identifierHints(identifier, chosen);
 }
 
 /**

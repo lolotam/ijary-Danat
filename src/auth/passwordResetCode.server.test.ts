@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  decoyChannels,
   generateResetCode,
   hashResetCode,
   hashResetIdentifier,
@@ -97,53 +96,6 @@ describe("isDeliverableEmail", () => {
   );
 });
 
-describe("decoyChannels", () => {
-  /**
-   * يحسب الوجهات الوهمية لمعرّف ضمن نطاق شركة ثابت.
-   */
-  function decoyFor(identifier: string, enabled: ReadonlyArray<"email" | "whatsapp">) {
-    return decoyChannels(hashResetIdentifier("c1:staff", identifier), identifier, enabled);
-  }
-
-  it("is stable for the same identifier", () => {
-    expect(decoyFor("ghost", BOTH)).toEqual(decoyFor("ghost", BOTH));
-  });
-
-  it("offers only the channels the company has enabled", () => {
-    expect(decoyFor("ghost", ["email"]).map((c) => c.channel)).toEqual(["email"]);
-    expect(decoyFor("ghost", ["whatsapp"]).map((c) => c.channel)).toEqual(["whatsapp"]);
-    expect(decoyFor("ghost", [])).toEqual([]);
-  });
-
-  it("varies the channel set across identifiers when both are enabled", () => {
-    const sets = new Set(
-      Array.from({ length: 60 }, (_, i) =>
-        decoyFor(`ghost-${i}`, BOTH)
-          .map((c) => c.channel)
-          .join("+"),
-      ),
-    );
-
-    expect(sets).toEqual(new Set(["email", "whatsapp", "email+whatsapp"]));
-  });
-
-  it("masks a typed email exactly as a real account would show it", () => {
-    expect(decoyFor("ghost@example.com", ["email"])).toEqual([
-      { channel: "email", masked: "g***@example.com" },
-    ]);
-  });
-
-  it("masks a typed phone exactly as a real account would show it", () => {
-    expect(decoyFor("51234567", ["whatsapp"])).toEqual([
-      { channel: "whatsapp", masked: "****4567" },
-    ]);
-  });
-
-  it("shows the generic label for a username, as a real username does", () => {
-    expect(decoyFor("ghost", BOTH).every((c) => c.masked === null)).toBe(true);
-  });
-});
-
 describe("identifierHints", () => {
   it("masks only the channel the typed identifier describes", () => {
     expect(identifierHints("owner@danat.com", BOTH)).toEqual([
@@ -161,6 +113,13 @@ describe("identifierHints", () => {
       { channel: "email", masked: null },
       { channel: "whatsapp", masked: null },
     ]);
+  });
+
+  it("returns only the enabled channels passed to it", () => {
+    expect(identifierHints("owner@danat.com", ["email"])).toEqual([
+      { channel: "email", masked: "o***@danat.com" },
+    ]);
+    expect(identifierHints("owner@danat.com", [])).toEqual([]);
   });
 });
 

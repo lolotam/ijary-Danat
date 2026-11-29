@@ -21,7 +21,6 @@ vi.mock("@/fns/loginAudit", async () =>
 );
 
 import { changeOwnPassword, confirmPasswordReset, requestPasswordReset } from "./passwordReset";
-import { resolveAccountId } from "./passwordResetAccount.server";
 import {
   OTHER_COMPANY_ID,
   RESET_COMPANY,
@@ -155,36 +154,11 @@ describe("requesting a password reset", () => {
     expect(resetState.tokens[0].user_id).toBe(RESET_USER.id);
   });
 
-  it("finds an account with an all-digit username when no phone matches", async () => {
+  it("treats an all-digit input as a phone, as sign-in does, so an all-digit username alone is not found", async () => {
     resetState.profiles[0].username = "87654321";
     resetState.profiles[0].phone = null;
 
-    await requestReset({ identifier: "87654321" });
-
-    expect(resetState.tokens).toHaveLength(1);
-    expect(resetState.tokens[0].user_id).toBe(RESET_USER.id);
-  });
-
-  it("matches by phone without a username lookup when the input is not a valid username", async () => {
-    const from = vi.fn();
-    const rpc = vi.fn().mockResolvedValue({ data: [{ id: RESET_USER.id }], error: null });
-
-    await expect(resolveAccountId({ from, rpc } as never, "+965 5123 4567")).resolves.toBe(
-      RESET_USER.id,
-    );
-    expect(rpc).toHaveBeenCalledWith("find_profiles_by_phone_digits", { _digits: "51234567" });
-    expect(from).not.toHaveBeenCalled();
-  });
-
-  it("mints nothing when phone and username match different profiles", async () => {
-    resetState.profiles.push({
-      ...resetState.profiles[0],
-      id: "55555555-5555-4555-8555-555555555555",
-      username: "51234567",
-      phone: null,
-    });
-
-    const result = await requestReset({ identifier: "51234567" });
+    const result = await requestReset({ identifier: "87654321" });
 
     expect(result).toEqual({ ok: true });
     expect(resetState.tokens).toHaveLength(0);

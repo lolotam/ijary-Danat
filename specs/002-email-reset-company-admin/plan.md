@@ -145,11 +145,11 @@ attempt_id uuid)` with status in `ok|invalid|locked|expired|consumed|held`
 
 **B-T2 Core library.** `src/auth/passwordResetCode.server.ts`: code generation,
 HKDF key + HMAC, masking (`maskEmail`, `maskPhone` in browser-safe
-`src/auth/maskDestination.ts`), decoy generation, rate-limit queries,
-destination discovery (spec B3), direct senders (email via
-`resolveEmailSender` + provider adapter; WhatsApp via the active provider
-honoring `consume_whatsapp_quota`, building the message in memory and not
-inserting a notification row). Templates in
+`src/auth/maskDestination.ts`), uniform channel hints (`identifierHints` for all
+company-enabled channels per D4), rate-limit queries, destination discovery
+(spec B3), direct senders (email via `resolveEmailSender` + provider adapter;
+WhatsApp via the active provider honoring `consume_whatsapp_quota`, building the
+message in memory and not inserting a notification row). Templates in
 `src/lib/passwordResetCodeTemplates.ts`. Unit tests for every rule in B3–B5.
 
 **B-T3 Company server fns.** `src/fns/passwordResetCode.ts` (wrappers) +
@@ -227,7 +227,7 @@ Amendments D1–D16 in the spec are binding and override earlier sections.
 | 1   | Integration editors can intercept reset codes via own SMTP | P1  | partial | Owner decided codes go through the company option; mitigated by requiring `users.update` too (D1) instead of a platform-only sender.                                                                                                                                                                          |
 | 2   | Evolution echo stores the code in the inbox                | P1  | accept  | D2: redact outbound template-marked echoes in webhook + history sync.                                                                                                                                                                                                                                         |
 | 3   | Renter contact record is not proof of ownership            | P1  | accept  | D3: `profiles.email` / `profiles.phone` only.                                                                                                                                                                                                                                                                 |
-| 4   | Decoy flow exposes existence (channel count, errors)       | P1  | partial | D4: deterministic decoy channel sets + uniform ack. Owner requires hiding channels the account lacks, so a stable per-account set remains; stated in PR.                                                                                                                                                      |
+| 4   | Decoy flow exposes existence (channel count, errors)       | P1  | accept  | D4: uniform ack + hints from typed identifier; amended 2026-11-29 (PR #9, CodeRabbit) to list all company-enabled channels for everyone ("نعرض كل الطرق للكل") and treat unavailable chosen channels identically to decoys.                                                                                   |
 | 5   | Rate limits not atomic, decoys unlimited                   | P1  | accept  | D5: advisory-locked reserve function over an append-only event log. Test-email limits keep audit counting (low-value race, admin-only).                                                                                                                                                                       |
 | 6   | Other recovery credentials survive a reset                 | P1  | accept  | D6.                                                                                                                                                                                                                                                                                                           |
 | 7   | Code consumed though reset failed                          | P1  | partial | D7: compensate on GoTrue failure; post-change cleanup failures logged, not retried (password already changed; sessions revoke best-effort).                                                                                                                                                                   |

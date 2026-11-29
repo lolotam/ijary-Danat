@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   resolveEmailSender: vi.fn(),
@@ -75,6 +75,12 @@ beforeEach(() => {
   mocks.resolveAccountId.mockResolvedValue(USER_ID);
   mocks.resolveEmailSender.mockResolvedValue({ providers: [{ provider: "resend" }] });
   mocks.loadQrConnection.mockResolvedValue({ status: "connected", instance_name: "inst-1" });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("loadResetAccount", () => {
@@ -145,33 +151,65 @@ describe("loadCompanyResetChannels", () => {
     });
   });
 
-  it("offers the Cloud API only with a reset template mapped with the code", async () => {
+  const CLOUD_CONFIG = {
+    phone_number_id_env: "WHATSAPP_PHONE_NUMBER_ID",
+    secret_env: "WHATSAPP_ACCESS_TOKEN",
+  };
+
+  it.each([
+    { label: "no mapped template", config: CLOUD_CONFIG, template: null },
+    {
+      label: "a template without the code",
+      config: CLOUD_CONFIG,
+      template: { provider_param_keys: ["company_name"] },
+    },
+    {
+      label: "a template asking for a variable the reset cannot fill",
+      config: CLOUD_CONFIG,
+      template: { provider_param_keys: ["code", "tenant_name"] },
+    },
+    { label: "missing credential references", config: {}, template: {} },
+  ])("hides the Cloud API with $label", async ({ config, template }) => {
+    vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "1234567890");
+    vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token");
     tables.provider_configs = [
-      { provider: "whatsapp_cloud_api", is_enabled: true, config: {}, from_whatsapp: null },
+      { provider: "whatsapp_cloud_api", is_enabled: true, config, from_whatsapp: null },
     ];
+    if (template) {
+      tables.notification_templates = [
+        {
+          code: "password-reset-code",
+          provider_template_name: "reset_code_v1",
+          provider_param_keys: ["code"],
+          ...template,
+        },
+      ];
+    }
+
     await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
       whatsapp: null,
     });
+  });
 
-    // The sender refuses a template without `code`, so it is never offered.
+  it("offers the Cloud API with credentials and a template carrying the code", async () => {
+    vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "1234567890");
+    vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token");
+    tables.provider_configs = [
+      {
+        provider: "whatsapp_cloud_api",
+        is_enabled: true,
+        config: CLOUD_CONFIG,
+        from_whatsapp: null,
+      },
+    ];
     tables.notification_templates = [
       {
         code: "password-reset-code",
         provider_template_name: "reset_code_v1",
-        provider_param_keys: ["company_name"],
+        provider_param_keys: ["code", "minutes"],
       },
     ];
-    await expect(loadCompanyResetChannels(fakeDb(), COMPANY_ID)).resolves.toMatchObject({
-      whatsapp: null,
-    });
 
-    tables.notification_templates = [
-      {
-        code: "password-reset-code",
-        provider_template_name: "reset_code_v1",
-        provider_param_keys: ["code"],
-      },
-    ];
     const { whatsapp } = await loadCompanyResetChannels(fakeDb(), COMPANY_ID);
 
     expect(whatsapp).toMatchObject({ provider: "whatsapp_cloud_api" });

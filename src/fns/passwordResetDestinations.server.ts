@@ -6,6 +6,7 @@ import { resolveEmailSender } from "@/fns/emailSender.server";
 import { loadQrConnection } from "@/fns/evolutionSession.server";
 import { resolveAccountId } from "@/fns/passwordResetAccount.server";
 import type { Database, Json, LocaleCode } from "@/integrations/supabase/database.types";
+import { requiredEnv } from "@/lib/providers/types";
 import { WHATSAPP_PROVIDERS } from "@/lib/whatsappAvailability";
 import {
   isMappedIdentifier,
@@ -46,18 +47,33 @@ export type WhatsAppResetRoute =
       mapping: ProviderTemplateMapping;
     };
 
+/** متغيّرات رسالة الاستعادة التي يملأها المُرسِل؛ قالب يطلب غيرها لا يمكن إرساله. */
+export const RESET_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
+  "code",
+  "company_name",
+  "minutes",
+]);
+
 /**
- * يقرر هل ربط قالب Cloud صالح لرسالة الاستعادة: اسم قالب معتمد مسجّل ومتغيّر `code` بين متغيّراته.
+ * يتحقق محلياً أن مسار Cloud يستطيع إرسال رمز الاستعادة: مراجع بيانات الدخول، واسم قالب معتمد
+ * يحمل متغيّر `code` ولا يطلب متغيّراً لا يملؤه المُرسِل؛ يرمي بسبب الخلل.
  *
  * Shared by channel discovery and the sender's preflight, so a channel that
- * is offered is a channel the send accepts: a template without the code
- * would deliver a reset message the user cannot use.
+ * is offered is a channel the send accepts locally: a reset message without
+ * the code is useless, and a missing credential or variable fails the send
+ * before Meta is reached.
  */
-export function isResetCodeTemplate(mapping: ProviderTemplateMapping): boolean {
-  return (
-    isMappedIdentifier(mapping.provider_template_name) &&
-    (mapping.provider_param_keys ?? []).includes("code")
-  );
+export function assertCloudResetRouteReady(config: Json, mapping: ProviderTemplateMapping): void {
+  requiredEnv(config, "phone_number_id_env");
+  requiredEnv(config, "secret_env");
+  const keys = mapping.provider_param_keys ?? [];
+  if (
+    !isMappedIdentifier(mapping.provider_template_name) ||
+    !keys.includes("code") ||
+    !keys.every((key) => RESET_TEMPLATE_VARIABLES.has(key))
+  ) {
+    throw new Error("The reset WhatsApp template is not mapped with the code parameter only.");
+  }
 }
 
 /** القنوات التي تستطيع الشركة الإرسال عليها الآن. */
@@ -178,7 +194,15 @@ async function companyWhatsAppRoute(
       .eq("code", RESET_CODE_TEMPLATE_CODE)
       .maybeSingle();
     if (mapping.error) throw new Error(`template mapping read failed: ${mapping.error.message}`);
-    if (!mapping.data || !isResetCodeTemplate(mapping.data)) return null;
+    if (!mapping.data) return null;
+    try {
+      assertCloudResetRouteReady(config.config, mapping.data);
+    } catch {
+      // A route the send would refuse is hidden; the reason may name a
+      // company setting, so only a fixed code is logged.
+      console.warn("[password-reset] WHATSAPP_RESET_ROUTE_UNUSABLE");
+      return null;
+    }
     return {
       provider: "whatsapp_cloud_api",
       config: config.config,

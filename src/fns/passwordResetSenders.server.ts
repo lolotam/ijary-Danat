@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { resolveEmailSender } from "@/fns/emailSender.server";
 import {
-  isResetCodeTemplate,
+  assertCloudResetRouteReady,
   type WhatsAppResetRoute,
 } from "@/fns/passwordResetDestinations.server";
 import { brandNameFor, emailLogoFor } from "@/fns/publicBranding";
@@ -17,7 +17,7 @@ import {
 import { resolveEvolutionCredentials, sendWithEvolution } from "@/lib/providers/evolution";
 import { sendWithResend } from "@/lib/providers/resend";
 import { sendWithSmtp } from "@/lib/providers/smtp";
-import { requiredEnv, toInternationalDigits } from "@/lib/providers/types";
+import { toInternationalDigits } from "@/lib/providers/types";
 import { resolveMetaBinding } from "@/lib/providers/whatsappTemplateBinding";
 import { sendWithWhatsApp } from "@/lib/providers/whatsapp";
 
@@ -194,8 +194,8 @@ export function prepareResetCodeWhatsApp(
  *
  * The same checks the provider senders run first (`requiredEnv`,
  * `resolveEvolutionCredentials`, `toInternationalDigits`), so a send that
- * passes them can only fail at the provider. The template check is the one
- * channel discovery applies (`isResetCodeTemplate`).
+ * passes them can only fail at the provider. The Cloud check is the one
+ * channel discovery applies (`assertCloudResetRouteReady`).
  */
 function preflightWhatsAppRoute(route: WhatsAppResetRoute, to: string): void {
   toInternationalDigits(to);
@@ -203,11 +203,7 @@ function preflightWhatsAppRoute(route: WhatsAppResetRoute, to: string): void {
     resolveEvolutionCredentials(route.config);
     return;
   }
-  requiredEnv(route.config, "phone_number_id_env");
-  requiredEnv(route.config, "secret_env");
-  if (!isResetCodeTemplate(route.mapping)) {
-    throw new Error("The reset WhatsApp template is not mapped with the code parameter.");
-  }
+  assertCloudResetRouteReady(route.config, route.mapping);
 }
 
 /**

@@ -209,16 +209,30 @@ describe("link compensation and revoke after a password change (migration 350)",
     });
   });
 
-  test("revoke closes every open code and link, and blocks reopening an earlier consume", async () => {
+  test("revoke closes every open code and link", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const open = await insertCode(client, A.id, A.users.admin.id);
+      await insertToken(client, A.id, A.users.admin.id, "token-revoked");
+
+      await runAsCompanyService(client, A.id, () =>
+        client.query(`select public.revoke_password_reset_credentials($1)`, [A.users.admin.id]),
+      );
+
+      expect((await consumeAs(client, A.id, open, "good-hash")).status).toBe("consumed");
+      expect((await consumeTokenAs(client, A.id, "token-revoked")).status).toBe("expired");
+    });
+  });
+
+  test("revoke blocks reopening an earlier consume whose reservation is still live", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const used = await insertCode(client, A.id, A.users.admin.id);
       const consumed = await consumeAs(client, A.id, used, "good-hash");
       expect(consumed.status).toBe("ok");
-      await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id);
-      const open = await insertCode(client, A.id, A.users.admin.id);
-      await insertToken(client, A.id, A.users.admin.id, "token-revoked");
 
+      // The consume's reservation stays live through the revoke and the
+      // reopen check, so only the revoke's 'reset' event can refuse it.
       const reopened = await runAsCompanyService(client, A.id, async () => {
         await client.query(`select public.revoke_password_reset_credentials($1)`, [
           A.users.admin.id,
@@ -229,10 +243,9 @@ describe("link compensation and revoke after a password change (migration 350)",
         );
         return rows[0].reopened;
       });
+      expect(await releaseAs(client, A.id, A.users.admin.id, consumed.attempt_id)).toBe(true);
 
       expect(reopened).toBe(false);
-      expect((await consumeAs(client, A.id, open, "good-hash")).status).toBe("consumed");
-      expect((await consumeTokenAs(client, A.id, "token-revoked")).status).toBe("expired");
     });
   });
 

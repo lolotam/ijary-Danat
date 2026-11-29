@@ -111,6 +111,8 @@ export const codeState = {
   permits: [] as { userId: string; attemptId: string }[],
   /** حين يكون false تكون حصة واتساب الشهرية منتهية. */
   whatsappQuota: true,
+  /** رسائل واتساب المحجوزة من الحصة بعد الاسترداد. */
+  whatsappReserved: 0,
   /** يُستدعى قبل إصدار التصريح، ليحاكي الاختبار انتهاء الحجز أو الاستيلاء عليه. */
   beforePermit: null as (() => void) | null,
   /** قيمة `p_clear_must_change` في كل إنهاء. */
@@ -134,6 +136,7 @@ export function resetCodeState(): void {
   codeState.failUpdates = false;
   codeState.permits = [];
   codeState.whatsappQuota = true;
+  codeState.whatsappReserved = 0;
   codeState.beforePermit = null;
   codeState.clearFlags = [];
 }
@@ -339,7 +342,11 @@ function rpc(companyId: string, name: string, args: Record<string, unknown>) {
       return { data: owned, error: null };
     }
     case "consume_whatsapp_quota":
+      if (codeState.whatsappQuota) codeState.whatsappReserved += 1;
       return { data: codeState.whatsappQuota, error: null };
+    case "refund_whatsapp_quota":
+      codeState.whatsappReserved = Math.max(codeState.whatsappReserved - 1, 0);
+      return { data: null, error: null };
     case "finalize_password_reset": {
       codeState.clearFlags.push(args.p_clear_must_change === true);
       const owned = dropOwn(userId, attemptId);

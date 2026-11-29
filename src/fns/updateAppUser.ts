@@ -10,7 +10,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { authErrorMessage } from "@/lib/authErrorMessage";
 import { parseServerInput } from "@/lib/parseServerInput";
 import { normalisePhoneForSave } from "@/lib/phoneConflicts.server";
-import { updateAuthUserById } from "@/platform/authAdmin.server";
+import { signOutAuthUser, updateAuthUserById } from "@/platform/authAdmin.server";
 import type { AppRole, TablesUpdate } from "@/integrations/supabase/database.types";
 import { syncTenantContact } from "@/fns/syncTenantContact";
 import { isTenantAccountConflict, TENANT_ALREADY_HAS_ACCOUNT } from "@/lib/tenantPortalAccount";
@@ -100,7 +100,7 @@ async function writeAuthWithPassword(
       captured.error = result.error;
       return result;
     },
-    { scope: "user-update" },
+    { scope: "user-update", signOutOnAmbiguous: () => signOutAuthUser(userId) },
   );
   if (written.kind === "ambiguous") throw new Error("PASSWORD_UPDATE_AMBIGUOUS");
   if (written.kind === "rejected") {

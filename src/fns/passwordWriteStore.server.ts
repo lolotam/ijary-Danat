@@ -43,6 +43,8 @@ export interface CompanyPasswordWriteOptions {
   companyId?: string;
   /** يزيل وسم التغيير الإجباري عند الإنهاء، للاستعادة والتغيير الذاتي وحدهما. */
   clearMustChange?: boolean;
+  /** يضع وسم التغيير الإجباري مع التصريح، لإعادة التعيين من مشرف المنصة وحدها. */
+  setMustChange?: boolean;
 }
 
 /**
@@ -52,14 +54,15 @@ export interface CompanyPasswordWriteOptions {
  * reservation never frees, holds or finalizes a newer attempt's. The flag
  * clear rides on the finalize RPC so it runs only while this attempt still
  * owns the reservation (an older recovery never clears a newer forced
- * change set by a super admin).
+ * change set by a super admin). The flag set rides on the permit RPC for the
+ * same reason: a reset that lost its reservation never flags the account.
  */
 export function companyPasswordWriteStore(
   db: SupabaseClient<Database>,
   attempt: PasswordWriteAttempt,
   options: CompanyPasswordWriteOptions = {},
 ): PasswordWriteStore {
-  const { companyId, clearMustChange = false } = options;
+  const { companyId, clearMustChange = false, setMustChange = false } = options;
   const args = {
     p_user_id: attempt.userId,
     p_attempt_id: attempt.attemptId,
@@ -69,17 +72,21 @@ export function companyPasswordWriteStore(
    * ينفّذ دالة الحجز المسمّاة ويعيد قيمتها المنطقية، ويرمي برمز ثابت عند الفشل.
    */
   const call = async (
-    fn:
-      | "issue_password_write_permit"
-      | "release_password_reset_inflight"
-      | "record_password_reset_ambiguous",
+    fn: "release_password_reset_inflight" | "record_password_reset_ambiguous",
   ): Promise<boolean> => {
     const { data, error } = await db.rpc(fn, args);
     if (error) throw new Error(`${fn} failed`);
     return data === true;
   };
   return {
-    permit: () => call("issue_password_write_permit"),
+    permit: async () => {
+      const { data, error } = await db.rpc("issue_password_write_permit", {
+        ...args,
+        ...(setMustChange ? { p_set_must_change: true } : {}),
+      });
+      if (error) throw new Error("issue_password_write_permit failed");
+      return data === true;
+    },
     finalize: async () => {
       const { data, error } = await db.rpc("finalize_password_reset", {
         ...args,

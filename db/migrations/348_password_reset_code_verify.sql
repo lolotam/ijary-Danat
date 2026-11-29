@@ -61,6 +61,22 @@
 --   drop function if exists public.lock_password_reset_user(uuid);
 
 ------------------------------------------------------------
+-- 0. Signatures superseded by earlier drafts of 345-351
+------------------------------------------------------------
+
+-- `create or replace` with a new argument list adds an overload instead of
+-- replacing the old function, and an old overload with fewer arguments makes
+-- calls that rely on defaults ambiguous. A database that ran an earlier draft
+-- of these unreleased migrations drops them here, before the new ones exist.
+drop function if exists public.lock_password_reset_user(text, uuid);
+drop function if exists public.password_reset_held(uuid);
+drop function if exists public.release_password_reset_inflight(uuid, uuid);
+drop function if exists public.record_password_reset_ambiguous(uuid);
+drop function if exists public.record_password_reset_success(uuid);
+drop function if exists public.consume_password_reset_code(uuid, text);
+drop function if exists public.unconsume_password_reset_code(uuid);
+
+------------------------------------------------------------
 -- 1. Per-user serialization, the reservation and the write permit
 ------------------------------------------------------------
 
@@ -146,6 +162,9 @@ $$;
  * التنفيذ، أو انتهت محاولة سابقة بنتيجة غامضة من GoTrue قبل أقل من دقيقتين، في
  * الشركة أو على جانب المنصة للمستخدم نفسه.
  *
+ * Every bound here is judged on `clock_timestamp()`, not the transaction
+ * start: a call that waited on the user lock must not see a reservation or
+ * hold that ended while it waited as still live, nor the reverse.
  * The 2-minute hold is a second line behind the write permit: the permit of
  * an ambiguous attempt is dropped with its reservation, so its late write is
  * refused by the database; the hold only keeps the person from racing a
@@ -167,12 +186,12 @@ begin
      where e.company_id = public.password_reset_scope_company(p_company_id)
        and e.kind = 'ambiguous'
        and e.account_key = p_user_id::text
-       and e.created_at > now() - interval '2 minutes')
+       and e.created_at > clock_timestamp() - interval '2 minutes')
   or exists (
     select 1 from public.password_reset_inflight i
      where i.company_id = public.password_reset_scope_company(p_company_id)
        and i.user_id = p_user_id
-       and i.reserved_until > now())
+       and i.reserved_until > clock_timestamp())
   or public.platform_password_write_busy(p_user_id);
 end;
 $$;
@@ -197,7 +216,7 @@ as $$
   insert into public.password_reset_inflight
     (company_id, user_id, owner_id, reserved_until, write_permit_until)
   values (p_company_id, p_user_id, gen_random_uuid(),
-          now() + public.password_reset_inflight_ttl(), null)
+          clock_timestamp() + public.password_reset_inflight_ttl(), null)
   on conflict (company_id, user_id) do update
     set owner_id = excluded.owner_id,
         reserved_until = excluded.reserved_until,
@@ -366,7 +385,9 @@ begin
     return query select 'locked'::text, null::uuid, null::uuid;
     return;
   end if;
-  if v_row.expires_at is null or v_row.expires_at <= now() then
+  -- clock_timestamp(), not now(): a call that waited on the user lock must
+  -- not accept a code that expired during the wait.
+  if v_row.expires_at is null or v_row.expires_at <= clock_timestamp() then
     return query select 'expired'::text, null::uuid, null::uuid;
     return;
   end if;
@@ -467,7 +488,7 @@ begin
   if not exists (
     select 1 from public.password_reset_inflight i
      where i.company_id = v_company and i.user_id = v_user
-       and i.owner_id = p_attempt_id and i.reserved_until > now()
+       and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
   ) then
     return false;
   end if;

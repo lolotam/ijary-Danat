@@ -64,6 +64,26 @@ async function insertPlatformCode(client: PoolClient, userId: string): Promise<s
 }
 
 /**
+ * ينتظر حتى يظهر اتصال الكاتب في `pg_stat_activity` منتظراً قفلاً، أو يرمي بعد 5 ثوانٍ.
+ *
+ * Polled on its own connection, so the test proves the writer really queued
+ * behind the reservation row lock before the permit lapses.
+ */
+async function waitUntilBlocked(pid: number): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const { rows } = await getPool().query<{ waiting: boolean }>(
+      `select coalesce(bool_or(wait_event_type = 'Lock'), false) as waiting
+         from pg_stat_activity where pid = $1`,
+      [pid],
+    );
+    if (rows[0].waiting) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("writer never waited on the row lock");
+}
+
+/**
  * يستهلك رمز المنصة بدور `service_role` ويعيد الحالة ومعرّف المحاولة.
  */
 async function consumePlatformAs(
@@ -170,20 +190,29 @@ describe("the late write permit is bound to the attempt (350/351)", () => {
     });
   });
 
-  test("the permit closes the user's open links and codes before the write", async () => {
+  test("the permit closes the user's open link, company code and platform code before the write", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const user = A.users.admin.id;
       await insertToken(client, A.id, user, "token-before-permit");
+      const companyCode = await insertCode(client, A.id, user);
+      const platformCode = await insertPlatformCode(client, user);
       const attempt = await reserveWriteAs(client, A.id, user);
       expect(await permitAs(client, A.id, user, attempt)).toBe(true);
 
-      const { rows } = await client.query<{ open: number }>(
-        `select count(*)::int as open from public.password_reset_tokens
-          where user_id = $1 and used_at is null and expires_at > now()`,
-        [user],
+      // clock_timestamp(): the close stamps the link's expiry inside this
+      // still-open transaction, after its now().
+      const { rows } = await client.query<{ link: number; code: number; platform: number }>(
+        `select
+           (select count(*)::int from public.password_reset_tokens
+             where user_id = $1 and used_at is null and expires_at > clock_timestamp()) as link,
+           (select count(*)::int from public.password_reset_codes
+             where id = $2 and consumed_at is null) as code,
+           (select count(*)::int from public.platform_password_reset_codes
+             where id = $3 and consumed_at is null) as platform`,
+        [user, companyCode, platformCode],
       );
-      expect(rows[0].open).toBe(0);
+      expect(rows[0]).toEqual({ link: 0, code: 0, platform: 0 });
     });
   });
 
@@ -229,7 +258,7 @@ describe("the late write permit is bound to the attempt (350/351)", () => {
         `insert into public.platform_password_reset_inflight
            (user_id, owner_id, reserved_until, write_permit_until)
          values ($1, gen_random_uuid(), clock_timestamp() + interval '1 minute',
-                 clock_timestamp() + interval '1 second')`,
+                 clock_timestamp() + interval '3 seconds')`,
         [user],
       );
       await holder.query("begin");
@@ -238,13 +267,29 @@ describe("the late write permit is bound to the attempt (350/351)", () => {
         [user],
       );
 
+      const { rows: pidRows } = await writer.query<{ pid: number }>(
+        "select pg_backend_pid() as pid",
+      );
       const write = writer
         .query(`update auth.users set encrypted_password = 'late-hash' where id = $1`, [user])
         .then(
           () => null,
           (error: Error) => error.message,
         );
-      await holder.query("select pg_sleep(1.5)");
+      // The permit is still live while the writer queues behind the row lock.
+      await waitUntilBlocked(pidRows[0].pid);
+      const { rows: live } = await holder.query<{ live: boolean }>(
+        `select write_permit_until > clock_timestamp() as live
+           from public.platform_password_reset_inflight where user_id = $1`,
+        [user],
+      );
+      expect(live[0].live).toBe(true);
+      // Only then does the permit lapse, still under the lock.
+      await holder.query(
+        `select pg_sleep(extract(epoch from write_permit_until - clock_timestamp()) + 0.2)
+           from public.platform_password_reset_inflight where user_id = $1`,
+        [user],
+      );
       await holder.query("commit");
 
       expect(await write).toContain(NOT_PERMITTED);

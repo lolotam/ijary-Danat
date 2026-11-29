@@ -33,7 +33,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database, LocaleCode } from "@/integrations/supabase/database.types";
 import { passwordResetTemplate } from "@/lib/emailTemplates";
 import { parseServerInput } from "@/lib/parseServerInput";
-import { updateAuthUserById } from "@/platform/authAdmin.server";
+import { signOutAuthUser, updateAuthUserById } from "@/platform/authAdmin.server";
 
 /**
  * إعادة تعيين كلمة المرور من التطبيق: طلب الرابط، وتأكيد الرابط، والتغيير الإجباري بعد أول دخول.
@@ -393,6 +393,7 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
         {
           scope: "password-reset",
           onRejected: () => reopenRejectedLink(db, tokenId, attemptId),
+          signOutOnAmbiguous: () => signOutAuthUser(userId),
         },
       );
     } catch (error) {
@@ -437,8 +438,10 @@ export const confirmPasswordReset = createServerFn({ method: "POST" })
 /**
  * يغيّر كلمة مرور المستخدم المسجَّل دخوله ويزيل وسم التغيير الإجباري ويلغي كل الجلسات.
  *
- * The write is reserved FIRST (D7): a recovery or reset of the same account
- * in flight answers `PASSWORD_WRITE_BUSY` before anything is checked. The
+ * A read-only profile check runs first, so a profile of another company is
+ * answered as not signed in, never with a reservation error. The write is
+ * then reserved (D7): a recovery or reset of the same account in flight
+ * answers `PASSWORD_WRITE_BUSY` before the password is checked. The
  * profile, the forced-change flag and the current password are then checked
  * under that reservation, so no concurrent reset can change the password
  * between the check and the write; any refusal releases it. When
@@ -455,6 +458,7 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
     assertNotSupportSession((context as { claims?: unknown } | undefined)?.claims);
     const company = requireRequestCompany();
     const db = companyClient(company.id);
+    await assertProfileInCompany(db, company.id, context.userId);
 
     let attempt;
     try {
@@ -499,7 +503,10 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
       written = await writePasswordUnderReservation(
         store,
         () => updateAuthUserById(context.userId, { password: data.password }),
-        { scope: "password-change" },
+        {
+          scope: "password-change",
+          signOutOnAmbiguous: () => signOutAuthUser(context.userId),
+        },
       );
     } catch (error) {
       if (error instanceof PasswordWriteBusyError) {

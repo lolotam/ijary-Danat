@@ -531,7 +531,8 @@ describe("platform reset steps", () => {
       names.indexOf("audit:platform.password_reset.ambiguous"),
     );
     expect(state.held.has(ADMIN_ID)).toBe(true);
-    expect(mocks.signOutAuthUser).not.toHaveBeenCalled();
+    // The password may have changed: the sessions are swept anyway.
+    expect(mocks.signOutAuthUser).toHaveBeenCalledWith(ADMIN_ID);
   });
 
   it("keeps the earlier code verifiable when a resend is skipped past the per-admin cap", async () => {

@@ -97,7 +97,10 @@ export const changePlatformAdminPassword = createServerFn({ method: "POST" })
       written = await writePasswordUnderReservation(
         store,
         () => updatePlatformAdminPassword(userId, data.newPassword),
-        { scope: "platform-password-change" },
+        {
+          scope: "platform-password-change",
+          signOutOnAmbiguous: () => signOutAuthUser(userId),
+        },
       );
     } catch (error) {
       if (error instanceof PasswordWriteBusyError) return { ok: false, reason: "busy" };
@@ -108,17 +111,8 @@ export const changePlatformAdminPassword = createServerFn({ method: "POST" })
     }
     if (written.kind === "rejected") throw new Error(written.message);
 
-    await writePlatformAudit({
-      action: "platform_admin.password_changed",
-      entity: "platform_admin",
-      entityId: userId,
-      actorId: userId,
-      after: {
-        sessionsRevoked: "pending",
-        ...(written.revokeFailed ? { cleanup_failed: true } : {}),
-      },
-    });
-
+    // The password changed: the sign-out comes first and the audit after it,
+    // so a failed audit write can neither fail the change nor skip the sweep.
     let sessionsRevoked = true;
     try {
       const { error: signOutError } = await signOutAuthUser(userId);
@@ -127,6 +121,21 @@ export const changePlatformAdminPassword = createServerFn({ method: "POST" })
       sessionsRevoked = false;
     }
     if (!sessionsRevoked) console.error("[platform-password-change] SESSION_REVOKE_FAILED");
+
+    try {
+      await writePlatformAudit({
+        action: "platform_admin.password_changed",
+        entity: "platform_admin",
+        entityId: userId,
+        actorId: userId,
+        after: {
+          sessionsRevoked,
+          ...(written.revokeFailed ? { cleanup_failed: true } : {}),
+        },
+      });
+    } catch {
+      console.error("[platform-password-change] PLATFORM_AUDIT_FAILED");
+    }
 
     return { ok: true, sessionsRevoked };
   });

@@ -39,10 +39,20 @@
 --   drop function if exists public.begin_platform_password_reset_inflight(uuid);
 --   drop function if exists public.platform_password_reset_held(uuid);
 --   drop function if exists public.platform_password_write_busy(uuid);
+--   drop function if exists public.password_reset_caller_owns_user(uuid);
 --   drop function if exists public.reserve_platform_password_reset_slot(text, text, text);
 --   drop table if exists public.platform_password_reset_inflight;
 --   drop table if exists public.platform_password_reset_events;
 --   drop table if exists public.platform_password_reset_codes;
+
+------------------------------------------------------------
+-- 0. Signatures superseded by earlier drafts (see 348, section 0)
+------------------------------------------------------------
+
+drop function if exists public.consume_platform_password_reset_code(uuid, text);
+drop function if exists public.unconsume_platform_password_reset_code(uuid);
+drop function if exists public.record_platform_password_reset_ambiguous(uuid);
+drop function if exists public.record_platform_password_reset_success(uuid);
 
 ------------------------------------------------------------
 -- 1. Platform tables (super admin), service_role only
@@ -188,14 +198,42 @@ $$;
 ------------------------------------------------------------
 
 /*
- * يخبر جانبَ الشركة هل لمستخدم GoTrue كتابة كلمة مرور قيد التنفيذ أو فترة انتظار
- * على جانب المنصة، دون أن يفتح له جداول المنصة.
+ * يخبر هل يجوز للمستدعي أن يمسّ بيانات المنصة لمستخدم GoTrue: `service_role` دائماً،
+ * وأي دور آخر فقط إن كان المستخدم ملفاً في شركة سياقه.
+ *
+ * Read by the two definer functions below, which `company_service` may call:
+ * without it a company context could probe or close the recovery state of a
+ * super admin, or of another company's user. The caller's role comes from the
+ * `role` setting, which a definer function does not change (unlike
+ * `current_user`), exactly as `current_company_id()` reads it. Granted to no
+ * API role: only those definer functions run it, as their owner.
+ */
+create or replace function public.password_reset_caller_owns_user(p_user_id uuid)
+returns boolean
+language sql
+stable
+security invoker
+set search_path = public, pg_temp
+as $$
+  select current_setting('role', true) = 'service_role'
+      or exists (
+        select 1 from public.profiles p
+         where p.id = p_user_id
+           and p.company_id = (select public.current_company_id()));
+$$;
+
+/*
+ * يخبر جانبَ الشركة هل لمستخدم GoTrue من ملفات شركته كتابة كلمة مرور قيد التنفيذ أو
+ * فترة انتظار على جانب المنصة، دون أن يفتح له جداول المنصة.
  *
  * Security definer because `company_service` has no rights on the platform
  * tables; the owner bypasses their forced RLS. It returns one boolean for
- * one user id and reads no other column, so it reveals nothing beyond what
- * the company hold check needs. Executable by `company_service` and
- * `service_role` only.
+ * one user id and reads no other column. A company context gets false for a
+ * user who is not a profile of its own company (a super admin only, or
+ * another company's user), so it can probe no one else's state; its own
+ * profile who is also a super admin still reads the platform side, which is
+ * what keeps one reservation per GoTrue user. Bounds are judged on
+ * `clock_timestamp()`. Executable by `company_service` and `service_role` only.
  */
 create or replace function public.platform_password_write_busy(p_user_id uuid)
 returns boolean
@@ -204,14 +242,15 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select exists (
-    select 1 from public.platform_password_reset_events e
-     where e.kind = 'ambiguous'
-       and e.account_key = p_user_id::text
-       and e.created_at > now() - interval '2 minutes')
-  or exists (
-    select 1 from public.platform_password_reset_inflight i
-     where i.user_id = p_user_id and i.reserved_until > now());
+  select public.password_reset_caller_owns_user(p_user_id) and (
+    exists (
+      select 1 from public.platform_password_reset_events e
+       where e.kind = 'ambiguous'
+         and e.account_key = p_user_id::text
+         and e.created_at > clock_timestamp() - interval '2 minutes')
+    or exists (
+      select 1 from public.platform_password_reset_inflight i
+       where i.user_id = p_user_id and i.reserved_until > clock_timestamp()));
 $$;
 
 /*
@@ -234,10 +273,10 @@ as $$
     select 1 from public.password_reset_events e
      where e.kind = 'ambiguous'
        and e.account_key = p_user_id::text
-       and e.created_at > now() - interval '2 minutes')
+       and e.created_at > clock_timestamp() - interval '2 minutes')
   or exists (
     select 1 from public.password_reset_inflight i
-     where i.user_id = p_user_id and i.reserved_until > now());
+     where i.user_id = p_user_id and i.reserved_until > clock_timestamp());
 $$;
 
 /*
@@ -255,7 +294,8 @@ set search_path = public
 as $$
   insert into public.platform_password_reset_inflight
     (user_id, owner_id, reserved_until, write_permit_until)
-  values (p_user_id, gen_random_uuid(), now() + public.password_reset_inflight_ttl(), null)
+  values (p_user_id, gen_random_uuid(),
+          clock_timestamp() + public.password_reset_inflight_ttl(), null)
   on conflict on constraint platform_password_reset_inflight_pkey do update
     set owner_id = excluded.owner_id,
         reserved_until = excluded.reserved_until,
@@ -269,7 +309,8 @@ $$;
  * الشركة.
  *
  * The caller verifies the current password only after this returns, and
- * releases the reservation when the proof fails.
+ * releases the reservation when the proof fails. Only an active super admin
+ * may reserve, as the consume requires.
  */
 create or replace function public.reserve_platform_password_write(p_user_id uuid)
 returns uuid
@@ -279,7 +320,9 @@ set search_path = public
 as $$
 begin
   perform public.lock_password_reset_user(p_user_id);
-  if not exists (select 1 from public.platform_admins a where a.user_id = p_user_id) then
+  if not exists (
+    select 1 from public.platform_admins a where a.user_id = p_user_id and a.is_active
+  ) then
     raise exception 'PASSWORD_WRITE_USER_UNKNOWN' using errcode = '22023';
   end if;
   if public.platform_password_reset_held(p_user_id) then
@@ -383,7 +426,9 @@ begin
     return query select 'locked'::text, null::uuid, null::uuid;
     return;
   end if;
-  if v_row.expires_at is null or v_row.expires_at <= now() then
+  -- clock_timestamp(): a call that waited on the user lock must not accept a
+  -- code that expired during the wait.
+  if v_row.expires_at is null or v_row.expires_at <= clock_timestamp() then
     return query select 'expired'::text, null::uuid, null::uuid;
     return;
   end if;
@@ -459,7 +504,8 @@ begin
   end if;
   if not exists (
     select 1 from public.platform_password_reset_inflight i
-     where i.user_id = v_user and i.owner_id = p_attempt_id and i.reserved_until > now()
+     where i.user_id = v_user and i.owner_id = p_attempt_id
+       and i.reserved_until > clock_timestamp()
   ) then
     return false;
   end if;
@@ -484,8 +530,10 @@ $$;
  * even if the write's answer is lost or its finalize never runs. Security
  * definer because a company writer of a user who is also a super admin runs
  * as `company_service`, which has no rights on the platform tables; it only
- * closes that one user's open codes. Executable by `company_service` and
- * `service_role` only.
+ * closes that one user's open codes, and for a company context only when the
+ * user is a profile of its own company (`password_reset_caller_owns_user`),
+ * so it can never close a super admin's or another company's codes.
+ * Executable by `company_service` and `service_role` only.
  */
 create or replace function public.close_open_platform_password_reset_codes(p_user_id uuid)
 returns void
@@ -495,7 +543,8 @@ set search_path = public, pg_temp
 as $$
   update public.platform_password_reset_codes c
      set consumed_at = now()
-   where c.user_id = p_user_id and c.consumed_at is null;
+   where c.user_id = p_user_id and c.consumed_at is null
+     and public.password_reset_caller_owns_user(p_user_id);
 $$;
 
 /*
@@ -520,13 +569,19 @@ end;
 $$;
 
 /*
- * يُنهي كتابة كلمة مرور مشرف المنصة بعد قبول GoTrue لها: يُبطل رموزه المفتوحة ويسجّل
- * حدث 'reset' أولاً، ثم يحرّر حجز هذه المحاولة وحدها، في معاملة واحدة. يعيد true إن كان
- * الحجز ما زال لها.
+ * يُنهي كتابة كلمة مرور مشرف المنصة بعد قبول GoTrue لها: يسجّل حدث 'reset' دائماً، ثم
+ * يحرّر حجز هذه المحاولة وحدها، ويُغلق بيانات الاستعادة المفتوحة للمستخدم في الجانبين ما
+ * دام الحجز لها، في معاملة واحدة. يعيد true إن كان الحجز مازال لها.
  *
- * Revocation never depends on the reservation still being ours: a password
- * that changed must close every open code, even when this caller outlived
- * its own reservation.
+ * The 'reset' event never depends on the reservation: it is what stops an
+ * older consume from being reopened. The close does: every credential open
+ * at permit time was already closed by the permit (350), and no new one can
+ * be created while the reservation is live (`guard_password_reset_request`,
+ * 350), so an owned finalize closes only what slipped past as a second line,
+ * in both scopes (plpgsql: the company close is created by 350). A stale
+ * finalize (its reservation expired after its write)
+ * closes nothing: whatever is open now was requested after this write could
+ * still land, so it belongs to a newer recovery and must survive.
  */
 create or replace function public.finalize_platform_password_reset(
   p_user_id uuid,
@@ -537,11 +592,23 @@ language plpgsql
 security invoker
 set search_path = public
 as $$
+declare
+  v_company uuid;
 begin
-  perform public.revoke_platform_password_reset_codes(p_user_id);
+  perform public.lock_password_reset_user(p_user_id);
+  insert into public.platform_password_reset_events (kind, account_key)
+  values ('reset', p_user_id::text);
   delete from public.platform_password_reset_inflight i
    where i.user_id = p_user_id and i.owner_id = p_attempt_id;
-  return found;
+  if not found then
+    return false;
+  end if;
+  perform public.close_open_platform_password_reset_codes(p_user_id);
+  select p.company_id into v_company from public.profiles p where p.id = p_user_id;
+  if v_company is not null then
+    perform public.close_open_password_reset_credentials(v_company, p_user_id);
+  end if;
+  return true;
 end;
 $$;
 
@@ -574,6 +641,8 @@ grant execute on function public.unconsume_platform_password_reset_code(uuid, uu
 grant execute on function public.finalize_platform_password_reset(uuid, uuid) to service_role;
 revoke execute on function public.revoke_platform_password_reset_codes(uuid) from public, anon, authenticated;
 grant execute on function public.revoke_platform_password_reset_codes(uuid) to service_role;
+revoke execute on function public.password_reset_caller_owns_user(uuid)
+  from public, anon, authenticated, company_service, service_role;
 revoke execute on function public.platform_password_write_busy(uuid) from public, anon, authenticated;
 grant execute on function public.platform_password_write_busy(uuid) to company_service, service_role;
 revoke execute on function public.close_open_platform_password_reset_codes(uuid)

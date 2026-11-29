@@ -2832,6 +2832,11 @@ export interface Database {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
       };
+      /** Migration 345 — يعيد رسالة واتساب محجوزة إلى حصة الشركة الحالية الشهرية. */
+      refund_whatsapp_quota: {
+        Args: Record<PropertyKey, never>;
+        Returns: undefined;
+      };
       /** Migration 323 — هل يتسع حد التخزين للشركة الحالية لملف بهذا الحجم. */
       storage_within_limit: {
         Args: { _added_bytes?: number };
@@ -3653,9 +3658,14 @@ export interface Database {
         Args: { p_token_id: string; p_attempt_id: string };
         Returns: boolean;
       };
-      /** Migration 350 — يصدر تصريح الكتابة قبيل GoTrue لمحاولة تملك الحجز الحيّ؛ true إن صدر. */
+      /** Migration 350 — يصدر تصريح الكتابة قبيل GoTrue لمحاولة تملك الحجز الحيّ (ويضع وسم التغيير الإجباري عند الطلب)؛ true إن صدر. */
       issue_password_write_permit: {
-        Args: { p_user_id: string; p_attempt_id: string; p_company_id?: string | null };
+        Args: {
+          p_user_id: string;
+          p_attempt_id: string;
+          p_company_id?: string | null;
+          p_set_must_change?: boolean;
+        };
         Returns: boolean;
       };
       /** Migration 350 — نظير المنصة لإصدار التصريح. */
@@ -3668,7 +3678,7 @@ export interface Database {
         Args: { p_user_id: string; p_company_id?: string | null };
         Returns: undefined;
       };
-      /** Migration 350 — يُبطل بيانات الاستعادة المفتوحة ثم يحرّر حجز هذه المحاولة ويزيل الوسم عند الطلب؛ true إن حُرّر. */
+      /** Migration 350 — يسجّل حدث 'reset' ويحرّر حجز هذه المحاولة، ويُغلق بيانات الاستعادة ويزيل الوسم ما دام الحجز لها؛ true إن حُرّر. */
       finalize_password_reset: {
         Args: {
           p_user_id: string;

@@ -47,9 +47,16 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // migration 349): the company side may only learn whether one user id has
   // a platform write in flight or held, and close that user's open platform
   // codes before its own write. Both take a user id, return or change
-  // nothing else, and are executable by company_service and service_role only.
+  // nothing else, and are executable by company_service and service_role
+  // only. A company context reaches only a profile of its own company: both
+  // read `current_company_id()` through `password_reset_caller_owns_user`.
   "platform_password_write_busy",
   "close_open_platform_password_reset_codes",
+  // Recovery request guard (D7, migration 350): a BEFORE INSERT trigger on
+  // the company links and codes and the platform codes. It reads only the
+  // inserted row's own user's reservations in both scopes, and is
+  // executable by no API role.
+  "guard_password_reset_request",
 ]);
 
 interface DefinerRow {

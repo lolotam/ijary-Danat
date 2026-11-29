@@ -358,13 +358,16 @@ const resetPasswordSchema = z.object({
  * The write is reserved first (D7, runs as `service_role` and names the
  * company, which may be suspended), then the sessions are revoked — a password
  * change does not invalidate the tokens GoTrue has already handed out. The
- * forced-change flag is written before the password, so a failed password
- * change leaves an account that still signs in with its old password and is
- * asked to change it, never an account whose password nobody knows. Anything
+ * forced-change flag is written by the permit, right before the password and
+ * only while this attempt owns the reservation, so a failed password change
+ * leaves an account that still signs in with its old password and is asked
+ * to change it, never an account whose password nobody knows, and a reset
+ * that lost its reservation never flags the account at all. Anything
  * that fails or throws between the reservation and the write releases the
  * reservation first; the write permit is issued only after all of it. Once
  * GoTrue accepts the temporary password, a failed cleanup step returns it
- * with the fixed `RESET_CLEANUP_FAILED` warning rather than an error.
+ * with the fixed `RESET_CLEANUP_FAILED` warning rather than an error; a failed
+ * audit write is logged with a fixed code and never withholds it.
  */
 export async function platformResetPassword(input: {
   companyId: string;
@@ -392,19 +395,17 @@ export async function platformResetPassword(input: {
   // A busy reservation throws `PasswordWriteBusyError`, whose message is the
   // fixed `PASSWORD_WRITE_BUSY` code the screens map.
   const attempt = await reserveCompanyPasswordWrite(supabaseAdmin, reset.userId, reset.companyId);
-  const store = companyPasswordWriteStore(supabaseAdmin, attempt, { companyId: reset.companyId });
+  // The forced-change flag rides on the permit: set only while this attempt
+  // still owns the reservation, under the user lock.
+  const store = companyPasswordWriteStore(supabaseAdmin, attempt, {
+    companyId: reset.companyId,
+    setMustChange: true,
+  });
 
   let tempPassword: string;
   try {
     const revoked = await signOutAuthUser(reset.userId);
     if (revoked.error) throw new Error("session revoke failed: SESSION_REVOKE_FAILED");
-
-    const flagged = await supabaseAdmin
-      .from("profiles")
-      .update({ must_change_password: true })
-      .eq("id", reset.userId)
-      .eq("company_id", reset.companyId);
-    if (flagged.error) throw new Error("must_change_password write failed: FLAG_WRITE_FAILED");
 
     tempPassword = generateTemporaryPassword();
   } catch (error) {
@@ -416,7 +417,7 @@ export async function platformResetPassword(input: {
   const written = await writePasswordUnderReservation(
     store,
     () => updateAuthUserById(reset.userId, { password: tempPassword }),
-    { scope: "platform-user-reset" },
+    { scope: "platform-user-reset", signOutOnAmbiguous: () => signOutAuthUser(reset.userId) },
   );
   if (written.kind === "ambiguous") throw new Error("PASSWORD_UPDATE_AMBIGUOUS");
   if (written.kind === "rejected") throw new Error(`password update failed: ${written.message}`);
@@ -433,15 +434,21 @@ export async function platformResetPassword(input: {
   }
   if (cleanupFailed) console.error(`[platform-user-reset] ${RESET_CLEANUP_FAILED}`);
 
-  await writePlatformAudit({
-    action: "user.password_reset",
-    entity: "user",
-    entityId: reset.userId,
-    companyId: reset.companyId,
-    actorId: admin.userId,
-    before: null,
-    after: { must_change_password: true, ...(cleanupFailed ? { cleanup_failed: true } : {}) },
-  });
+  // The password already changed: a failed audit write must not withhold the
+  // temporary password the operator needs.
+  try {
+    await writePlatformAudit({
+      action: "user.password_reset",
+      entity: "user",
+      entityId: reset.userId,
+      companyId: reset.companyId,
+      actorId: admin.userId,
+      before: null,
+      after: { must_change_password: true, ...(cleanupFailed ? { cleanup_failed: true } : {}) },
+    });
+  } catch {
+    console.error("[platform-user-reset] PLATFORM_AUDIT_FAILED");
+  }
 
   return {
     userId: reset.userId,

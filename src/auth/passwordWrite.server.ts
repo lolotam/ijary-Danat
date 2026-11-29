@@ -14,14 +14,16 @@ export { PASSWORD_WRITE_BUSY };
  *     attempt still owns a live reservation (migration 350); issuing it also
  *     closes the user's open reset links and codes. The `auth.users` guard of
  *     migration 351 consumes it. A refused permit writes nothing;
- *   - accepted: finalize FIRST (revoke, log the 'reset' event, release only
- *     this attempt's reservation and, for a recovery, clear the forced-change
- *     flag while the reservation is still its own, one RPC); the caller's
- *     session sign-out comes after and can no longer skip revocation;
+ *   - accepted: finalize FIRST (log the 'reset' event, release only this
+ *     attempt's reservation and, while it is still its own, close the open
+ *     credentials and, for a recovery, clear the forced-change flag, one
+ *     RPC); the caller's session sign-out comes after and can no longer skip
+ *     revocation;
  *   - definitively refused: the caller's compensation (reopen the code or
  *     link), then release;
  *   - ambiguous: persist the owner-checked hold BEFORE any audit I/O, so a
- *     slow audit write can never delay it.
+ *     slow audit write can never delay it, then sweep the user's sessions
+ *     (best effort), since the password may have changed.
  */
 
 /** رمز السجل حين يفشل الإنهاء بعد قبول كلمة المرور (إبطال الروابط والرموز المفتوحة). */
@@ -128,16 +130,62 @@ async function issuePermit(
   let permitted: boolean;
   try {
     permitted = await store.permit();
-  } catch (error) {
+  } catch {
+    // No `cause`: the PostgREST error carries DB text a caller could log.
     logStepFailure(scope, PASSWORD_PERMIT_FAILED);
     await compensate(store, scope, onRejected);
-    throw new Error(PASSWORD_PERMIT_FAILED, { cause: error });
+    throw new Error(PASSWORD_PERMIT_FAILED);
   }
   if (!permitted) {
     logStepFailure(scope, "PASSWORD_PERMIT_REFUSED");
     await compensate(store, scope, onRejected);
     throw new PasswordWriteBusyError();
   }
+}
+
+/**
+ * يحوّل الحجز إلى فترة الانتظار، ويعيد المحاولة مرة واحدة إن رمى الاستدعاء الأول.
+ *
+ * Without the hold a lost answer leaves no ambiguous event, so the code or
+ * link could be reused against a password that did change. One retry covers
+ * a transient DB blip; after it only a fixed code is logged and the
+ * reservation expires on its own.
+ */
+async function holdWithRetry(store: PasswordWriteStore, scope: string): Promise<void> {
+  let held: boolean;
+  try {
+    held = await store.hold();
+  } catch {
+    const retried = await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
+    if (retried === null) return;
+    held = retried;
+  }
+  if (!held) logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
+}
+
+/**
+ * يُنهي جلسات المستخدم بعد ردّ ملتبس من GoTrue، ويسجّل فشله برمز ثابت دون أن يرمي.
+ *
+ * GoTrue may have written the new password: whoever held a session on the
+ * old one is signed out, as after a success. The answer to the person stays
+ * the same; this is best effort only.
+ */
+async function sweepAfterAmbiguous(
+  scope: string,
+  signOut: () => Promise<{ error: unknown }>,
+): Promise<void> {
+  await runStep(scope, "SESSION_REVOKE_FAILED", async () => {
+    const result = await signOut();
+    if (result.error) throw new Error("SESSION_REVOKE_FAILED");
+  });
+}
+
+/** خيارات الكتابة: نطاق السجل، وتعويض الرفض، وإنهاء الجلسات بعد الرد الملتبس. */
+export interface PasswordWriteOptions {
+  scope: string;
+  onRejected?: () => Promise<void>;
+  /** ينهي جلسات المستخدم (`signOutAuthUser`)؛ يُستدعى بعد الرد الملتبس وحده. */
+  signOutOnAmbiguous?: () => Promise<{ error: unknown }>;
 }
 
 /**
@@ -149,18 +197,19 @@ async function issuePermit(
  * already show); nothing else is passed on. A failed finalize is reported as
  * `revokeFailed`, so the caller audits and answers with a fixed cleanup
  * code; open credentials were already closed when the permit was issued.
+ * An ambiguous answer persists the hold first, then sweeps the sessions.
  */
 export async function writePasswordUnderReservation(
   store: PasswordWriteStore,
   run: () => Promise<AuthLikeResult>,
-  options: { scope: string; onRejected?: () => Promise<void> },
+  options: PasswordWriteOptions,
 ): Promise<PasswordWriteResult> {
-  const { scope, onRejected } = options;
+  const { scope, onRejected, signOutOnAmbiguous } = options;
   await issuePermit(store, scope, onRejected);
   const outcome = await updatePasswordWithOutcome(run);
   if (outcome.kind === "ambiguous") {
-    const held = await runStep(scope, "PASSWORD_HOLD_FAILED", store.hold);
-    if (held === false) logStepFailure(scope, "PASSWORD_HOLD_REFUSED");
+    await holdWithRetry(store, scope);
+    if (signOutOnAmbiguous) await sweepAfterAmbiguous(scope, signOutOnAmbiguous);
     logStepFailure(scope, "PASSWORD_UPDATE_AMBIGUOUS");
     return { kind: "ambiguous" };
   }

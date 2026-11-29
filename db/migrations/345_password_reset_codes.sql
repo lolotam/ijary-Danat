@@ -39,6 +39,7 @@
 --     what it can touch, so no definer allow-list entry is needed.
 --
 -- Rollback (after 351, 350, 349 and 348 are rolled back):
+--   drop function if exists public.refund_whatsapp_quota();
 --   drop function if exists public.reserve_password_reset_slot(text, text, text);
 --   drop table if exists public.password_reset_inflight;
 --   drop table if exists public.password_reset_events;
@@ -272,3 +273,38 @@ $$;
 
 revoke execute on function public.reserve_password_reset_slot(text, text, text) from public, anon, authenticated;
 grant execute on function public.reserve_password_reset_slot(text, text, text) to company_service;
+
+/*
+ * يعيد رسالة واتساب واحدة إلى الحصة الشهرية للشركة الحالية بعد حجز لم يُرسَل عليه شيء.
+ *
+ * The reset code flow reserves the quota (`consume_whatsapp_quota`, 323)
+ * before it claims the request row; when another request wins that claim, no
+ * message goes out, so the reservation is handed back here. Same company
+ * context, same Asia/Kuwait month and same advisory lock key as the consume,
+ * so a refund never races a consume of the same month; the counter never
+ * drops below zero.
+ */
+create or replace function public.refund_whatsapp_quota()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_company_id uuid := public.current_company_id();
+  v_month      date := date_trunc('month', now() at time zone 'Asia/Kuwait')::date;
+begin
+  if v_company_id is null then
+    return;
+  end if;
+  perform pg_advisory_xact_lock(
+    hashtext('company_limits_whatsapp:' || v_company_id::text || ':' || v_month::text)
+  );
+  update public.company_usage_monthly u
+     set whatsapp_sent = greatest(u.whatsapp_sent - 1, 0)
+   where u.company_id = v_company_id and u.month = v_month;
+end;
+$$;
+
+revoke all on function public.refund_whatsapp_quota() from public, anon, authenticated;
+grant execute on function public.refund_whatsapp_quota() to company_service;

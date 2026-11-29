@@ -97,13 +97,15 @@ Dokploy deploys code, never schema. Nothing applies `db/migrations/` for you, an
 
 ### Password write guard cutover (migrations 345-351)
 
-Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, so the order is fixed:
+Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, and the new bundle needs 345-350, so the order is fixed:
 
-1. Apply 345-350 and run `notify pgrst, 'reload schema';`.
-2. Deploy the new web bundle and the new worker bundle.
-3. Wait until every instance of the previous release has stopped (no old web or worker container left in Dokploy). An old instance changes passwords without a permit; once 351 is in place, those changes fail inside GoTrue.
-4. Apply 351.
-5. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
+1. Before merging to `main`, pause Dokploy auto-deploy for the web and the worker apps. A merge with auto-deploy on ships the new bundle before its schema exists.
+2. Apply 345-350 and run `notify pgrst, 'reload schema';`. The previous release does not call these functions, so it keeps working.
+3. Merge to `main`, then deploy the new web bundle and the new worker bundle.
+4. Wait until every instance of the previous release has stopped (no old web or worker container left in Dokploy). An old instance changes passwords without a permit; once 351 is in place, those changes fail inside GoTrue.
+5. Apply 351.
+6. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
+7. Turn Dokploy auto-deploy back on.
 
 Rollback: drop the trigger first (`drop trigger if exists guard_password_write on auth.users;`), then roll back the app if needed. Rolling back the app while the trigger is in place blocks every password change.
 

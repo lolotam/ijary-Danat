@@ -292,27 +292,37 @@ describe("every writer reserves, and attempts never cross (migrations 348-350)",
     });
   });
 
-  test("finalize revokes open links even when its reservation was taken over", async () => {
+  test("a stale finalize closes nothing requested after a newer write", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
       const user = A.users.admin.id;
-      const first = await reserveWriteAs(client, A.id, user);
+      const stale = await reserveWriteAs(client, A.id, user);
       await expireReservation(client, A.id, user);
-      const second = await reserveWriteAs(client, A.id, user);
-      await insertToken(client, A.id, user, "token-after-change");
+      const newer = await reserveAndPermitAs(client, A.id, user);
+      /**
+       * ينهي كتابة المحاولة المعطاة بدور `company_service` ويعيد هل كان الحجز لها.
+       */
+      const finalize = (attempt: string | null) =>
+        runAsCompanyService(client, A.id, async () => {
+          const { rows } = await client.query<{ own: boolean }>(
+            `select public.finalize_password_reset($1, $2) as own`,
+            [user, attempt],
+          );
+          return rows[0].own;
+        });
+      expect(await finalize(newer)).toBe(true);
+      // A new recovery, requested after the newer write landed.
+      await insertToken(client, A.id, user, "token-after-newer-write");
+      const code = await insertCode(client, A.id, user);
 
-      const own = await runAsCompanyService(client, A.id, async () => {
-        const { rows } = await client.query<{ own: boolean }>(
-          `select public.finalize_password_reset($1, $2) as own`,
-          [user, first],
-        );
-        return rows[0].own;
-      });
+      expect(await finalize(stale)).toBe(false);
 
-      expect(own).toBe(false);
-      expect(await reservationOwner(client, A.id, user)).toBe(second);
-      await releaseAs(client, A.id, user, second);
-      expect((await consumeTokenAs(client, A.id, "token-after-change")).status).toBe("expired");
+      const { rows } = await client.query<{ consumed_at: string | null }>(
+        `select consumed_at from public.password_reset_codes where id = $1`,
+        [code],
+      );
+      expect(rows[0].consumed_at).toBeNull();
+      expect((await consumeTokenAs(client, A.id, "token-after-newer-write")).status).toBe("ok");
     });
   });
 });

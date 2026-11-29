@@ -12,20 +12,23 @@ import {
  * السجل الثابتة لكل خطوة لاحقة.
  */
 
-/** ما يردّ به المخزن الوهمي لكل خطوة: قيمة، أو خطأ يُرمى. */
+/** ما يردّ به المخزن الوهمي لكل خطوة: قيمة، أو خطأ يُرمى، أو قائمة تُستهلك بالترتيب. */
 type StepAnswer = boolean | Error;
 
 /**
  * يبني مخزناً وهمياً يسجّل ترتيب الخطوات ويردّ بما يُعطى لكل خطوة.
  */
-function fakeStore(answers: Partial<Record<"permit" | "finalize" | "hold", StepAnswer>> = {}) {
+function fakeStore(
+  answers: Partial<Record<"permit" | "finalize" | "hold", StepAnswer | StepAnswer[]>> = {},
+) {
   const calls: string[] = [];
   /**
-   * يسجّل الخطوة ثم يعيد جوابها أو يرمي خطأها.
+   * يسجّل الخطوة ثم يعيد جوابها (التالي في القائمة إن كانت قائمة) أو يرمي خطأها.
    */
   const step = (name: "permit" | "finalize" | "hold") => async () => {
     calls.push(name);
-    const answer = answers[name] ?? true;
+    const given = answers[name];
+    const answer = (Array.isArray(given) ? given.shift() : given) ?? true;
     if (answer instanceof Error) throw answer;
     return answer;
   };
@@ -87,9 +90,12 @@ describe("writePasswordUnderReservation", () => {
     const { store, calls } = fakeStore({ permit: new Error("relation does not exist") });
     const run = vi.fn(async () => ({ error: null }));
 
-    await expect(writePasswordUnderReservation(store, run, { scope: "t" })).rejects.toThrow(
-      new Error(PASSWORD_PERMIT_FAILED),
+    const thrown = await writePasswordUnderReservation(store, run, { scope: "t" }).catch(
+      (error: unknown) => error,
     );
+
+    expect(thrown).toEqual(new Error(PASSWORD_PERMIT_FAILED));
+    expect((thrown as Error).cause).toBeUndefined();
     expect(run).not.toHaveBeenCalled();
     expect(calls).toEqual(["permit", "release"]);
     expect(loggedLines().join("\n")).not.toContain("relation does not exist");
@@ -108,6 +114,71 @@ describe("writePasswordUnderReservation", () => {
     expect(loggedLines()).toEqual(
       expect.arrayContaining(["[t] PASSWORD_HOLD_REFUSED", "[t] PASSWORD_UPDATE_AMBIGUOUS"]),
     );
+  });
+
+  it("retries a hold that threw once and logs nothing for it when the retry lands", async () => {
+    const { store, calls } = fakeStore({ hold: [new Error("connection reset"), true] });
+    const run = vi.fn(async () => {
+      throw new Error("fetch failed");
+    });
+
+    await writePasswordUnderReservation(store, run, { scope: "t" });
+
+    expect(calls).toEqual(["permit", "hold", "hold"]);
+    expect(loggedLines()).not.toContain("[t] PASSWORD_HOLD_FAILED");
+  });
+
+  it("logs only the fixed PASSWORD_HOLD_FAILED code when the hold throws twice", async () => {
+    const { store, calls } = fakeStore({
+      hold: [new Error("connection reset"), new Error("connection reset")],
+    });
+    const run = vi.fn(async () => {
+      throw new Error("fetch failed");
+    });
+
+    await expect(writePasswordUnderReservation(store, run, { scope: "t" })).resolves.toEqual({
+      kind: "ambiguous",
+    });
+    expect(calls).toEqual(["permit", "hold", "hold"]);
+    expect(loggedLines()).toContain("[t] PASSWORD_HOLD_FAILED");
+    expect(loggedLines().join("\n")).not.toContain("connection reset");
+  });
+
+  it("sweeps the sessions after the hold on an ambiguous answer, and never on a success", async () => {
+    const { store, calls } = fakeStore();
+    const signOutOnAmbiguous = vi.fn(async () => {
+      calls.push("sign-out");
+      return { error: null };
+    });
+    const lost = vi.fn(async () => {
+      throw new Error("fetch failed");
+    });
+
+    await writePasswordUnderReservation(store, lost, { scope: "t", signOutOnAmbiguous });
+    expect(calls).toEqual(["permit", "hold", "sign-out"]);
+
+    await writePasswordUnderReservation(store, async () => ({ error: null }), {
+      scope: "t",
+      signOutOnAmbiguous,
+    });
+    expect(signOutOnAmbiguous).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the ambiguous answer and logs SESSION_REVOKE_FAILED when the sweep fails", async () => {
+    const { store } = fakeStore();
+    const signOutOnAmbiguous = vi.fn(async () => ({ error: { message: "rpc unavailable" } }));
+
+    await expect(
+      writePasswordUnderReservation(
+        store,
+        async () => {
+          throw new Error("fetch failed");
+        },
+        { scope: "t", signOutOnAmbiguous },
+      ),
+    ).resolves.toEqual({ kind: "ambiguous" });
+    expect(loggedLines()).toContain("[t] SESSION_REVOKE_FAILED");
+    expect(loggedLines().join("\n")).not.toContain("rpc unavailable");
   });
 
   it("keeps a finalize that no longer owns the reservation as success and logs RESERVATION_NOT_OWNED", async () => {

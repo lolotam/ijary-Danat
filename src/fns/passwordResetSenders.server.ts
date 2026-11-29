@@ -110,6 +110,22 @@ export async function reserveResetWhatsAppQuota(db: SupabaseClient<Database>): P
 }
 
 /**
+ * يعيد رسالة واتساب محجوزة إلى حصة الشركة حين يخسر الطلب سباق الحجز ولا يُرسل شيئاً.
+ *
+ * Best effort: the reset answer never depends on it, so a failure is logged
+ * with a fixed code only and the month keeps one message too many.
+ */
+export async function refundResetWhatsAppQuota(db: SupabaseClient<Database>): Promise<void> {
+  try {
+    const refunded = await db.rpc("refund_whatsapp_quota");
+    if (!refunded.error) return;
+  } catch {
+    // Reported below with the same fixed code.
+  }
+  console.error("[password-reset] WHATSAPP_QUOTA_REFUND_FAILED");
+}
+
+/**
  * يرسل رمز الاستعادة على واتساب عبر مزوّد الشركة المفعّل.
  *
  * The month's quota is reserved by the caller first

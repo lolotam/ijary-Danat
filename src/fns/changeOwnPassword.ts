@@ -17,7 +17,7 @@ import {
 } from "@/fns/passwordWriteStore.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { parseServerInput } from "@/lib/parseServerInput";
-import { updateAuthUserById } from "@/platform/authAdmin.server";
+import { signOutAuthUser, updateAuthUserById } from "@/platform/authAdmin.server";
 
 const changeOwnPasswordSchema = z.object({
   password: z.string().min(8).max(128),
@@ -64,7 +64,10 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
       written = await writePasswordUnderReservation(
         companyPasswordWriteStore(db, attempt),
         () => updateAuthUserById(userId, { password: data.password }),
-        { scope: "renter-password-change" },
+        {
+          scope: "renter-password-change",
+          signOutOnAmbiguous: () => signOutAuthUser(userId),
+        },
       );
     } catch (error) {
       if (error instanceof PasswordWriteBusyError) {

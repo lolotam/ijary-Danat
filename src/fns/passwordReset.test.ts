@@ -377,7 +377,8 @@ describe("confirming a password reset", () => {
     expect(resetState.inflight.size).toBe(0);
     // permit, GoTrue, then the hold: before any audit I/O.
     expect(resetState.calls.indexOf("record_password_reset_ambiguous")).toBe(2);
-    expect(resetBoundary.signOutAuthUser).not.toHaveBeenCalled();
+    // The password may have changed: the sessions are swept anyway.
+    expect(resetBoundary.signOutAuthUser).toHaveBeenCalledWith(RESET_USER.id);
   });
 
   it("refuses a second confirm with the same token and updates the password once", async () => {
@@ -494,6 +495,8 @@ describe("changing the signed-in account's password", () => {
     await expect(changeOwn({ password: NEW_PASSWORD })).rejects.toThrow("Unauthorized");
     expect(resetBoundary.updateAuthUserById).not.toHaveBeenCalled();
     expect(resetBoundary.signOutAuthUser).not.toHaveBeenCalled();
+    // Refused by the read-only profile check, before any reservation.
+    expect(resetState.calls).not.toContain("reserve_password_write");
   });
 
   it("answers PASSWORD_WRITE_BUSY while a recovery of the account is in flight", async () => {

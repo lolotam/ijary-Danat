@@ -28,6 +28,7 @@ import {
 } from "@/fns/passwordResetDestinations.server";
 import {
   redactResetCode,
+  refundResetWhatsAppQuota,
   reserveResetWhatsAppQuota,
   sendResetCodeEmail,
   sendResetCodeWhatsApp,
@@ -37,7 +38,7 @@ import { brandNameFor } from "@/fns/publicBranding";
 import { readPublicBranding } from "@/fns/publicBranding.server";
 import type { Database, Json } from "@/integrations/supabase/database.types";
 import { RESET_CODE_TTL_MINUTES } from "@/lib/passwordResetCodeTemplates";
-import { updateAuthUserById } from "@/platform/authAdmin.server";
+import { signOutAuthUser, updateAuthUserById } from "@/platform/authAdmin.server";
 
 /**
  * استعادة كلمة المرور برمز من 6 أرقام لموظفي الشركة ومستأجريها (spec B2–B9).
@@ -322,7 +323,8 @@ async function deliverRealCode(
  * delivery leaves an unusable hash behind. A skipped send (hidden cap, account
  * or channel no longer eligible, WhatsApp quota spent) still claims the row
  * (`claimSkippedSend`), keeping a code already delivered: the WhatsApp quota
- * is reserved before the claim for that reason.
+ * is reserved before the claim for that reason, and handed back when the
+ * claim is lost to a concurrent request (nothing is sent then).
  */
 async function deliverIfAllowed(
   db: SupabaseClient<Database>,
@@ -346,13 +348,18 @@ async function deliverIfAllowed(
     return profile ? "CHANNEL_UNAVAILABLE" : "ACCOUNT_UNAVAILABLE";
   }
 
-  if (channel === "whatsapp" && channels.whatsapp && !(await reserveResetWhatsAppQuota(db))) {
+  const usesQuota = channel === "whatsapp" && Boolean(channels.whatsapp);
+  if (usesQuota && !(await reserveResetWhatsAppQuota(db))) {
     await claimSkippedSend(db, row, channel);
     return "WHATSAPP_QUOTA_REACHED";
   }
 
   const code = generateResetCode();
-  if (!(await claimSend(db, row, channel, hashResetCode(row.id, code)))) return "SEND_RACE_LOST";
+  if (!(await claimSend(db, row, channel, hashResetCode(row.id, code)))) {
+    // Another request won the claim and no message goes out on this one.
+    if (usesQuota) await refundResetWhatsAppQuota(db);
+    return "SEND_RACE_LOST";
+  }
   try {
     if (channel === "email") {
       await sendResetCodeEmail(company.id, {
@@ -510,6 +517,7 @@ export async function confirmResetCode(
       {
         scope: "password-reset",
         onRejected: () => reopenRejectedCode(db, input.requestId, attemptId),
+        signOutOnAmbiguous: () => signOutAuthUser(userId),
       },
     );
   } catch (error) {

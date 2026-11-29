@@ -40,6 +40,9 @@ vi.mock("@/fns/passwordResetSenders.server", () => ({
   redactResetCode: (message: string, code: string) => message.split(code).join("[code]"),
   reserveResetWhatsAppQuota: async (db: { rpc: (name: string) => Promise<{ data: unknown }> }) =>
     (await db.rpc("consume_whatsapp_quota")).data !== false,
+  refundResetWhatsAppQuota: async (db: { rpc: (name: string) => Promise<unknown> }) => {
+    await db.rpc("refund_whatsapp_quota");
+  },
   sendResetCodeEmail: mocks.sendResetCodeEmail,
   sendResetCodeWhatsApp: mocks.sendResetCodeWhatsApp,
 }));
@@ -49,6 +52,7 @@ vi.mock("@/fns/passwordResetAccount.server", () => ({
 }));
 vi.mock("@/platform/authAdmin.server", () => ({
   updateAuthUserById: mocks.updateAuthUserById,
+  signOutAuthUser: async () => ({ data: null, error: null }),
 }));
 vi.mock("@/fns/publicBranding.server", () => ({
   readPublicBranding: async () => ({ nameAr: "دانات", nameEn: "Danat" }),
@@ -326,6 +330,26 @@ describe("sendResetCode", () => {
     expect(mocks.sendResetCodeEmail).not.toHaveBeenCalled();
     expect(codeState.rows[0]).toMatchObject({ sends: 1, code_hash: null });
     expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "ACCOUNT_UNAVAILABLE" });
+  });
+
+  it("hands the WhatsApp quota back when another send wins the claim", async () => {
+    const started = await startResetCode(contextFor(), { identifier: "owner", audience: "staff" });
+    if (!started.ok) throw new Error("start failed");
+    // A concurrent send claims the row between this one's read and its claim.
+    mocks.loadCompanyResetChannel.mockImplementationOnce(async () => {
+      codeState.rows[0].sends += 1;
+      return { email: false, whatsapp: BOTH_CHANNELS.whatsapp };
+    });
+
+    const result = await sendResetCode(contextFor(), {
+      requestId: started.requestId,
+      channel: "whatsapp",
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(mocks.sendResetCodeWhatsApp).not.toHaveBeenCalled();
+    expect(codeState.whatsappReserved).toBe(0);
+    expect(codeState.audits.at(-1)).toMatchObject({ p_error_code: "SEND_RACE_LOST" });
   });
 
   it("resolves only the selected channel and sends WhatsApp to the E.164 number", async () => {

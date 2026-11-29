@@ -252,7 +252,7 @@ describe("changePlatformAdminPassword", () => {
         entity: "platform_admin",
         entity_id: adminId,
         actor_id: adminId,
-        after: { sessionsRevoked: "pending" },
+        after: { sessionsRevoked: true },
       }),
     );
     const auditJson = JSON.stringify(mocks.auditInsert.mock.calls);
@@ -260,7 +260,7 @@ describe("changePlatformAdminPassword", () => {
     expect(auditJson).not.toContain("new-password-2");
   });
 
-  it("writes audit row before revoking sessions and returns sessionsRevoked: false when revocation fails", async () => {
+  it("revokes sessions before the audit row and returns sessionsRevoked: false when revocation fails", async () => {
     const adminId = "66666666-6666-4666-8666-666666666666";
     mocks.requirePlatformAdmin.mockResolvedValue({ userId: adminId });
     stubBearerRequest(makeJwt({ sub: adminId, aal: "aal2" }));
@@ -284,19 +284,38 @@ describe("changePlatformAdminPassword", () => {
         entity: "platform_admin",
         entity_id: adminId,
         actor_id: adminId,
-        after: { sessionsRevoked: "pending" },
+        after: { sessionsRevoked: false },
       }),
     );
     const auditOrder = mocks.auditInsert.mock.invocationCallOrder[0];
     const revokeOrder =
       mocks.rpc.mock.invocationCallOrder[rpcNames().indexOf("revoke_user_sessions")];
-    expect(auditOrder).toBeLessThan(revokeOrder);
+    expect(revokeOrder).toBeLessThan(auditOrder);
     // Open reset codes were already closed by the finalize before the sweep.
     expect(rpcNames()).toContain("finalize_platform_password_reset");
     expect(errorSpy).toHaveBeenCalled();
     const logged = JSON.stringify(errorSpy.mock.calls);
     expect(logged).not.toContain("old-password-1");
     expect(logged).not.toContain("new-password-2");
+    errorSpy.mockRestore();
+  });
+
+  it("still signs out and answers success when the audit write fails after the change", async () => {
+    const adminId = "77777777-7777-4777-8777-777777777777";
+    mocks.requirePlatformAdmin.mockResolvedValue({ userId: adminId });
+    stubBearerRequest(makeJwt({ sub: adminId, aal: "aal2" }));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.auditInsert.mockResolvedValue({ error: { message: "audit table unavailable" } });
+
+    const result = await changePlatformAdminPassword({
+      data: { currentPassword: "old-password-1", newPassword: "new-password-2" },
+    });
+
+    expect(result).toEqual({ ok: true, sessionsRevoked: true });
+    expect(mocks.rpc).toHaveBeenCalledWith("revoke_user_sessions", { _user_id: adminId });
+    const logged = JSON.stringify(errorSpy.mock.calls);
+    expect(logged).toContain("PLATFORM_AUDIT_FAILED");
+    expect(logged).not.toContain("audit table unavailable");
     errorSpy.mockRestore();
   });
 

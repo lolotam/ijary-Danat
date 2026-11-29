@@ -421,9 +421,14 @@ describe("the platform account operations", () => {
         expect.objectContaining({ password: result.tempPassword }),
       );
       expect(mocks.rpc).toHaveBeenCalledWith("revoke_user_sessions", { _user_id: USER_ID });
-      expect(writeTo(writes, "profiles", "update")?.payload).toEqual({
-        must_change_password: true,
+      // The forced-change flag rides on the permit, never on a direct write.
+      expect(mocks.rpc).toHaveBeenCalledWith("issue_password_write_permit", {
+        p_user_id: USER_ID,
+        p_attempt_id: ATTEMPT_ID,
+        p_company_id: COMPANY_ID,
+        p_set_must_change: true,
       });
+      expect(writeTo(writes, "profiles", "update")).toBeUndefined();
 
       const audits = writes.filter((write) => write.table === "platform_audit_log");
       expect(audits).toHaveLength(1);
@@ -469,6 +474,23 @@ describe("the platform account operations", () => {
       expect(mocks.updateUserById).not.toHaveBeenCalled();
       expect(rpcNames()).toEqual(["reserve_password_write"]);
       expect(writeTo(writes, "profiles", "update")).toBeUndefined();
+    });
+
+    it("still returns the temporary password after both sweeps when the audit write fails", async () => {
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      installFakeDatabase({
+        ...RESET_READY,
+        "platform_audit_log:insert": { error: { message: "audit table unavailable" } },
+      });
+
+      const result = await platformResetPassword({ companyId: COMPANY_ID, userId: USER_ID });
+
+      expect(result).toEqual({ userId: USER_ID, tempPassword: expect.any(String) });
+      expect(rpcNames().filter((name) => name === "revoke_user_sessions")).toHaveLength(2);
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      expect(logged).toContain("PLATFORM_AUDIT_FAILED");
+      expect(logged).not.toContain("audit table unavailable");
+      errorSpy.mockRestore();
     });
 
     it("releases its reservation when a step before the write throws", async () => {

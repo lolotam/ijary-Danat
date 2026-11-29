@@ -130,8 +130,8 @@ async function auditPlatformReset(
       after,
       ip,
     });
-  } catch (error) {
-    console.error(`[platform-password-reset] ${action} audit failed:`, error);
+  } catch {
+    console.error(`[platform-password-reset] ${action} PLATFORM_AUDIT_FAILED`);
   }
 }
 
@@ -416,6 +416,7 @@ export async function confirmPlatformResetCode(
       {
         scope: "platform-password-reset",
         onRejected: () => reopenRejectedPlatformCode(input.requestId, attemptId),
+        signOutOnAmbiguous: () => signOutAuthUser(userId),
       },
     );
   } catch (error) {

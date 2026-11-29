@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   resolveEmailSender: vi.fn(),
   sendWithResend: vi.fn(),
   sendWithSmtp: vi.fn(),
   sendWithEvolution: vi.fn(),
+  resolveEvolutionCredentials: vi.fn(),
   sendWithWhatsApp: vi.fn(),
 }));
 
@@ -14,7 +15,10 @@ vi.mock("@/fns/publicBranding.server", () => ({
 }));
 vi.mock("@/lib/providers/resend", () => ({ sendWithResend: mocks.sendWithResend }));
 vi.mock("@/lib/providers/smtp", () => ({ sendWithSmtp: mocks.sendWithSmtp }));
-vi.mock("@/lib/providers/evolution", () => ({ sendWithEvolution: mocks.sendWithEvolution }));
+vi.mock("@/lib/providers/evolution", () => ({
+  sendWithEvolution: mocks.sendWithEvolution,
+  resolveEvolutionCredentials: mocks.resolveEvolutionCredentials,
+}));
 vi.mock("@/lib/providers/whatsapp", () => ({ sendWithWhatsApp: mocks.sendWithWhatsApp }));
 
 const {
@@ -41,6 +45,10 @@ function quotaDb(result: { data: string | null; error: { message: string } | nul
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("redactResetCode", () => {
@@ -138,23 +146,59 @@ describe("prepareResetCodeWhatsApp", () => {
     );
   });
 
-  it("refuses an unmapped Cloud template before any provider call", () => {
+  const CLOUD_MAPPING = {
+    allow_freeform: null,
+    provider_language_code: null,
+    provider_param_keys: ["code"],
+    provider_template_name: "reset_code",
+    twilio_content_sid: null,
+    twilio_variable_keys: null,
+  };
+  const CLOUD_CONFIG = {
+    phone_number_id_env: "WHATSAPP_PHONE_NUMBER_ID",
+    secret_env: "WHATSAPP_ACCESS_TOKEN",
+  };
+
+  it.each([
+    {
+      label: "a missing credential reference",
+      config: {},
+      mapping: {},
+      error: /missing phone_number_id_env/,
+    },
+    {
+      label: "a template without the code parameter",
+      config: CLOUD_CONFIG,
+      mapping: { provider_param_keys: ["company_name"] },
+      error: /does not carry the code/,
+    },
+    {
+      label: "an unmapped template",
+      config: CLOUD_CONFIG,
+      mapping: { provider_template_name: null },
+      error: /No approved Meta template/,
+    },
+  ])("refuses $label before any provider call", ({ config, mapping, error }) => {
+    vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "1234567890");
+    vi.stubEnv("WHATSAPP_ACCESS_TOKEN", "token");
     const cloud = {
       provider: "whatsapp_cloud_api" as const,
-      config: {},
+      config,
       from: null,
-      mapping: {
-        allow_freeform: null,
-        provider_language_code: null,
-        provider_param_keys: null,
-        provider_template_name: null,
-        twilio_content_sid: null,
-        twilio_variable_keys: null,
-      },
+      mapping: { ...CLOUD_MAPPING, ...mapping },
     };
 
-    expect(() => prepareResetCodeWhatsApp(cloud, whatsapp)).toThrow(/No approved Meta template/);
+    expect(() => prepareResetCodeWhatsApp(cloud, whatsapp)).toThrow(error);
     expect(mocks.sendWithWhatsApp).not.toHaveBeenCalled();
+  });
+
+  it("refuses an Evolution route whose credentials do not resolve, before any send", () => {
+    mocks.resolveEvolutionCredentials.mockImplementationOnce(() => {
+      throw new Error("Evolution provider config is missing api_base.");
+    });
+
+    expect(() => prepareResetCodeWhatsApp(evolution, whatsapp)).toThrow(/missing api_base/);
+    expect(mocks.sendWithEvolution).not.toHaveBeenCalled();
   });
 });
 

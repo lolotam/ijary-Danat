@@ -11,9 +11,10 @@ import {
   passwordResetCodeWhatsApp,
   RESET_CODE_TTL_MINUTES,
 } from "@/lib/passwordResetCodeTemplates";
-import { sendWithEvolution } from "@/lib/providers/evolution";
+import { resolveEvolutionCredentials, sendWithEvolution } from "@/lib/providers/evolution";
 import { sendWithResend } from "@/lib/providers/resend";
 import { sendWithSmtp } from "@/lib/providers/smtp";
+import { requiredEnv, toInternationalDigits } from "@/lib/providers/types";
 import { resolveMetaBinding } from "@/lib/providers/whatsappTemplateBinding";
 import { sendWithWhatsApp } from "@/lib/providers/whatsapp";
 
@@ -138,17 +139,24 @@ export async function refundResetWhatsAppQuota(
 /**
  * يجهّز رسالة رمز الاستعادة على واتساب لمزوّد الشركة المفعّل، ويعيد دالة ترسلها.
  *
- * Everything that can fail before the provider is contacted (an invalid
- * Cloud template binding) fails here, so the caller prepares the message
- * before it reserves the month's quota (`reserveResetWhatsAppQuota`) and a
- * message that never left costs nothing. Errors from either step have the
- * code scrubbed.
+ * Everything that can fail before the provider is contacted fails here: the
+ * recipient number, the provider credentials and endpoint, and the Cloud
+ * template binding, which must carry the code. So the caller prepares the
+ * message before it reserves the month's quota (`reserveResetWhatsAppQuota`)
+ * and replaces the stored hash, and a message that never left costs nothing
+ * and keeps a code already delivered. Errors from either step have the code
+ * scrubbed.
  */
 export function prepareResetCodeWhatsApp(
   route: WhatsAppResetRoute,
   delivery: ResetCodeDelivery & { senderName: string },
 ): () => Promise<void> {
   const locale = delivery.locale === "en" ? "en" : "ar";
+  try {
+    preflightWhatsAppRoute(route, delivery.to);
+  } catch (error) {
+    throw scrubbed(error, delivery.code);
+  }
   if (route.provider === "evolution_api") {
     const body = passwordResetCodeWhatsApp({
       locale,
@@ -176,6 +184,30 @@ export function prepareResetCodeWhatsApp(
   return scrubbing(delivery.code, () =>
     sendWithWhatsApp({ config: route.config, from: route.from, template, to: delivery.to }),
   );
+}
+
+/**
+ * يتحقق محلياً من رقم المستلم وإعداد المزوّد وربط قالب Cloud قبل أي حجز، ويرمي عند الخلل.
+ *
+ * The same checks the provider senders run first (`requiredEnv`,
+ * `resolveEvolutionCredentials`, `toInternationalDigits`), so a send that
+ * passes them can only fail at the provider. A Cloud mapping without the
+ * `code` parameter would deliver a reset message with no code in it.
+ */
+function preflightWhatsAppRoute(route: WhatsAppResetRoute, to: string): void {
+  toInternationalDigits(to);
+  if (route.provider === "evolution_api") {
+    resolveEvolutionCredentials(route.config);
+    return;
+  }
+  requiredEnv(route.config, "phone_number_id_env");
+  requiredEnv(route.config, "secret_env");
+  if (
+    route.mapping.provider_template_name &&
+    !route.mapping.provider_param_keys?.includes("code")
+  ) {
+    throw new Error("The reset WhatsApp template does not carry the code parameter.");
+  }
 }
 
 /**

@@ -124,7 +124,11 @@ describe("CompanyEmailSettingsCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.saveCompanyEmailSettings.mockResolvedValue({ option: "resend", secretsVersion: 2 });
-    mocks.sendCompanyTestEmail.mockResolvedValue({ ok: true });
+    mocks.sendCompanyTestEmail.mockResolvedValue({
+      ok: true,
+      from: "billing@company.kw",
+      replyTo: null,
+    });
   });
 
   afterEach(() => {

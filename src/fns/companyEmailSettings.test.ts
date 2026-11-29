@@ -366,7 +366,7 @@ describe("companyEmailSettings", () => {
   it("reserves in the admin's name, sends, and audits who started the test", async () => {
     const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, from: "billing@bayt.test", replyTo: "hello@bayt.test" });
     expect(sendWithResendMock).toHaveBeenCalledTimes(1);
     expect(state.rpcCalls.map((call) => call.fn)).toEqual([
       "reserve_company_email_test",
@@ -448,7 +448,7 @@ describe("companyEmailSettings", () => {
 
     const result = await sendCompanyTestEmail({ data: { to: "admin@bayt.test" } });
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, from: "billing@bayt.test", replyTo: "hello@bayt.test" });
     expect(errorLog).toHaveBeenCalledWith("EMAIL_TEST_AUDIT_FAILED", { companyId: COMPANY_ID });
   });
 

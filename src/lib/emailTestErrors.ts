@@ -26,6 +26,17 @@ export type EmailTestErrorCode = (typeof EMAIL_TEST_ERROR_CODES)[number];
 export type EmailTestResult = { ok: true } | { ok: false; error: EmailTestErrorCode };
 
 /**
+ * نتيجة بريد اختبار الشركة: عند النجاح تحمل المُرسِل الذي استُعمل فعلاً.
+ *
+ * The server resolves the sender itself at send time, which can differ from
+ * the preview the card shows (another admin's save, a changed company email),
+ * so the result names the sender it actually used.
+ */
+export type CompanyEmailTestResult =
+  | { ok: true; from: string; replyTo: string | null }
+  | { ok: false; error: EmailTestErrorCode };
+
+/**
  * يعيد مفتاح الترجمة لرمز فشل بريد الاختبار، أو رسالة الفشل العامة لأي قيمة أخرى.
  *
  * Unknown values (an older server, a thrown transport error) fall back to the

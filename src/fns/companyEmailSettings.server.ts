@@ -16,7 +16,7 @@ import {
 import { RESEND_WEBHOOK_SECRET_NAME } from "@/fns/emailSenderStatus";
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import type { Json } from "@/integrations/supabase/database.types";
-import type { EmailTestErrorCode, EmailTestResult } from "@/lib/emailTestErrors";
+import type { CompanyEmailTestResult, EmailTestErrorCode } from "@/lib/emailTestErrors";
 import { emailTestFailureCode } from "@/lib/providers/emailTestFailure.server";
 import { sendWithResend } from "@/lib/providers/resend";
 import { EMAIL_SENDER_NOT_CONFIGURED } from "@/lib/providers/types";
@@ -403,7 +403,7 @@ function resolveFailureCode(error: unknown): EmailTestErrorCode {
 async function deliverTestEmail(
   companyId: string,
   to: string,
-): Promise<{ option?: "platform" | "resend" | "smtp"; result: EmailTestResult }> {
+): Promise<{ option?: "platform" | "resend" | "smtp"; result: CompanyEmailTestResult }> {
   let sender: Awaited<ReturnType<typeof resolveEmailSender>>;
   try {
     sender = await resolveEmailSender({ companyId, locale: "ar" });
@@ -428,7 +428,10 @@ async function deliverTestEmail(
   try {
     if (provider.provider === "resend") await sendWithResend(message);
     else await sendWithSmtp(message);
-    return { option: sender.option, result: { ok: true } };
+    return {
+      option: sender.option,
+      result: { ok: true, from: provider.from, replyTo: sender.replyTo ?? null },
+    };
   } catch (error) {
     return { option: sender.option, result: { ok: false, error: emailTestFailureCode(error) } };
   }
@@ -437,8 +440,8 @@ async function deliverTestEmail(
 /**
  * يرسل رسالة اختبار متزامنة عبر خيار البريد المحفوظ للشركة، مع حدّ 5 رسائل في الساعة وتدقيق كل محاولة.
  *
- * Returns only `{ ok }` or a fixed `EMAIL_TEST_*` code, never provider or
- * database text. An outcome audit that fails to write is logged with a fixed
+ * Returns `{ ok, from, replyTo }` (the sender actually used) or a fixed
+ * `EMAIL_TEST_*` code, never provider or database text. An outcome audit that fails to write is logged with a fixed
  * code and does not turn a delivered test into an error: the attempt itself is
  * already recorded by the reservation.
  */
@@ -446,7 +449,7 @@ export async function sendCompanyTestEmailForCompany(
   companyId: string,
   actorId: string,
   input: SendCompanyTestEmailInput,
-): Promise<EmailTestResult> {
+): Promise<CompanyEmailTestResult> {
   const db = companyClient(companyId);
   const reservation = await reserveTestSlot(db, companyId, actorId, input.to);
   if ("error" in reservation) return { ok: false, error: reservation.error };

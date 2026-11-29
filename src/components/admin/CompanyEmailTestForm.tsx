@@ -11,21 +11,29 @@ import { emailTestErrorKey } from "@/lib/emailTestErrors";
 
 const testRecipientSchema = z.string().trim().email();
 
+/** ناتج اختبار معروض: رسالته، والمُرسِل المستعمل عند النجاح، ومفتاح الإعدادات التي أُنتج تحتها. */
+type TestOutcome = {
+  ok: boolean;
+  message: string;
+  sender?: { from: string; replyTo: string | null };
+  key?: string;
+};
+
 /**
  * نموذج إرسال بريد اختباري متزامن عبر الخيار المحفوظ للشركة.
  *
  * Kept outside the main settings `<form>` so submitting a test email never
  * submits or validates unsaved credential edits. It shares the card's
- * operation lock: `onSendStart` refuses a send while a save or reload runs,
- * and a test result describes the saved settings, so it is cleared when
- * `resultKey` (the sender those settings send with) changes. A background refetch is not
- * under that lock, so a send remembers the generation it started in and its
- * response is dropped once any committed revision change has happened since:
- * it would report on settings the card no longer shows. The generation
- * advances in an effect (committed renders only, so an abandoned concurrent
- * render cannot drop a valid result) and on every change, so A -> B -> A
- * still drops a response sent under A. A result is also tagged with its key
- * and rendered only under that key, so it never flashes beside new settings.
+ * operation lock: `onSendStart` refuses a send while a save or reload runs.
+ * A success names the From and Reply-To the server actually used, since the
+ * card's preview can be stale (another admin's save, a changed company
+ * email); a refetch therefore leaves it in place. `resultKey` changes when
+ * this card saves or reloads settings, and that clears the result: it would
+ * otherwise sit under the newly saved values it never tested. A send
+ * remembers the generation it started in and its response is dropped once the
+ * key has changed since; the generation advances in an effect (committed
+ * renders only) and on every change, so A -> B -> A still drops it. A result
+ * is also tagged with its key and rendered only under that key.
  */
 export function CompanyEmailTestForm({
   disabled,
@@ -35,13 +43,13 @@ export function CompanyEmailTestForm({
   disabled?: boolean;
   /** يأخذ قفل البطاقة ويعيد دالة تحريره، أو null إن كانت عملية أخرى جارية. */
   onSendStart?: () => (() => void) | null;
-  /** مفتاح الإعدادات المحفوظة التي يصفها الناتج؛ تغيّره يمسح الناتج. */
+  /** يتغيّر عند كل حفظ أو إعادة تحميل من البطاقة؛ تغيّره يمسح الناتج. */
   resultKey?: string;
 }) {
   const { t } = useI18n();
   const [recipient, setRecipient] = useState("");
   const [sending, setSending] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; message: string; key?: string } | null>(null);
+  const [result, setResult] = useState<TestOutcome | null>(null);
   // Shown only under the key it was produced for, checked in render: a new key
   // hides it in the very commit that brings the new settings, before the
   // clearing effect runs.
@@ -69,7 +77,7 @@ export function CompanyEmailTestForm({
     const sentGeneration = generation.current;
     const sentKey = resultKey;
     /** ينشر ناتج الإرسال ما لم تتغيّر الإعدادات المحفوظة منذ بدئه، ولو عادت لاحقاً. */
-    const publish = (next: { ok: boolean; message: string }) => {
+    const publish = (next: Omit<TestOutcome, "key">) => {
       if (generation.current === sentGeneration) setResult({ ...next, key: sentKey });
     };
     setSending(true);
@@ -78,7 +86,11 @@ export function CompanyEmailTestForm({
       const response = await sendCompanyTestEmail({ data: { to: parsed.data } });
       publish(
         response.ok
-          ? { ok: true, message: t("emailSender.test.success") }
+          ? {
+              ok: true,
+              message: t("emailSender.test.success"),
+              sender: { from: response.from, replyTo: response.replyTo },
+            }
           : { ok: false, message: t(emailTestErrorKey(response.error)) },
       );
     } catch {
@@ -121,6 +133,13 @@ export function CompanyEmailTestForm({
           className={shownResult.ok ? "text-xs text-emerald-700" : "text-xs text-destructive"}
         >
           {shownResult.message}
+          {shownResult.sender ? (
+            <span className="mt-0.5 block text-muted-foreground">
+              {t("emailSender.from")}: <span dir="ltr">{shownResult.sender.from}</span>
+              {" · "}
+              {t("emailSender.replyTo")}: <span dir="ltr">{shownResult.sender.replyTo ?? "—"}</span>
+            </span>
+          ) : null}
         </p>
       ) : null}
     </form>

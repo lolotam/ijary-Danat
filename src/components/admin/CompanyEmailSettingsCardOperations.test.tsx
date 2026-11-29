@@ -75,6 +75,10 @@ const NEWER_RESEND_STATUS: EmailSenderStatus = {
   revision: { option: "resend", resend: 4, smtp: null },
 };
 
+type SentResult = { ok: true; from: string; replyTo: string | null };
+
+const SENT: SentResult = { ok: true, from: "billing@company.kw", replyTo: null };
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -163,7 +167,7 @@ describe("CompanyEmailSettingsCard operations", () => {
     vi.clearAllMocks();
     mocks.validationGate.mockImplementation(async () => undefined);
     mocks.saveCompanyEmailSettings.mockResolvedValue({ option: "resend", secretsVersion: 4 });
-    mocks.sendCompanyTestEmail.mockResolvedValue({ ok: true });
+    mocks.sendCompanyTestEmail.mockResolvedValue(SENT);
   });
 
   afterEach(() => {
@@ -282,7 +286,7 @@ describe("CompanyEmailSettingsCard operations", () => {
     });
 
     it("disables Save and Reload while a test sends, and leaves the fields editable", async () => {
-      const send = deferred<{ ok: true }>();
+      const send = deferred<SentResult>();
       await mountAfterConflict(vi.fn().mockResolvedValue(RESEND_STATUS));
       mocks.saveCompanyEmailSettings.mockClear();
       mocks.sendCompanyTestEmail.mockReturnValueOnce(send.promise);
@@ -302,35 +306,35 @@ describe("CompanyEmailSettingsCard operations", () => {
       await settle();
       expect(mocks.saveCompanyEmailSettings).not.toHaveBeenCalled();
 
-      await act(async () => send.resolve({ ok: true }));
+      await act(async () => send.resolve(SENT));
       await settle();
       expect(buttonByText("emailSender.saveButton").disabled).toBe(false);
     });
 
-    it("drops a test result sent before a refetch changed the revision, even when it returns", async () => {
-      const send = deferred<{ ok: true }>();
+    it("names the sender a test used and keeps that result across a refetch", async () => {
+      const send = deferred<SentResult>();
       mocks.sendCompanyTestEmail.mockReturnValueOnce(send.promise);
       await mount(RESEND_STATUS);
       await type(inputById("company-email-test-to"), "owner@company.kw");
-      const success = dictionaries.ar["emailSender.test.success"];
 
       await act(async () => {
         testForm().requestSubmit();
       });
+      // Another admin's save lands; the server sent with that newer sender.
       render({ status: NEWER_RESEND_STATUS });
       await settle();
-      await act(async () => send.resolve({ ok: true }));
+      await act(async () =>
+        send.resolve({ ok: true, from: "newer@company.kw", replyTo: "office@company.kw" }),
+      );
       await settle();
-      expect(container.textContent).not.toContain(success);
-      expect(inputById("company-email-test-to").disabled).toBe(false);
 
-      // A -> B -> A: a stale refetch restoring the sent revision must not revive it.
-      render({ status: RESEND_STATUS });
-      await settle();
-      expect(container.textContent).not.toContain(success);
+      const result = container.querySelector('[role="status"]');
+      expect(result?.textContent).toContain(dictionaries.ar["emailSender.test.success"]);
+      expect(result?.textContent).toContain("newer@company.kw");
+      expect(result?.textContent).toContain("office@company.kw");
     });
 
-    it("clears a test result when the saved revision changes, and only then", async () => {
+    it("clears a test result when this card saves new settings", async () => {
       await mount(RESEND_STATUS);
       await type(inputById("company-email-test-to"), "owner@company.kw");
       await act(async () => {
@@ -340,50 +344,8 @@ describe("CompanyEmailSettingsCard operations", () => {
       const success = dictionaries.ar["emailSender.test.success"];
       expect(container.textContent).toContain(success);
 
-      render({ status: { ...RESEND_STATUS } });
-      await settle();
-      expect(container.textContent).toContain(success);
-
-      render({ status: NEWER_RESEND_STATUS });
-      await settle();
-      expect(container.textContent).not.toContain(success);
-    });
-
-    it("clears a test result when Reply-To changes without a new revision", async () => {
-      await mount(RESEND_STATUS);
-      await type(inputById("company-email-test-to"), "owner@company.kw");
-      await act(async () => {
-        testForm().requestSubmit();
-      });
-      await settle();
-      const success = dictionaries.ar["emailSender.test.success"];
-      expect(container.textContent).toContain(success);
-
-      render({ status: { ...RESEND_STATUS, replyTo: "office@company.kw" } });
-      await settle();
-      expect(container.textContent).not.toContain(success);
-    });
-
-    it("waits for the post-save refetch, then keeps the result of a test sent after it", async () => {
-      await mount(RESEND_STATUS);
       await click(buttonByText("emailSender.saveButton"));
-      // Saved at resend 4 while the card still shows resend 3.
-      expect(inputById("company-email-test-to").disabled).toBe(true);
-
-      render({ status: NEWER_RESEND_STATUS });
-      await settle();
-      expect(inputById("company-email-test-to").disabled).toBe(false);
-      await type(inputById("company-email-test-to"), "owner@company.kw");
-      await act(async () => {
-        testForm().requestSubmit();
-      });
-      await settle();
-      const success = dictionaries.ar["emailSender.test.success"];
-      expect(container.textContent).toContain(success);
-
-      render({ status: { ...NEWER_RESEND_STATUS } });
-      await settle();
-      expect(container.textContent).toContain(success);
+      expect(container.textContent).not.toContain(success);
     });
   });
 

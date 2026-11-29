@@ -87,11 +87,6 @@ type SettingsRevision = EmailSenderStatus["revision"];
 /** قبل وصول الحالة: خيار المنصة ولا صف معروف لأي مزوّد. */
 const NO_REVISION: SettingsRevision = { option: "platform", resend: null, smtp: null };
 
-/** مفتاح نصّي لمراجعة الإعدادات، يتغيّر كلما تغيّرت الإعدادات المحفوظة. */
-function revisionKey(revision: SettingsRevision): string {
-  return `${revision.option}:${revision.resend ?? ""}:${revision.smtp ?? ""}`;
-}
-
 /**
  * يبني حمولة الحفظ لخادم إعدادات البريد، مع إسقاط الأسرار الفارغة للإبقاء على المحفوظ منها،
  * ومعها مراجعة الإعدادات التي بُني منها النموذج ليرفض الخادم نموذجاً قديماً.
@@ -211,11 +206,9 @@ export function CompanyEmailSettingsCard({
   // another admin's save is refused (`EMAIL_SETTINGS_CONFLICT`) instead of
   // mixing them with the newer stored settings.
   const revisionRef = useRef<SettingsRevision>(status?.revision ?? NO_REVISION);
-  // The revision the stored settings are known to be at: a save moves it ahead
-  // of `status` until the refetch it triggers lands.
-  const [savedRevision, setSavedRevision] = useState(() =>
-    revisionKey(status?.revision ?? NO_REVISION),
-  );
+  // Advances on every save or reload this card makes: a test result from
+  // before it describes settings the admin has just replaced.
+  const [settingsEpoch, setSettingsEpoch] = useState(0);
 
   // `keepDirtyValues`: a refetch (after a save, or a window refocus) fills only
   // the fields the admin has not touched, so an edit made after a save is not
@@ -224,20 +217,8 @@ export function CompanyEmailSettingsCard({
   useEffect(() => {
     if (!status) return;
     if (!editedRef.current) revisionRef.current = status.revision;
-    setSavedRevision(revisionKey(status.revision));
     form.reset(formValuesFromStatus(status), { keepDirtyValues: true });
   }, [form, status]);
-
-  const statusRevision = revisionKey(status?.revision ?? NO_REVISION);
-  // Between a save and the refetch it triggers, the card still shows the
-  // sender from before the save while a test would send with the saved one:
-  // the test waits for the refetch, so a result always sits next to the
-  // sender it used and a catch-up refetch never discards it.
-  const awaitingSavedStatus = Boolean(status) && savedRevision !== statusRevision;
-  // The sender a test result describes, read from the incoming status in the
-  // same render as the details it shows: the revision, plus From and Reply-To,
-  // which change without it (Reply-To is the company email).
-  const testResultKey = `${statusRevision}|${status?.from ?? ""}|${status?.replyTo ?? ""}`;
 
   const selectedOption = form.watch("option");
   const platformUnavailable = status ? !status.platformAvailable : false;
@@ -298,7 +279,7 @@ export function CompanyEmailSettingsCard({
         option: saved.option,
         ...(saved.option !== "platform" ? { [saved.option]: saved.secretsVersion } : {}),
       };
-      setSavedRevision(revisionKey(revisionRef.current));
+      setSettingsEpoch((epoch) => epoch + 1);
       // The saved values become the clean baseline; anything typed from here on
       // is dirty and survives the refetch that `onSaved` triggers.
       form.reset({ ...values, apiKey: "", webhookSecret: "", password: "" });
@@ -331,7 +312,7 @@ export function CompanyEmailSettingsCard({
         return;
       }
       revisionRef.current = fresh.revision;
-      setSavedRevision(revisionKey(fresh.revision));
+      setSettingsEpoch((epoch) => epoch + 1);
       form.reset(formValuesFromStatus(fresh));
       setConflict(false);
       setSaveError(null);
@@ -522,9 +503,9 @@ export function CompanyEmailSettingsCard({
             {/* The server requires the same two permissions as Save. */}
             {canSave ? (
               <CompanyEmailTestForm
-                disabled={busy || awaitingSavedStatus}
+                disabled={busy}
                 onSendStart={startTest}
-                resultKey={testResultKey}
+                resultKey={String(settingsEpoch)}
               />
             ) : null}
 

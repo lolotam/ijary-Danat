@@ -113,6 +113,22 @@ Dokploy deploys code, never schema. Nothing applies `db/migrations/` for you, an
 4. Run `notify pgrst, 'reload schema';`. Without it, new RPCs answer 404 from PostgREST's stale schema cache.
 5. After a schema change, run `bun run gen:types` and hand-copy the new table, column or RPC entry into `src/integrations/supabase/database.types.ts`. The generated file is a reference only.
 
+### Password write guard cutover (migrations 344-351)
+
+IJARY runs as one Dokploy Compose project ([`stack.compose.yml`](stack.compose.yml)): `ijary-web`, `ijary-worker`, `ijary-auth` (GoTrue), and `ijary-db` (PostgreSQL) are services in that same stack, not separate Dokploy apps. Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, and the new bundle needs the pending migrations 344, 345, 348, 349 and 350. The new bundle must also never serve password writes without the trigger: a timed-out GoTrue update can commit after its permit and its hold ended, and without the trigger nothing stops it from overwriting a newer reset. So the cutover is a short maintenance window in which no app instance runs:
+
+1. Before merging to `main`, pause the IJARY Compose project's auto-deploy setting in Dokploy and confirm no deployment is pending or running. A merge with auto-deploy on ships the new bundle before its schema exists.
+2. Check which migrations are already applied on `ijary-db` (346, 347, 352 and 353 came from `main` and should already be there; confirm it rather than assume it). Then apply only the pending files, one at a time in numeric order: `344`, `345`, `348`, `349`, `350`. Never apply a range of numbers, and never re-run a released migration. Run `notify pgrst, 'reload schema';` afterwards. The previous release does not call these functions, so it keeps working.
+3. Merge to `main`.
+4. Stop only `ijary-web` and `ijary-worker` (keeping `ijary-db` running for the migrations), and wait until no container of either is left running. From here no process can call GoTrue's password update.
+5. Stop `ijary-auth` (GoTrue) and keep it stopped, so Kong has no Auth upstream and no password update can start from here. A password update GoTrue was still handling dies with its database connection, and Postgres rolls that transaction back. Then confirm nothing of GoTrue's is still open: `select count(*) from pg_stat_activity where usename = 'supabase_auth_admin' and state <> 'idle';` returns 0.
+6. Apply 351 against `ijary-db` and run `notify pgrst, 'reload schema';`.
+7. Start `ijary-auth` again, and deploy the merged revision so `ijary-web` and `ijary-worker` run the new bundle.
+8. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
+9. Re-enable the IJARY Compose project's auto-deploy setting in Dokploy only after the migrations are verified and the merged revision is deployed.
+
+Rollback uses the same window, in reverse: first pause the IJARY Compose project's auto-deploy setting in Dokploy and confirm no deployment is pending or running. Stop only `ijary-web`, `ijary-worker` and `ijary-auth` (keeping `ijary-db` running), confirm the same `pg_stat_activity` query returns 0, drop the trigger (`drop trigger if exists guard_password_write on auth.users;`), then start `ijary-auth` again and deploy the previous release. Keep the project's auto-deploy setting paused until the project's source revision is compatible with the rolled-back schema. The previous release must never run with the trigger (it issues no permits, so every password change fails), and the new release must never run without it.
+
 ## Backups
 
 - Dump the database with `pg_dump` before schema changes and on the owner's backup schedule.

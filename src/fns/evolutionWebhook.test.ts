@@ -32,6 +32,10 @@ process.env.INTEGRATIONS_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
 
 import { loadHiddenIntegrations } from "@/company/requireIntegration";
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
+import {
+  passwordResetCodeWhatsApp,
+  RESET_CODE_REDACTED_BODY,
+} from "@/lib/passwordResetCodeTemplates";
 import { encryptSecret } from "@/lib/secrets.server";
 
 const db = {
@@ -314,6 +318,36 @@ describe("respondToEvolutionWebhook", () => {
 
     const rows = db.rpcCalls[0].args.p_rows as Array<Record<string, unknown>>;
     expect(rows[0]).toMatchObject({ direction: "outbound", from_me: true, push_name: null });
+  });
+
+  it("stores the echo of our reset code text redacted and leaves other texts as written (D2)", async () => {
+    const codeText = passwordResetCodeWhatsApp({
+      locale: "ar",
+      senderName: "دانات",
+      code: "042913",
+    });
+    const item = (id: string, fromMe: boolean, text: string) => ({
+      key: { id, remoteJid: "96550123456@s.whatsapp.net", fromMe },
+      message: { extendedTextMessage: { text } },
+    });
+
+    await callWebhook(
+      webhookRequest(
+        messageEvent([
+          item("echo", true, codeText),
+          item("plain-out", true, "تم استلام دفعتك"),
+          item("quoted-in", false, codeText),
+        ]),
+      ),
+    );
+
+    const rows = db.rpcCalls[0].args.p_rows as Array<Record<string, unknown>>;
+    expect(rows.map((row) => [row.message_id, row.body])).toEqual([
+      ["echo", RESET_CODE_REDACTED_BODY],
+      ["plain-out", "تم استلام دفعتك"],
+      ["quoted-in", codeText],
+    ]);
+    expect(JSON.stringify(rows[0])).not.toContain("042913");
   });
 
   it("resolves @lid ids via remoteJidAlt and drops unresolved ones and groups", async () => {

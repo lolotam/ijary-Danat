@@ -32,6 +32,7 @@ import { supportSession } from "./ar/supportSession";
 import { marketing } from "./ar/marketing";
 import { deferred } from "./ar/deferred";
 import { account } from "./ar/account";
+import { forgotPassword } from "./ar/forgotPassword";
 
 /**
  * كتالوج الترجمة العربية — اللغة الافتراضية للمنتج.
@@ -81,4 +82,5 @@ export const ar: Record<string, string> = {
   ...marketing,
   ...deferred,
   ...account,
+  ...forgotPassword,
 };

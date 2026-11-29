@@ -59,6 +59,8 @@ export const account: Record<string, string> = {
   "account.platformPassword.error.mismatch": "كلمتا المرور غير متطابقتين.",
   "account.platformPassword.error.wrongPassword": "كلمة المرور الحالية غير صحيحة.",
   "account.platformPassword.error.rateLimited": "محاولات كثيرة. حاول مرة أخرى لاحقاً.",
+  "account.platformPassword.error.busy":
+    "يجري تغيير آخر لكلمة المرور هذه الآن. حاول مرة أخرى بعد دقائق.",
   "account.platformPassword.error.generic": "تعذّر تغيير كلمة المرور. حاول مرة أخرى.",
 
   "account.2fa.title": "التحقق بخطوتين",

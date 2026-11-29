@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
-import type { WhatsappConnectionRow } from "@/integrations/supabase/database.types";
 import { decryptSecret } from "@/lib/secrets.server";
 import { META_GRAPH_API_VERSION } from "@/whatsapp/cloudApi";
 import {
@@ -11,183 +10,16 @@ import {
   getEmbeddedSignupConfig,
   saveCloudCredentials,
 } from "@/whatsapp/embeddedSignup";
-
-const MASTER_KEY_B64 = Buffer.alloc(32, 9).toString("base64");
-const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
-const OTHER_COMPANY_ID = "99999999-9999-4999-8999-999999999999";
-const CONNECTION_ID = "22222222-2222-4222-8222-222222222222";
-const OTHER_CONNECTION_ID = "33333333-3333-4333-8333-333333333333";
-const PHONE_NUMBER_ID = "109876543210";
-const WABA_ID = "987654321098";
-
-interface FakeSecretRow {
-  company_id: string;
-  owner_kind: string;
-  owner_id: string;
-  name: string;
-  ciphertext: string;
-  iv: string;
-  auth_tag: string;
-  key_version: number;
-  last4: string;
-  version: number;
-}
-
-/**
- * يبني عميل Supabase وهمياً في الذاكرة لجدولي `whatsapp_connections` و`company_secrets`.
- */
-function createFakeDb(options?: {
-  initialConnections?: WhatsappConnectionRow[];
-  simulatePhoneInUseConstraint?: boolean;
-}) {
-  const connections: WhatsappConnectionRow[] = (options?.initialConnections ?? []).map((row) => ({
-    ...row,
-  }));
-  const secrets: FakeSecretRow[] = [];
-
-  function makeBuilder(table: "whatsapp_connections" | "company_secrets") {
-    const filters: Array<(row: Record<string, unknown>) => boolean> = [];
-    let pendingInsert: Record<string, unknown> | null = null;
-    let pendingUpdate: Record<string, unknown> | null = null;
-    let wantSingle = false;
-    let wantMaybeSingle = false;
-    let orderDesc = false;
-    let limitCount: number | null = null;
-
-    const execute = (): { data: unknown; error: { message: string; code?: string } | null } => {
-      if (table === "company_secrets") {
-        if (pendingInsert) {
-          const row = pendingInsert as unknown as FakeSecretRow;
-          secrets.push(row);
-          return { data: wantSingle || wantMaybeSingle ? row : [row], error: null };
-        }
-        let matched = secrets.filter((row) =>
-          filters.every((fn) => fn(row as unknown as Record<string, unknown>)),
-        );
-        if (orderDesc) {
-          matched = [...matched].sort((a, b) => b.version - a.version);
-        }
-        if (limitCount !== null) {
-          matched = matched.slice(0, limitCount);
-        }
-        return {
-          data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-          error: null,
-        };
-      }
-
-      if (pendingInsert) {
-        if (options?.simulatePhoneInUseConstraint && pendingInsert.is_active === true) {
-          return {
-            data: null,
-            error: {
-              code: "23505",
-              message:
-                'duplicate key value violates unique constraint "whatsapp_connections_active_phone_number_id_uidx"',
-            },
-          };
-        }
-        const now = "2026-11-28T00:00:00.000Z";
-        const row: WhatsappConnectionRow = {
-          id: CONNECTION_ID,
-          company_id: pendingInsert.company_id as string,
-          method: pendingInsert.method as WhatsappConnectionRow["method"],
-          is_active: (pendingInsert.is_active as boolean) ?? false,
-          status: (pendingInsert.status as WhatsappConnectionRow["status"]) ?? "disconnected",
-          connected_number: (pendingInsert.connected_number as string | null) ?? null,
-          instance_name: (pendingInsert.instance_name as string | null) ?? null,
-          phone_number_id: (pendingInsert.phone_number_id as string | null) ?? null,
-          waba_id: (pendingInsert.waba_id as string | null) ?? null,
-          last_qr: null,
-          last_seen_at: null,
-          last_error: (pendingInsert.last_error as string | null) ?? null,
-          disconnect_alert_armed: false,
-          disconnected_at: null,
-          connected_at: (pendingInsert.connected_at as string | null) ?? null,
-          created_at: now,
-          updated_at: now,
-        };
-        connections.push(row);
-        return { data: wantSingle || wantMaybeSingle ? row : [row], error: null };
-      }
-
-      const matched = connections.filter((row) =>
-        filters.every((fn) => fn(row as unknown as Record<string, unknown>)),
-      );
-
-      if (pendingUpdate) {
-        if (options?.simulatePhoneInUseConstraint && pendingUpdate.is_active === true) {
-          return {
-            data: null,
-            error: {
-              code: "23505",
-              message:
-                'duplicate key value violates unique constraint "whatsapp_connections_active_phone_number_id_uidx"',
-            },
-          };
-        }
-        for (const row of matched) {
-          Object.assign(row, pendingUpdate);
-        }
-        return {
-          data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-          error: null,
-        };
-      }
-
-      return {
-        data: wantSingle || wantMaybeSingle ? (matched[0] ?? null) : matched,
-        error: null,
-      };
-    };
-
-    const builder: Record<string, unknown> = {
-      select: () => builder,
-      insert: (values: Record<string, unknown>) => {
-        pendingInsert = values;
-        return builder;
-      },
-      update: (values: Record<string, unknown>) => {
-        pendingUpdate = values;
-        return builder;
-      },
-      eq: (col: string, val: unknown) => {
-        filters.push((row) => row[col] === val);
-        return builder;
-      },
-      neq: (col: string, val: unknown) => {
-        filters.push((row) => row[col] !== val);
-        return builder;
-      },
-      order: (_col: string, opts?: { ascending?: boolean }) => {
-        orderDesc = opts?.ascending === false;
-        return builder;
-      },
-      limit: (count: number) => {
-        limitCount = count;
-        return builder;
-      },
-      single: () => {
-        wantSingle = true;
-        return Promise.resolve(execute());
-      },
-      maybeSingle: () => {
-        wantMaybeSingle = true;
-        return Promise.resolve(execute());
-      },
-      then: (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
-        Promise.resolve(execute()).then(onFulfilled, onRejected),
-    };
-
-    return builder;
-  }
-
-  return {
-    connections,
-    secrets,
-    from: vi.fn((table: "whatsapp_connections" | "company_secrets") => makeBuilder(table)),
-  };
-}
+import {
+  COMPANY_ID,
+  MASTER_KEY_B64,
+  OTHER_COMPANY_ID,
+  OTHER_CONNECTION_ID,
+  PHONE_NUMBER_ID,
+  WABA_ID,
+  createFakeDb,
+  makeActiveEvolutionRow,
+} from "@/whatsapp/embeddedSignup.testkit";
 
 describe("WhatsApp Embedded Signup (T167)", () => {
   beforeEach(() => {
@@ -267,27 +99,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
     "for $flow: exchanges the code, calls $steps, encrypts the token, and activates the connection",
     async ({ coexistence, method, steps }) => {
       const db = createFakeDb({
-        initialConnections: [
-          {
-            id: OTHER_CONNECTION_ID,
-            company_id: COMPANY_ID,
-            method: "evolution_qr",
-            is_active: true,
-            status: "connected",
-            connected_number: "96550000001",
-            instance_name: "ijary-old",
-            phone_number_id: null,
-            waba_id: null,
-            last_qr: null,
-            last_seen_at: null,
-            last_error: null,
-            disconnect_alert_armed: false,
-            disconnected_at: null,
-            connected_at: "2026-11-01T00:00:00.000Z",
-            created_at: "2026-11-01T00:00:00.000Z",
-            updated_at: "2026-11-01T00:00:00.000Z",
-          },
-        ],
+        initialConnections: [makeActiveEvolutionRow()],
       });
 
       vi.mocked(globalThis.fetch)
@@ -309,6 +121,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
           phoneNumberId: PHONE_NUMBER_ID,
           wabaId: WABA_ID,
           coexistence,
+          mayReplaceEvolution: true,
         },
         {
           db: db as never,
@@ -399,6 +212,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
             code: "bad-code",
             phoneNumberId: PHONE_NUMBER_ID,
             wabaId: WABA_ID,
+            mayReplaceEvolution: false,
           },
           {
             db: db as never,
@@ -419,6 +233,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
           code: "oauth-code-1",
           phoneNumberId: PHONE_NUMBER_ID,
           wabaId: WABA_ID,
+          mayReplaceEvolution: false,
         },
         {
           db: db as never,
@@ -457,6 +272,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
           code: "oauth-code-1",
           phoneNumberId: PHONE_NUMBER_ID,
           wabaId: WABA_ID,
+          mayReplaceEvolution: false,
         },
         {
           db: db as never,
@@ -478,6 +294,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
         phoneNumberId: PHONE_NUMBER_ID,
         wabaId: WABA_ID,
         accessToken: "EAAG_manual_secret_4321",
+        mayReplaceEvolution: false,
       },
       {
         db: db as never,
@@ -522,6 +339,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
                 phoneNumberId: PHONE_NUMBER_ID,
                 wabaId: WABA_ID,
                 accessToken: "EAAG_manual_secret_4321",
+                mayReplaceEvolution: false,
               },
               deps,
             )
@@ -532,6 +350,7 @@ describe("WhatsApp Embedded Signup (T167)", () => {
                 phoneNumberId: PHONE_NUMBER_ID,
                 wabaId: WABA_ID,
                 coexistence: true,
+                mayReplaceEvolution: false,
               },
               deps,
             );

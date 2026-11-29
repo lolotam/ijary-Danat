@@ -2244,6 +2244,219 @@ export interface Database {
         Relationships: [];
       };
       /** Migration 343 — رموز استرداد التحقق بخطوتين لمشرفي المنصة؛ يصل إليها `service_role` وحده. */
+      /** Migration 345 — استعادة كلمة المرور برمز؛ للخادم فقط. */
+      password_reset_codes: {
+        Row: {
+          attempts: number;
+          audience: "staff" | "renter";
+          channel: "email" | "whatsapp" | null;
+          client_ip: string | null;
+          code_hash: string | null;
+          company_id: string;
+          consumed_at: string | null;
+          created_at: string;
+          destination_hint: string | null;
+          expires_at: string | null;
+          id: string;
+          identifier_hash: string;
+          last_sent_at: string | null;
+          locked_at: string | null;
+          sends: number;
+          user_id: string | null;
+        };
+        Insert: {
+          attempts?: number;
+          audience: "staff" | "renter";
+          channel?: "email" | "whatsapp" | null;
+          client_ip?: string | null;
+          code_hash?: string | null;
+          company_id: string;
+          consumed_at?: string | null;
+          created_at?: string;
+          destination_hint?: string | null;
+          expires_at?: string | null;
+          id?: string;
+          identifier_hash: string;
+          last_sent_at?: string | null;
+          locked_at?: string | null;
+          sends?: number;
+          user_id?: string | null;
+        };
+        Update: {
+          attempts?: number;
+          audience?: "staff" | "renter";
+          channel?: "email" | "whatsapp" | null;
+          client_ip?: string | null;
+          code_hash?: string | null;
+          company_id?: string;
+          consumed_at?: string | null;
+          created_at?: string;
+          destination_hint?: string | null;
+          expires_at?: string | null;
+          id?: string;
+          identifier_hash?: string;
+          last_sent_at?: string | null;
+          locked_at?: string | null;
+          sends?: number;
+          user_id?: string | null;
+        };
+        Relationships: [];
+      };
+      /** Migration 345 — استعادة كلمة المرور برمز؛ للخادم فقط. */
+      /** Migration 345 — حجز «قيد التنفيذ» لاستعادة مستخدم الشركة (D7). */
+      password_reset_inflight: {
+        Row: {
+          company_id: string;
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+          write_permit_spent_at: string | null;
+          write_permit_until: string | null;
+        };
+        Insert: {
+          company_id: string;
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+          write_permit_spent_at?: string | null;
+          write_permit_until?: string | null;
+        };
+        Update: {
+          company_id?: string;
+          owner_id?: string;
+          reserved_until?: string;
+          user_id?: string;
+          write_permit_spent_at?: string | null;
+          write_permit_until?: string | null;
+        };
+        Relationships: [];
+      };
+      /** Migration 349 — حجز «قيد التنفيذ» لاستعادة مشرف المنصة (D7)؛ للخادم فقط. */
+      platform_password_reset_inflight: {
+        Row: {
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+          write_permit_spent_at: string | null;
+          write_permit_until: string | null;
+        };
+        Insert: {
+          owner_id: string;
+          reserved_until: string;
+          user_id: string;
+          write_permit_spent_at?: string | null;
+          write_permit_until?: string | null;
+        };
+        Update: {
+          owner_id?: string;
+          reserved_until?: string;
+          user_id?: string;
+          write_permit_spent_at?: string | null;
+          write_permit_until?: string | null;
+        };
+        Relationships: [];
+      };
+      password_reset_events: {
+        Row: {
+          account_key: string;
+          client_ip: string | null;
+          company_id: string;
+          created_at: string;
+          id: number;
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
+        };
+        Insert: {
+          account_key: string;
+          client_ip?: string | null;
+          company_id: string;
+          created_at?: string;
+          id?: number;
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
+        };
+        Update: {
+          account_key?: string;
+          client_ip?: string | null;
+          company_id?: string;
+          created_at?: string;
+          id?: number;
+          kind?: "request" | "send" | "user_send" | "reset" | "ambiguous";
+        };
+        Relationships: [];
+      };
+      /** Migration 345 — استعادة كلمة المرور برمز؛ للخادم فقط. */
+      platform_password_reset_codes: {
+        Row: {
+          attempts: number;
+          client_ip: string | null;
+          code_hash: string | null;
+          consumed_at: string | null;
+          created_at: string;
+          destination_hint: string | null;
+          expires_at: string | null;
+          id: string;
+          identifier_hash: string;
+          last_sent_at: string | null;
+          locked_at: string | null;
+          sends: number;
+          user_id: string | null;
+        };
+        Insert: {
+          attempts?: number;
+          client_ip?: string | null;
+          code_hash?: string | null;
+          consumed_at?: string | null;
+          created_at?: string;
+          destination_hint?: string | null;
+          expires_at?: string | null;
+          id?: string;
+          identifier_hash: string;
+          last_sent_at?: string | null;
+          locked_at?: string | null;
+          sends?: number;
+          user_id?: string | null;
+        };
+        Update: {
+          attempts?: number;
+          client_ip?: string | null;
+          code_hash?: string | null;
+          consumed_at?: string | null;
+          created_at?: string;
+          destination_hint?: string | null;
+          expires_at?: string | null;
+          id?: string;
+          identifier_hash?: string;
+          last_sent_at?: string | null;
+          locked_at?: string | null;
+          sends?: number;
+          user_id?: string | null;
+        };
+        Relationships: [];
+      };
+      /** Migration 345 — استعادة كلمة المرور برمز؛ للخادم فقط. */
+      platform_password_reset_events: {
+        Row: {
+          account_key: string;
+          client_ip: string | null;
+          created_at: string;
+          id: number;
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
+        };
+        Insert: {
+          account_key: string;
+          client_ip?: string | null;
+          created_at?: string;
+          id?: number;
+          kind: "request" | "send" | "user_send" | "reset" | "ambiguous";
+        };
+        Update: {
+          account_key?: string;
+          client_ip?: string | null;
+          created_at?: string;
+          id?: number;
+          kind?: "request" | "send" | "user_send" | "reset" | "ambiguous";
+        };
+        Relationships: [];
+      };
       platform_mfa_recovery_codes: {
         Row: {
           code_hash: string;
@@ -2671,6 +2884,16 @@ export interface Database {
       consume_whatsapp_quota: {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
+      };
+      /** Migration 345 — يعيد رسالة واتساب محجوزة إلى حصة الشهر الذي حُجزت عليه. */
+      refund_whatsapp_quota: {
+        Args: { p_month: string };
+        Returns: undefined;
+      };
+      /** Migration 345 — يحجز رسالة واتساب لرمز الاستعادة ويعيد الشهر المحسوب، أو null إن نفدت. */
+      reserve_reset_whatsapp_quota: {
+        Args: Record<PropertyKey, never>;
+        Returns: string | null;
       };
       /** Migration 323 — هل يتسع حد التخزين للشركة الحالية لملف بهذا الحجم. */
       storage_within_limit: {
@@ -3488,6 +3711,166 @@ export interface Database {
         Returns: ContractRow;
       };
       /** Migration 344 — locks, counts and reserves one company test-email slot, or raises `EMAIL_TEST_RATE_LIMITED`. */
+      /** Migration 345 — يحجز خانة حد المعدل ذرّياً قبل أي إرسال. */
+      reserve_password_reset_slot: {
+        Args: {
+          p_kind: "request" | "send" | "user_send";
+          p_account_key: string;
+          p_client_ip: string | null;
+        };
+        Returns: "allowed" | "ip_limited" | "account_limited";
+      };
+      /** Migration 345 — يبدّل اتصال واتساب النشط للشركة ذرّياً في معاملة واحدة مع حراسة D1. */
+      switch_active_whatsapp_connection: {
+        Args: { _connection_id: string; _may_replace_evolution: boolean };
+        Returns: WhatsappConnectionRow;
+      };
+      reserve_platform_password_reset_slot: {
+        Args: {
+          p_kind: "request" | "send" | "user_send";
+          p_account_key: string;
+          p_client_ip: string | null;
+        };
+        Returns: "allowed" | "ip_limited" | "account_limited";
+      };
+      /** Migration 348 — تحقق ذرّي من الرمز تحت قفل المستخدم، ويحجز محاولة جديدة عند النجاح (D7). */
+      consume_password_reset_code: {
+        Args: { p_id: string; p_code_hash: string; p_client_ip?: string | null };
+        Returns: {
+          status: "ok" | "invalid" | "locked" | "expired" | "consumed" | "held";
+          user_id: string | null;
+          attempt_id: string | null;
+        }[];
+      };
+      consume_platform_password_reset_code: {
+        Args: { p_id: string; p_code_hash: string; p_client_ip?: string | null };
+        Returns: {
+          status: "ok" | "invalid" | "locked" | "expired" | "consumed" | "held";
+          user_id: string | null;
+          attempt_id: string | null;
+        }[];
+      };
+      /** Migration 350 — استهلاك رابط البريد تحت قفل المستخدم نفسه (D6/D7). */
+      consume_password_reset_token: {
+        Args: { p_token_hash: string };
+        Returns: {
+          status: "ok" | "invalid" | "expired" | "consumed" | "held";
+          user_id: string | null;
+          token_id: string | null;
+          attempt_id: string | null;
+        }[];
+      };
+      /** Migration 348 — يحجز كتابة كلمة مرور بعد الدخول أو من الإدارة؛ null إن كانت كتابة أخرى قائمة. */
+      reserve_password_write: {
+        Args: { p_user_id: string; p_company_id?: string | null };
+        Returns: string | null;
+      };
+      /** Migration 349 — نظير المنصة لحجز الكتابة. */
+      reserve_platform_password_write: {
+        Args: { p_user_id: string };
+        Returns: string | null;
+      };
+      /** Migration 348 — يحوّل حجز هذه المحاولة إلى انتظار دقيقتين بعد نتيجة GoTrue غامضة (D7). */
+      record_password_reset_ambiguous: {
+        Args: { p_user_id: string; p_attempt_id: string; p_company_id?: string | null };
+        Returns: boolean;
+      };
+      record_platform_password_reset_ambiguous: {
+        Args: { p_user_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      password_reset_held: {
+        Args: { p_user_id: string; p_company_id?: string | null };
+        Returns: boolean;
+      };
+      platform_password_reset_held: {
+        Args: { p_user_id: string };
+        Returns: boolean;
+      };
+      /** Migration 348 — يعيد فتح الطلب بعد رفض قاطع للمحاولة صاحبة الحجز الحيّ فقط؛ true إن أُعيد. */
+      unconsume_password_reset_code: {
+        Args: { p_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      unconsume_platform_password_reset_code: {
+        Args: { p_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      /** Migration 348 — مدة حجز «قيد التنفيذ» (RESET_INFLIGHT_TTL). */
+      password_reset_inflight_ttl: {
+        Args: Record<PropertyKey, never>;
+        Returns: unknown;
+      };
+      /** Migration 348 — مدة تصريح كتابة كلمة المرور الذي يستهلكه حارس auth.users. */
+      password_write_permit_ttl: {
+        Args: Record<PropertyKey, never>;
+        Returns: unknown;
+      };
+      /** Migration 348 — يحرّر حجز «قيد التنفيذ» لهذه المحاولة فقط؛ true إن حُرّر. */
+      release_password_reset_inflight: {
+        Args: { p_user_id: string; p_attempt_id: string; p_company_id?: string | null };
+        Returns: boolean;
+      };
+      /** Migration 349 — نظير المنصة لتحرير الحجز. */
+      release_platform_password_reset_inflight: {
+        Args: { p_user_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      /** Migration 350 — يعيد فتح رابط البريد بعد رفض قاطع؛ true إن أُعيد. */
+      unconsume_password_reset_token: {
+        Args: { p_token_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      /** Migration 350 — يصدر تصريح الكتابة قبيل GoTrue لمحاولة تملك الحجز الحيّ (ويضع وسم التغيير الإجباري عند الطلب)؛ true إن صدر. */
+      issue_password_write_permit: {
+        Args: {
+          p_user_id: string;
+          p_attempt_id: string;
+          p_company_id?: string | null;
+          p_set_must_change?: boolean;
+        };
+        Returns: boolean;
+      };
+      /** Migration 350 — نظير المنصة لإصدار التصريح. */
+      issue_platform_password_write_permit: {
+        Args: { p_user_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      /** Migration 351 — يُلغي تصريح الكتابة بعد رفض GoTrue؛ true إن لم يُستهلك بعد. */
+      revoke_password_write_permit: {
+        Args: { p_user_id: string; p_attempt_id: string; p_company_id?: string | null };
+        Returns: boolean;
+      };
+      /** Migration 351 — نظير المنصة لإلغاء التصريح. */
+      revoke_platform_password_write_permit: {
+        Args: { p_user_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
+      /** Migration 350 — يُبطل روابط المستخدم ورموزه المفتوحة بعد تغيير كلمة المرور. */
+      revoke_password_reset_credentials: {
+        Args: { p_user_id: string; p_company_id?: string | null };
+        Returns: undefined;
+      };
+      /** Migration 350 — يحذف حجز هذه المحاولة، وما دام لها وحيّاً يسجّل حدث 'reset' ويزيل الوسم؛ true إن كان لها وحيّاً. */
+      finalize_password_reset: {
+        Args: {
+          p_user_id: string;
+          p_attempt_id: string;
+          p_company_id?: string | null;
+          p_clear_must_change?: boolean;
+        };
+        Returns: boolean;
+      };
+      /** Migration 349 — يُبطل طلبات المشرف المفتوحة بعد تغيير كلمة المرور. */
+      revoke_platform_password_reset_codes: {
+        Args: { p_user_id: string };
+        Returns: undefined;
+      };
+      /** Migration 349 — نظير المنصة للإنهاء. */
+      finalize_platform_password_reset: {
+        Args: { p_user_id: string; p_attempt_id: string };
+        Returns: boolean;
+      };
       reserve_company_email_test: {
         Args: { p_actor_id: string; p_to: string; p_option: string; p_limit: number };
         Returns: undefined;

@@ -32,6 +32,7 @@ import { supportSession } from "./en/supportSession";
 import { marketing } from "./en/marketing";
 import { deferred } from "./en/deferred";
 import { account } from "./en/account";
+import { forgotPassword } from "./en/forgotPassword";
 
 /**
  * كتالوج الترجمة الإنجليزية — يجب أن يطابق مفاتيح `ar.ts` حرفياً.
@@ -78,4 +79,5 @@ export const en: Record<string, string> = {
   ...marketing,
   ...deferred,
   ...account,
+  ...forgotPassword,
 };

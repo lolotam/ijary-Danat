@@ -14,6 +14,8 @@ export const platformCompanies: Record<string, string> = {
   "platformCompanies.error.PLATFORM_ADMIN_REQUIRED": "هذه العملية تتطلب حساب مشرف منصة.",
   "platformCompanies.error.COMPANY_NOT_FOUND": "هذه الشركة غير موجودة.",
   "platformCompanies.error.USER_NOT_FOUND": "هذا الحساب غير موجود في هذه الشركة.",
+  "platformCompanies.error.PASSWORD_WRITE_BUSY":
+    "يجري الآن تغيير أو استعادة لكلمة مرور هذا الحساب. حاول مرة أخرى بعد دقائق.",
   "platformCompanies.error.USERNAME_TAKEN": "اسم المستخدم محجوز لحساب آخر داخل الشركة نفسها.",
   "platformCompanies.error.EMAIL_TAKEN": "البريد الإلكتروني محجوز لحساب آخر داخل الشركة نفسها.",
   "platformCompanies.error.COMPANY_NOT_SUSPENDED": "أوقف الشركة أو أرشفها قبل حذفها نهائياً.",

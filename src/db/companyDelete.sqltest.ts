@@ -201,6 +201,37 @@ describe("two-phase company deletion (migrations 346, 347)", () => {
     });
   });
 
+  test("deletes a company that sent a test email (migration 351)", async () => {
+    await withRollback(async (client) => {
+      const { A, B } = await seedTwoCompanies(client, { statusA: "suspended" });
+      const { name_en } = await companyNames(client, A.id);
+      for (const companyId of [A.id, B.id]) {
+        await client.query(
+          `insert into public.email_test_reservations (company_id, recipient, option)
+           values ($1, 'test@example.com', 'platform')`,
+          [companyId],
+        );
+      }
+      const actorId = await seedPlatformAdmin(client);
+
+      await beginAsPlatform(client, A.id, name_en, actorId);
+      await deleteAsPlatform(client, A.id, name_en, actorId);
+      await actAsSuperuser(client);
+
+      const { rows: company } = await client.query(`select 1 from public.companies where id = $1`, [
+        A.id,
+      ]);
+      expect(company).toHaveLength(0);
+      const { rows: reservations } = await client.query<{ a: number; b: number }>(
+        `select count(*) filter (where company_id = $1)::int as a,
+                count(*) filter (where company_id = $2)::int as b
+           from public.email_test_reservations`,
+        [A.id, B.id],
+      );
+      expect(reservations[0]).toEqual({ a: 0, b: 1 });
+    });
+  });
+
   test.each([
     ["an active company", "active", "name", "COMPANY_NOT_SUSPENDED"],
     ["a wrong confirm name", "suspended", "wrong", "CONFIRM_NAME_MISMATCH"],

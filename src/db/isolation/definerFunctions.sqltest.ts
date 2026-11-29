@@ -41,6 +41,27 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // event for the company of the row they changed, and they own the row's
   // company — so the function names it instead of reading it from the session.
   "enqueue_job_for_company",
+  // Password write fence (D7, migration 351): a BEFORE UPDATE trigger on
+  // auth.users fired by GoTrue's own role, with no company context. It only
+  // clears the live write permit of the row's own user (user ids are global)
+  // and is executable by no API role.
+  "guard_password_write",
+  // One password write per GoTrue user across company and platform (D7,
+  // migration 349): the company side may only learn whether one user id has
+  // a platform write in flight or held, and close that user's open platform
+  // codes before its own write. Both take a user id, return or change
+  // nothing else, and are executable by company_service and service_role
+  // only. A company context reaches only a profile of its own company: both
+  // read `current_company_id()` through `password_reset_caller_owns_user`.
+  "platform_password_write_busy",
+  "close_open_platform_password_reset_codes",
+  // Recovery credential guards (D7, migration 350): BEFORE triggers on the
+  // company links (insert) and on the company and platform codes (insert or
+  // hash update). Each reads only the row's own user's profile in the row's
+  // company and that user's reservations in both scopes, and is executable
+  // by no API role.
+  "guard_password_reset_link",
+  "guard_password_reset_code",
   // The single deletion path for an empty suspended company: it names the
   // company it deletes and is executable by service_role only (migrations 346, 347).
   "platform_delete_empty_company",

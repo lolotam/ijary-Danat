@@ -90,7 +90,7 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
       const headers = await sessionHeaders();
       return whatsappStartQr({ headers });
     },
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: WHATSAPP_STATUS_QUERY_KEY });
     },
   });
@@ -100,7 +100,7 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
       const headers = await sessionHeaders();
       return whatsappDisconnect({ data: { method }, headers });
     },
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: WHATSAPP_STATUS_QUERY_KEY });
     },
   });
@@ -110,7 +110,7 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
       const headers = await sessionHeaders();
       return whatsappActivate({ data: { method }, headers });
     },
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: WHATSAPP_STATUS_QUERY_KEY });
     },
   });

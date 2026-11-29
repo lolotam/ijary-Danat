@@ -20,6 +20,9 @@ vi.mock("@tanstack/react-router", async (original) => ({
     useSearch: () => mocks.search,
   }),
   useNavigate: () => vi.fn(),
+  Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
+    <a href={to}>{children}</a>
+  ),
 }));
 
 vi.mock("@/i18n/provider", () => {

@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBoundedStorageFetch } from "@/platform/boundedStorageFetch";
 import { COMPANY_DELETION_ATTEMPT_EXPIRED } from "@/platform/companyDeletionLease";
 
-const URL = "https://storage.example.test/object/branding";
+const REMOVE_URL = "https://storage.example.test/object/branding";
+const LIST_URL = "https://storage.example.test/object/list/branding";
+const REMOVE: RequestInit = { method: "DELETE" };
+const LIST: RequestInit = { method: "POST" };
 const BUDGET_MS = 1_000;
 
 /** `fetch` وهمي لا يرد أبداً، ولا ينتهي طلبه إلا حين تُقطع إشارته. */
@@ -21,64 +24,91 @@ describe("createBoundedStorageFetch", () => {
     vi.useRealTimers();
   });
 
-  it.each<{ status: number; headers: Record<string, string>; answered: boolean }>([
-    { status: 200, headers: {}, answered: true },
-    { status: 403, headers: {}, answered: true },
-    { status: 504, headers: {}, answered: false },
-    { status: 502, headers: {}, answered: false },
-    { status: 503, headers: {}, answered: false },
-    { status: 429, headers: {}, answered: false },
-    { status: 401, headers: { "X-Kong-Response-Latency": "0" }, answered: false },
+  it.each<{ status: number; confirmed: boolean }>([
+    { status: 200, confirmed: true },
+    { status: 204, confirmed: true },
+    { status: 400, confirmed: false },
+    { status: 403, confirmed: false },
+    { status: 404, confirmed: false },
+    { status: 429, confirmed: false },
+    { status: 502, confirmed: false },
+    { status: 503, confirmed: false },
+    { status: 504, confirmed: false },
   ])(
-    "counts a $status response (gateway marker: $headers) as answered: $answered",
-    async ({ status, headers, answered }) => {
-      const base = vi.fn(async () => new Response(null, { status, headers }));
+    "counts a removal answered $status as confirmed: $confirmed",
+    async ({ status, confirmed }) => {
+      const base = vi.fn(async () => new Response(null, { status }));
       const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
 
-      const response = await requests.fetch(URL);
+      const response = await requests.fetch(REMOVE_URL, REMOVE);
       requests.close();
 
       expect(response.status).toBe(status);
-      expect(requests.allRequestsAnswered()).toBe(answered);
+      expect(requests.allRemovalsConfirmed()).toBe(confirmed);
     },
   );
 
-  it("aborts a request still open at the deadline and counts it unanswered", async () => {
-    vi.useFakeTimers();
-    const base = silentFetch();
+  it("does not count a failed list against the removals", async () => {
+    const base = vi.fn(async () => new Response(null, { status: 503 }));
     const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
 
-    const pending = requests.fetch(URL);
-    const rejected = expect(pending).rejects.toThrow();
-    await vi.advanceTimersByTimeAsync(BUDGET_MS);
-    await rejected;
+    const response = await requests.fetch(LIST_URL, LIST);
+    requests.close();
 
-    const [, init] = base.mock.calls[0];
-    expect(init?.signal?.aborted).toBe(true);
-    expect(requests.allRequestsAnswered()).toBe(false);
+    expect(response.status).toBe(503);
+    expect(requests.allRemovalsConfirmed()).toBe(true);
   });
 
-  it("refuses a request after the deadline without sending it", async () => {
+  it.each([
+    { kind: "removal", url: REMOVE_URL, init: REMOVE, confirmed: false },
+    { kind: "list", url: LIST_URL, init: LIST, confirmed: true },
+  ])(
+    "aborts a $kind still open at the deadline (removals confirmed: $confirmed)",
+    async ({ url, init, confirmed }) => {
+      vi.useFakeTimers();
+      const base = silentFetch();
+      const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
+
+      const pending = requests.fetch(url, init);
+      const rejected = expect(pending).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(BUDGET_MS);
+      await rejected;
+
+      const [, sent] = base.mock.calls[0];
+      expect(sent?.signal?.aborted).toBe(true);
+      expect(requests.allRemovalsConfirmed()).toBe(confirmed);
+    },
+  );
+
+  it.each([
+    { kind: "removal", url: REMOVE_URL, init: REMOVE, confirmed: false },
+    { kind: "list", url: LIST_URL, init: LIST, confirmed: true },
+  ])(
+    "counts a network failure on a $kind (removals confirmed: $confirmed)",
+    async ({ url, init, confirmed }) => {
+      const base = vi.fn(async () => {
+        throw new TypeError("fetch failed");
+      });
+      const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
+
+      await expect(requests.fetch(url, init)).rejects.toThrow("fetch failed");
+      requests.close();
+
+      expect(requests.allRemovalsConfirmed()).toBe(confirmed);
+    },
+  );
+
+  it("refuses a removal after the deadline without sending it", async () => {
     const base = vi.fn(async () => new Response(null));
     const requests = createBoundedStorageFetch(Date.now() - 1, base);
 
-    await expect(requests.fetch(URL)).rejects.toThrow(new Error(COMPANY_DELETION_ATTEMPT_EXPIRED));
+    await expect(requests.fetch(REMOVE_URL, REMOVE)).rejects.toThrow(
+      new Error(COMPANY_DELETION_ATTEMPT_EXPIRED),
+    );
     requests.close();
 
     expect(base).not.toHaveBeenCalled();
-    expect(requests.allRequestsAnswered()).toBe(true);
-  });
-
-  it("counts a network failure as unanswered", async () => {
-    const base = vi.fn(async () => {
-      throw new TypeError("fetch failed");
-    });
-    const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
-
-    await expect(requests.fetch(URL)).rejects.toThrow("fetch failed");
-    requests.close();
-
-    expect(requests.allRequestsAnswered()).toBe(false);
+    expect(requests.allRemovalsConfirmed()).toBe(true);
   });
 
   it("keeps the caller's own signal working alongside the budget", async () => {
@@ -86,11 +116,11 @@ describe("createBoundedStorageFetch", () => {
     const requests = createBoundedStorageFetch(Date.now() + BUDGET_MS, base);
     const caller = new AbortController();
 
-    const pending = requests.fetch(URL, { signal: caller.signal });
+    const pending = requests.fetch(REMOVE_URL, { ...REMOVE, signal: caller.signal });
     caller.abort();
     await expect(pending).rejects.toThrow();
     requests.close();
 
-    expect(requests.allRequestsAnswered()).toBe(false);
+    expect(requests.allRemovalsConfirmed()).toBe(false);
   });
 });

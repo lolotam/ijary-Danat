@@ -227,13 +227,15 @@ export async function platformRestoreCompany(input: {
  *    with `COMPANY_DELETION_ATTEMPT_EXPIRED`; the marker stays, so the super
  *    admin can retry or cancel. Some public files may already be gone.
  * 3. The budget is checked again once cleanup returns; past it the attempt
- *    stops with `COMPANY_DELETION_ATTEMPT_EXPIRED` and nothing is deleted.
+ *    stops with `COMPANY_DELETION_ATTEMPT_EXPIRED` and the company row is
+ *    not deleted, though public files may already have been removed.
  *    Then `platform_delete_empty_company` requires the marker and this
  *    attempt's token, re-checks everything under its locks, then purges,
  *    reserves the slug and audits in one transaction.
  * 4. If the delete did not finish, the attempt is ended, but only when every
- *    storage request got a definitive answer from Storage (see
- *    `endDeletionAttempt`). After a finished delete there is no row left.
+ *    removal request was confirmed by a 2xx (see `endDeletionAttempt`). A
+ *    failed list fails the attempt without keeping it open. After a finished
+ *    delete there is no row left.
  * 5. Remove the private-bucket files, best-effort.
  *
  * The typed name is passed as typed: only the database compares it.
@@ -284,7 +286,7 @@ export async function platformDeleteEmptyCompany(input: {
   } finally {
     requests.close();
     // After a finished delete the row is gone and there is no attempt to end.
-    if (!deleted && requests.allRequestsAnswered()) {
+    if (!deleted && requests.allRemovalsConfirmed()) {
       await endDeletionAttempt(deletion.companyId, attemptAt);
     }
   }
@@ -297,12 +299,12 @@ export async function platformDeleteEmptyCompany(input: {
 const COMPANY_DELETION_ATTEMPT_END_FAILED = "COMPANY_DELETION_ATTEMPT_END_FAILED";
 
 /**
- * يغلق محاولة حذف لم تنتهِ بالحذف في قاعدة البيانات بعد أن ردّت خدمة التخزين رداً حاسماً على كل طلباتها، فيصبح الإلغاء أو محاولة جديدة ممكنين.
+ * يغلق محاولة حذف لم تنتهِ بالحذف في قاعدة البيانات بعد أن تأكد كل طلب حذف ملفات أرسلته، فيصبح الإلغاء أو محاولة جديدة ممكنين.
  *
- * Called only when the delete did not finish and every storage request got
- * a definitive answer from Storage: an attempt whose requests were cut off or
- * answered by a gateway stays open, and begin and cancel wait for it to go
- * stale (24 hours), because neither proves the storage backend stopped. A
+ * Called only when the delete did not finish and every removal request was
+ * confirmed by a 2xx: an attempt with a removal that was cut off, or answered
+ * 4xx or 5xx, stays open, and begin and cancel wait for it to go stale
+ * (24 hours), because none of those proves Storage stopped deleting. A
  * failure here is logged, not thrown: it runs in a `finally`, and throwing
  * would hide the attempt's own outcome; the attempt then stays open until it
  * is stale, as above.

@@ -421,6 +421,75 @@ describe("the platform company page", () => {
     expect(document.body.textContent).not.toContain("common.saved");
   });
 
+  it.each([
+    { outcome: "succeeds", finish: (save: ReturnType<typeof deferred>) => save.resolve(null) },
+    {
+      outcome: "fails",
+      finish: (save: ReturnType<typeof deferred>) => save.reject(new Error("STALE_SAVE_FAILED")),
+    },
+  ])(
+    "keeps a new save busy when an older save for A $outcome after A, B and A again",
+    async ({ finish }) => {
+      const { companyA } = await showCompanyA();
+      const olderSave = deferred<unknown>();
+      const newerSave = deferred<unknown>();
+      state.updatePlatformCompany
+        .mockReturnValueOnce(olderSave.promise)
+        .mockReturnValueOnce(newerSave.promise);
+
+      typeInto("#platform-company-name-en", "Acme Holding");
+      await act(async () => button("common.save").click());
+      showRoute(COMPANY_B);
+      await settle();
+      showRoute(COMPANY_A);
+      await settle();
+      typeInto("#platform-company-name-en", "Acme Group");
+      await act(async () => button("common.save").click());
+      await act(async () => finish(olderSave));
+      await settle();
+
+      expect(button("common.save").disabled).toBe(true);
+      expect(document.body.textContent).not.toContain("STALE_SAVE_FAILED");
+      expect(document.body.textContent).not.toContain("common.saved");
+
+      await act(async () => newerSave.resolve({ ...companyA, nameEn: "Acme Group" }));
+      await settle();
+      expect(button("common.save").disabled).toBe(false);
+      expect(document.body.textContent).toContain("common.saved");
+    },
+  );
+
+  it("keeps the form and its edits when the refresh after a save fails, and retries it", async () => {
+    const { companyA } = await showCompanyA();
+    const pendingSave = deferred<typeof companyA>();
+    state.updatePlatformCompany.mockReturnValue(pendingSave.promise);
+
+    typeInto("#platform-company-name-en", "Acme Holding");
+    await act(async () => button("common.save").click());
+    showRoute(COMPANY_B);
+    await settle();
+    showRoute(COMPANY_A);
+    await settle();
+    typeInto("#platform-company-phone", "+96551111111");
+    // The save lands on a rebuilt draft, so the page reads A again; that read fails.
+    state.fetchPlatformCompany.mockRejectedValueOnce(new Error("REFRESH_FAILED"));
+    await act(async () => pendingSave.resolve({ ...companyA, nameEn: "Acme Holding" }));
+    await settle();
+
+    const refreshError = document.querySelector("[data-testid=company-refresh-error]");
+    expect(refreshError?.textContent).toContain("REFRESH_FAILED");
+    const phone = () => document.querySelector("#platform-company-phone") as HTMLInputElement;
+    expect(phone().value).toBe("+96551111111");
+
+    const readsBefore = state.fetchPlatformCompany.mock.calls.length;
+    await act(async () => button("platformCompaniesUi.detail.refreshRetry").click());
+    await settle();
+
+    expect(state.fetchPlatformCompany.mock.calls.length).toBe(readsBefore + 1);
+    expect(document.querySelector("[data-testid=company-refresh-error]")).toBeNull();
+    expect(phone().value).toBe("+96551111111");
+  });
+
   it("disables saving while the company's deletion is in progress", async () => {
     state.fetchPlatformCompany.mockResolvedValue({
       ...suspendedCompany(COMPANY_A, "Acme"),

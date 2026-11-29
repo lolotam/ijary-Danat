@@ -58,6 +58,7 @@ export const platformCompaniesUi: Record<string, string> = {
   "platformCompaniesUi.detail.suspendedReason": "سبب الإيقاف",
   "platformCompaniesUi.detail.error.nameRequired":
     "اكتب اسم الشركة بالعربية والإنجليزية قبل الحفظ.",
+  "platformCompaniesUi.detail.refreshRetry": "أعد تحميل الشركة",
   "platformCompaniesUi.detail.saveLockedDuringDeletion":
     "لا يمكن حفظ بيانات الشركة وحذفها جارٍ. ألغِ الحذف أولاً إن أردت تعديلها.",
 

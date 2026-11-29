@@ -73,6 +73,9 @@ export function PlatformCompanyDetailPage() {
   const [form, setForm] = useState<CompanyForm | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // A failed refresh of a company whose form is already on screen: the form
+  // and the admin's edits stay, with this message and a retry button.
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -90,6 +93,8 @@ export function PlatformCompanyDetailPage() {
   const draftGeneration = useRef(0);
   const editedFields = useRef(new Map<CompanyFormField, number>());
   const editCount = useRef(0);
+  // Numbers every save started; only the latest may report on the page.
+  const saveSequence = useRef(0);
 
   /** هل ما زالت شركة الرابط هي الشركة التي بدأت لها العملية؟ */
   const isRouteCompany = useCallback((id: string) => sameCompanyId(id, routeCompanyId.current), []);
@@ -103,7 +108,10 @@ export function PlatformCompanyDetailPage() {
    * with, and its answer is written only while that id is still the route's
    * and it is the latest request. For the same company the edited fields are
    * kept, read when the answer lands, so edits typed while the request was
-   * in flight survive too; another company gets a fresh draft.
+   * in flight survive too; another company gets a fresh draft. A failed
+   * refresh of the company the form already holds keeps the form and its
+   * edits and shows a retryable message; only a company never loaded here
+   * gets the full-page error.
    */
   const load = useCallback(
     async (id: string) => {
@@ -128,8 +136,18 @@ export function PlatformCompanyDetailPage() {
             : formFromCompany(loaded),
         );
         setError(null);
+        setRefreshError(null);
       } catch (cause) {
-        if (isCurrent()) setError(platformErrorMessage(t, cause));
+        if (!isCurrent()) return;
+        const message = platformErrorMessage(t, cause);
+        const formIsOwn =
+          draftCompanyId.current !== null && sameCompanyId(draftCompanyId.current, id);
+        if (formIsOwn) {
+          setError(null);
+          setRefreshError(message);
+        } else {
+          setError(message);
+        }
       } finally {
         if (isCurrent()) {
           settledLoad.current = sequence;
@@ -154,6 +172,7 @@ export function PlatformCompanyDetailPage() {
     setBusy(false);
     setSaveError(null);
     setSaved(false);
+    setRefreshError(null);
     void load(companyId);
   }, [companyId, load]);
 
@@ -178,6 +197,9 @@ export function PlatformCompanyDetailPage() {
    * before the save completed, so none of them can bring back an older value.
    * The answer is dropped, and the company read again, when the draft was
    * rebuilt since the save started (the route left the company and came back).
+   * Only the latest save on the current draft may set the error, the saved
+   * notice or busy: an older save finishing late, after A, B, A and a new
+   * save, must not end the new save's busy state or show its own error.
    */
   async function handleSave(event: React.FormEvent) {
     event.preventDefault();
@@ -187,6 +209,12 @@ export function PlatformCompanyDetailPage() {
     const loadAtStart = loadSequence.current;
     const pageWasSettled = settledLoad.current === loadAtStart;
     const generationAtStart = draftGeneration.current;
+    const saveAtStart = ++saveSequence.current;
+    /** هل هذا الحفظ ما زال آخر حفظ على مسودة شركة الرابط نفسها؟ */
+    const isLatestSave = () =>
+      isRouteCompany(startedFor) &&
+      saveSequence.current === saveAtStart &&
+      draftGeneration.current === generationAtStart;
 
     setSaveError(null);
     if (!form.nameAr.trim() || !form.nameEn.trim()) {
@@ -218,11 +246,11 @@ export function PlatformCompanyDetailPage() {
       } else {
         void load(startedFor);
       }
-      setSaved(true);
+      if (isLatestSave()) setSaved(true);
     } catch (cause) {
-      if (isRouteCompany(startedFor)) setSaveError(platformErrorMessage(t, cause));
+      if (isLatestSave()) setSaveError(platformErrorMessage(t, cause));
     } finally {
-      if (isRouteCompany(startedFor)) setBusy(false);
+      if (isLatestSave()) setBusy(false);
     }
   }
 
@@ -383,6 +411,24 @@ export function PlatformCompanyDetailPage() {
             </div>
           </div>
 
+          {refreshError ? (
+            <div
+              className="flex flex-wrap items-center gap-3 text-sm text-destructive"
+              role="alert"
+              data-testid="company-refresh-error"
+            >
+              <p>{refreshError}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={() => void load(companyId)}
+              >
+                {t("platformCompaniesUi.detail.refreshRetry")}
+              </Button>
+            </div>
+          ) : null}
           {saveError ? (
             <p className="text-sm text-destructive" role="alert">
               {saveError}

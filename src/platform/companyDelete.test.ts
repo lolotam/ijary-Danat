@@ -98,7 +98,7 @@ describe("the platform company deletion", () => {
         companyId: COMPANY_ID,
       });
       expect(JSON.stringify(log.mock.calls)).not.toContain("signed-url secret");
-      // Every request got an answer, an error one too, so the attempt is ended.
+      // No removal went through the bounded fetch unconfirmed, so the attempt is ended.
       expect(order.at(-1)).toBe("rpc:platform_end_company_deletion_attempt");
       expect(mocks.rpc).toHaveBeenCalledWith("platform_end_company_deletion_attempt", {
         p_company_id: COMPANY_ID,
@@ -106,72 +106,98 @@ describe("the platform company deletion", () => {
       });
     });
 
-    /** `fetch` لخادم تخزين لا يرد أبداً؛ لا ينتهي الطلب إلا بقطع الميزانية له. */
-    const neverAnswers = (_url: string, init: RequestInit) =>
+    /** طلب لا يرد أبداً؛ لا ينتهي إلا حين تقطعه الميزانية. */
+    const stall = (init: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
       });
-    /** `fetch` يجيب القائمة بنجاح ويجيب الحذف بـ 504 من بوابة، والتخزين ربما ما زال يحذف. */
-    const gatewayTimesOutRemove = async (url: string) =>
-      new Response(null, { status: url.includes("/remove") ? 504 : 200 });
+    /** هل الطلب طلب حذف، كما يرسله storage-js (`DELETE /object/<bucket>`)؟ */
+    const isRemove = (init: RequestInit) => init.method === "DELETE";
 
     it.each([
       {
-        scenario: "a list request still unanswered at the end of the budget",
-        storageFetch: neverAnswers,
+        scenario: "a remove request still pending past the budget",
+        storageFetch: async (_url: string, init: RequestInit) =>
+          isRemove(init) ? stall(init) : new Response(null),
         refusal: COMPANY_DELETION_ATTEMPT_EXPIRED,
+        attemptOpen: true,
+        rpcs: ["rpc:platform_begin_company_deletion"],
       },
       {
         scenario: "a remove request answered 504 by a gateway",
-        storageFetch: gatewayTimesOutRemove,
+        storageFetch: async (_url: string, init: RequestInit) =>
+          new Response(null, { status: isRemove(init) ? 504 : 200 }),
         refusal: COMPANY_STORAGE_CLEANUP_FAILED,
+        attemptOpen: true,
+        rpcs: ["rpc:platform_begin_company_deletion"],
       },
-    ])("leaves the attempt open after $scenario", async ({ storageFetch, refusal }) => {
-      vi.useFakeTimers();
-      vi.spyOn(console, "error").mockImplementation(() => undefined);
-      const order: string[] = [];
-      installRpc(
-        {
-          platform_begin_company_deletion: BEGUN,
-          platform_end_company_deletion_attempt: ENDED,
-        },
-        order,
-      );
-      vi.stubGlobal("fetch", vi.fn(storageFetch));
-      /** يرسل طلب تخزين عبر `fetch` المحدود الذي أعطته المحاولة لعميل التخزين. */
-      const send = async (url: string) => {
-        const [boundedFetch] = mocks.serviceStorage.mock.calls[0] as [typeof fetch];
-        try {
-          return (await boundedFetch(url)).ok;
-        } catch {
-          return false;
-        }
-      };
-      mocks.storageFrom.mockImplementation((bucket: string) => ({
-        list: vi.fn(async (folder: string) =>
-          (await send(`https://storage.example.test/object/list/${bucket}`))
-            ? {
-                data: folder.includes(".") ? [] : [{ id: "file-1", name: "logo.png" }],
-                error: null,
-              }
-            : { data: null, error: { message: "list failed" } },
-        ),
-        remove: vi.fn(async () =>
-          (await send(`https://storage.example.test/object/remove/${bucket}`))
-            ? { data: [], error: null }
-            : { data: null, error: { message: "remove failed" } },
-        ),
-      }));
+      {
+        scenario: "a list request still pending past the budget",
+        storageFetch: async (_url: string, init: RequestInit) =>
+          isRemove(init) ? new Response(null) : stall(init),
+        refusal: COMPANY_DELETION_ATTEMPT_EXPIRED,
+        attemptOpen: false,
+        rpcs: ["rpc:platform_begin_company_deletion", "rpc:platform_end_company_deletion_attempt"],
+      },
+      {
+        scenario: "a list request answered 503",
+        storageFetch: async (_url: string, init: RequestInit) =>
+          new Response(null, { status: isRemove(init) ? 200 : 503 }),
+        refusal: COMPANY_STORAGE_CLEANUP_FAILED,
+        attemptOpen: false,
+        rpcs: ["rpc:platform_begin_company_deletion", "rpc:platform_end_company_deletion_attempt"],
+      },
+    ])(
+      "after $scenario, fails and keeps the attempt open: $attemptOpen",
+      async ({ storageFetch, refusal, rpcs }) => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const order: string[] = [];
+        installRpc(
+          {
+            platform_begin_company_deletion: BEGUN,
+            platform_end_company_deletion_attempt: ENDED,
+          },
+          order,
+        );
+        vi.stubGlobal("fetch", vi.fn(storageFetch));
+        /** يرسل طلب تخزين عبر `fetch` المحدود الذي أعطته المحاولة لعميل التخزين. */
+        const send = async (url: string, init: RequestInit) => {
+          const [boundedFetch] = mocks.serviceStorage.mock.calls[0] as [typeof fetch];
+          try {
+            return (await boundedFetch(url, init)).ok;
+          } catch {
+            return false;
+          }
+        };
+        mocks.storageFrom.mockImplementation((bucket: string) => ({
+          list: vi.fn(async (folder: string) =>
+            (await send(`https://storage.example.test/object/list/${bucket}`, { method: "POST" }))
+              ? {
+                  data: folder.includes(".") ? [] : [{ id: "file-1", name: "logo.png" }],
+                  error: null,
+                }
+              : { data: null, error: { message: "list failed" } },
+          ),
+          remove: vi.fn(async () =>
+            (await send(`https://storage.example.test/object/${bucket}`, { method: "DELETE" }))
+              ? { data: [], error: null }
+              : { data: null, error: { message: "remove failed" } },
+          ),
+        }));
 
-      const attempt = platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" });
-      const refused = expect(attempt).rejects.toThrow(new Error(refusal));
-      await vi.advanceTimersByTimeAsync(COMPANY_DELETION_CLEANUP_BUDGET_MS);
-      await refused;
+        const attempt = platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" });
+        const refused = expect(attempt).rejects.toThrow(new Error(refusal));
+        await vi.advanceTimersByTimeAsync(COMPANY_DELETION_CLEANUP_BUDGET_MS);
+        await refused;
 
-      // No end call, so the attempt stays open and cancel stays refused as
-      // busy (companyDeletionLease.sqltest.ts) until it is stale.
-      expect(order).toEqual(["rpc:platform_begin_company_deletion"]);
-    });
+        // Only an unconfirmed removal skips the end call; the attempt then
+        // stays open and cancel stays refused as busy
+        // (companyDeletionLease.sqltest.ts) until it is stale. A failed list
+        // changed no file, so that attempt is ended at once.
+        expect(order).toEqual(rpcs);
+      },
+    );
 
     it("begins, removes public files, deletes, then removes private files, passing the name as typed", async () => {
       const order: string[] = [];
@@ -238,7 +264,7 @@ describe("the platform company deletion", () => {
         platformDeleteEmptyCompany({ companyId: COMPANY_ID, confirmName: "Acme" }),
       ).rejects.toThrow(new Error(COMPANY_DELETION_ATTEMPT_EXPIRED));
       expect(calls).toEqual([]);
-      // No request was sent, so none is unanswered and the attempt is ended.
+      // No request was sent, so no removal is unconfirmed and the attempt is ended.
       expect(order).toEqual([
         "rpc:platform_begin_company_deletion",
         "rpc:platform_end_company_deletion_attempt",
@@ -246,7 +272,7 @@ describe("the platform company deletion", () => {
       now.mockRestore();
     });
 
-    it("skips the delete when public cleanup returns after the budget, and ends the answered attempt", async () => {
+    it("skips the delete when public cleanup returns after the budget, and ends the confirmed attempt", async () => {
       const order: string[] = [];
       installRpc(
         {

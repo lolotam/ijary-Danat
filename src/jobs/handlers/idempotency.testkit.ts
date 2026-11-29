@@ -1,6 +1,6 @@
 import { encodeByteaHex } from "@/gateways/connectionStore.server";
 import { encryptSecret } from "@/lib/secrets.server";
-import { PROVIDER_CONFIGS_EMBED } from "@/fns/emailSenderEmbed.testkit";
+import { requestsProviderEmbed } from "@/fns/emailSenderEmbed.testkit";
 
 /**
  * عدّة اختبار مشتركة لاختبارات تكرار تنفيذ معالجات المهام: جداول وهمية تحفظ
@@ -214,7 +214,7 @@ function createQuery(table: string): any {
 
   const chain: any = {
     select: (columns?: string) => {
-      embedsProviders = table === "companies" && Boolean(columns?.includes(PROVIDER_CONFIGS_EMBED));
+      embedsProviders = table === "companies" && requestsProviderEmbed(columns);
       return chain;
     },
     insert: (values: FakeRow) => {

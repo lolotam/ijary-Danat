@@ -348,6 +348,43 @@ describe("CompanyEmailSettingsCard operations", () => {
       await settle();
       expect(container.textContent).not.toContain(success);
     });
+
+    it("clears a test result when Reply-To changes without a new revision", async () => {
+      await mount(RESEND_STATUS);
+      await type(inputById("company-email-test-to"), "owner@company.kw");
+      await act(async () => {
+        testForm().requestSubmit();
+      });
+      await settle();
+      const success = dictionaries.ar["emailSender.test.success"];
+      expect(container.textContent).toContain(success);
+
+      render({ status: { ...RESEND_STATUS, replyTo: "office@company.kw" } });
+      await settle();
+      expect(container.textContent).not.toContain(success);
+    });
+
+    it("waits for the post-save refetch, then keeps the result of a test sent after it", async () => {
+      await mount(RESEND_STATUS);
+      await click(buttonByText("emailSender.saveButton"));
+      // Saved at resend 4 while the card still shows resend 3.
+      expect(inputById("company-email-test-to").disabled).toBe(true);
+
+      render({ status: NEWER_RESEND_STATUS });
+      await settle();
+      expect(inputById("company-email-test-to").disabled).toBe(false);
+      await type(inputById("company-email-test-to"), "owner@company.kw");
+      await act(async () => {
+        testForm().requestSubmit();
+      });
+      await settle();
+      const success = dictionaries.ar["emailSender.test.success"];
+      expect(container.textContent).toContain(success);
+
+      render({ status: { ...NEWER_RESEND_STATUS } });
+      await settle();
+      expect(container.textContent).toContain(success);
+    });
   });
 
   describe("failed refetch with a cached status", () => {

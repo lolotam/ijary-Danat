@@ -18,7 +18,7 @@ const testRecipientSchema = z.string().trim().email();
  * submits or validates unsaved credential edits. It shares the card's
  * operation lock: `onSendStart` refuses a send while a save or reload runs,
  * and a test result describes the saved settings, so it is cleared when
- * `resultKey` (the saved revision) changes. A background refetch is not
+ * `resultKey` (the sender those settings send with) changes. A background refetch is not
  * under that lock, so a send remembers the generation it started in and its
  * response is dropped once any committed revision change has happened since:
  * it would report on settings the card no longer shows. The generation

@@ -211,7 +211,8 @@ export function CompanyEmailSettingsCard({
   // another admin's save is refused (`EMAIL_SETTINGS_CONFLICT`) instead of
   // mixing them with the newer stored settings.
   const revisionRef = useRef<SettingsRevision>(status?.revision ?? NO_REVISION);
-  // The stored settings a test result describes; a new value clears that result.
+  // The revision the stored settings are known to be at: a save moves it ahead
+  // of `status` until the refetch it triggers lands.
   const [savedRevision, setSavedRevision] = useState(() =>
     revisionKey(status?.revision ?? NO_REVISION),
   );
@@ -227,10 +228,16 @@ export function CompanyEmailSettingsCard({
     form.reset(formValuesFromStatus(status), { keepDirtyValues: true });
   }, [form, status]);
 
-  // Read from the incoming status in the same render as the settings it
-  // shows, not only from the state the effect above copies it into, so the
-  // test form never renders a result next to refreshed sender details.
-  const testResultKey = `${savedRevision}|${revisionKey(status?.revision ?? NO_REVISION)}`;
+  const statusRevision = revisionKey(status?.revision ?? NO_REVISION);
+  // Between a save and the refetch it triggers, the card still shows the
+  // sender from before the save while a test would send with the saved one:
+  // the test waits for the refetch, so a result always sits next to the
+  // sender it used and a catch-up refetch never discards it.
+  const awaitingSavedStatus = Boolean(status) && savedRevision !== statusRevision;
+  // The sender a test result describes, read from the incoming status in the
+  // same render as the details it shows: the revision, plus From and Reply-To,
+  // which change without it (Reply-To is the company email).
+  const testResultKey = `${statusRevision}|${status?.from ?? ""}|${status?.replyTo ?? ""}`;
 
   const selectedOption = form.watch("option");
   const platformUnavailable = status ? !status.platformAvailable : false;
@@ -515,7 +522,7 @@ export function CompanyEmailSettingsCard({
             {/* The server requires the same two permissions as Save. */}
             {canSave ? (
               <CompanyEmailTestForm
-                disabled={busy}
+                disabled={busy || awaitingSavedStatus}
                 onSendStart={startTest}
                 resultKey={testResultKey}
               />

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  buildScopedInsert,
   makeTarget,
   type CompanyTableTarget,
   type SeededCompanyIds,

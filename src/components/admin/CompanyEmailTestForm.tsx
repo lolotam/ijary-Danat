@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Send } from "lucide-react";
 import { z } from "zod";
 
@@ -19,8 +19,11 @@ const testRecipientSchema = z.string().trim().email();
  * operation lock: `onSendStart` refuses a send while a save or reload runs,
  * and a test result describes the saved settings, so it is cleared when
  * `resultKey` (the saved revision) changes. A background refetch is not
- * under that lock, so a response that arrives after the key changed is
- * dropped: it reports on settings the card no longer shows.
+ * under that lock, so each result carries the key it was sent under and is
+ * shown only while that key is still the rendered one: it would otherwise
+ * report on settings the card no longer shows. Comparing at render time,
+ * not through a ref written during render, keeps an abandoned concurrent
+ * render from discarding a valid result.
  */
 export function CompanyEmailTestForm({
   disabled,
@@ -36,11 +39,8 @@ export function CompanyEmailTestForm({
   const { t } = useI18n();
   const [recipient, setRecipient] = useState("");
   const [sending, setSending] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
-
-  // The key of the latest render, read when a send's response arrives.
-  const resultKeyRef = useRef(resultKey);
-  resultKeyRef.current = resultKey;
+  const [result, setResult] = useState<{ ok: boolean; message: string; key?: string } | null>(null);
+  const shownResult = result && result.key === resultKey ? result : null;
 
   useEffect(() => {
     setResult(null);
@@ -53,16 +53,16 @@ export function CompanyEmailTestForm({
     if (disabled || sending) return;
     const parsed = testRecipientSchema.safeParse(recipient);
     if (!parsed.success) {
-      setResult({ ok: false, message: t("emailSender.error.invalidEmail") });
+      setResult({ ok: false, message: t("emailSender.error.invalidEmail"), key: resultKey });
       return;
     }
 
     const release = onSendStart ? onSendStart() : () => {};
     if (!release) return;
     const sentKey = resultKey;
-    /** ينشر ناتج الإرسال ما لم تتغيّر الإعدادات المحفوظة منذ بدئه. */
+    /** يحفظ ناتج الإرسال مع مفتاح الإعدادات التي أُرسل عليها. */
     const publish = (next: { ok: boolean; message: string }) => {
-      if (resultKeyRef.current === sentKey) setResult(next);
+      setResult({ ...next, key: sentKey });
     };
     setSending(true);
     setResult(null);
@@ -107,12 +107,12 @@ export function CompanyEmailTestForm({
         </div>
       </div>
 
-      {result ? (
+      {shownResult ? (
         <p
-          role={result.ok ? "status" : "alert"}
-          className={result.ok ? "text-xs text-emerald-700" : "text-xs text-destructive"}
+          role={shownResult.ok ? "status" : "alert"}
+          className={shownResult.ok ? "text-xs text-emerald-700" : "text-xs text-destructive"}
         >
-          {result.message}
+          {shownResult.message}
         </p>
       ) : null}
     </form>

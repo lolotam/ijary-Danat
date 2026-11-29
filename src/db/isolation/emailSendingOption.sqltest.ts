@@ -133,17 +133,20 @@ describe("the email sender's one-snapshot read (PR #6)", () => {
     // rename would break that read in production only. Other keys may exist:
     // the hint picks this one.
     await withRollback(async (client) => {
-      const { rows } = await client.query<{ child: string; parent: string; cols: string[] }>(
-        `select conrelid::regclass::text as child, confrelid::regclass::text as parent,
+      // Scoped to provider_configs: constraint names are unique per table only.
+      const { rows } = await client.query<{ child_cols: string[]; parent_cols: string[] }>(
+        `select array(select attname::text from pg_attribute
+                       where attrelid = conrelid and attnum = any(conkey)) as child_cols,
                 array(select attname::text from pg_attribute
-                       where attrelid = conrelid and attnum = any(conkey)) as cols
+                       where attrelid = confrelid and attnum = any(confkey)) as parent_cols
            from pg_constraint
-          where contype = 'f' and conname = $1`,
+          where contype = 'f'
+            and conname = $1
+            and conrelid = 'public.provider_configs'::regclass
+            and confrelid = 'public.companies'::regclass`,
         [PROVIDER_CONFIGS_COMPANY_FK],
       );
-      expect(rows).toEqual([
-        { child: "provider_configs", parent: "companies", cols: ["company_id"] },
-      ]);
+      expect(rows).toEqual([{ child_cols: ["company_id"], parent_cols: ["id"] }]);
     });
   });
 });

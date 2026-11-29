@@ -2263,6 +2263,7 @@ export interface Database {
           owner_id: string;
           reserved_until: string;
           user_id: string;
+          write_permit_spent_at: string | null;
           write_permit_until: string | null;
         };
         Insert: {
@@ -2270,6 +2271,7 @@ export interface Database {
           owner_id: string;
           reserved_until: string;
           user_id: string;
+          write_permit_spent_at?: string | null;
           write_permit_until?: string | null;
         };
         Update: {
@@ -2277,6 +2279,7 @@ export interface Database {
           owner_id?: string;
           reserved_until?: string;
           user_id?: string;
+          write_permit_spent_at?: string | null;
           write_permit_until?: string | null;
         };
         Relationships: [];
@@ -2287,18 +2290,21 @@ export interface Database {
           owner_id: string;
           reserved_until: string;
           user_id: string;
+          write_permit_spent_at: string | null;
           write_permit_until: string | null;
         };
         Insert: {
           owner_id: string;
           reserved_until: string;
           user_id: string;
+          write_permit_spent_at?: string | null;
           write_permit_until?: string | null;
         };
         Update: {
           owner_id?: string;
           reserved_until?: string;
           user_id?: string;
+          write_permit_spent_at?: string | null;
           write_permit_until?: string | null;
         };
         Relationships: [];

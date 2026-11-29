@@ -4,14 +4,16 @@
 -- تصريح كتابة حيّ صادر لمحاولة تملك الحجز (D7)، ويستهلك التصريح في العبارة نفسها.
 --
 -- ROLLOUT ORDER (read before applying):
---   1. Apply 345-350 and deploy the new web AND worker bundle that calls
+--   1. Apply 345-350 while the previous release runs.
+--   2. Stop every web and worker instance, then wait out the 2-minute
+--      ambiguous hold, so no GoTrue password update is in flight.
+--   3. Apply this migration.
+--   4. Start the new web AND worker bundle, which calls
 --      `issue_password_write_permit` / `issue_platform_password_write_permit`
 --      right before every GoTrue password write.
---   2. Wait until every old web and worker instance is drained (no process of
---      the previous release can still call GoTrue).
---   3. Only then apply this migration.
---   An old instance writes passwords without a permit; with this trigger in
---   place its writes fail inside GoTrue. See `deploy/ijary/README.md`.
+--   An old instance writes passwords without a permit, so it must never run
+--   with this trigger; the new bundle must never run without it, or a late
+--   GoTrue write could overwrite a newer reset. See `deploy/ijary/README.md`.
 --
 -- Depends on 345 (`password_reset_inflight`), 349
 -- (`platform_password_reset_inflight`) and 350 (the late permit).
@@ -67,7 +69,8 @@ begin
   -- An expired company permit (a caller that died) falls through: the one
   -- live reservation of the user may be the platform one.
   if found and v_permit > clock_timestamp() and v_reserved > clock_timestamp() then
-    update public.password_reset_inflight i set write_permit_until = null
+    update public.password_reset_inflight i
+       set write_permit_until = null, write_permit_spent_at = clock_timestamp()
      where i.user_id = new.id and i.owner_id = v_owner;
     return new;
   end if;
@@ -77,7 +80,8 @@ begin
    where i.user_id = new.id and i.write_permit_until is not null
    for update;
   if found and v_permit > clock_timestamp() and v_reserved > clock_timestamp() then
-    update public.platform_password_reset_inflight i set write_permit_until = null
+    update public.platform_password_reset_inflight i
+       set write_permit_until = null, write_permit_spent_at = clock_timestamp()
      where i.user_id = new.id and i.owner_id = v_owner;
     return new;
   end if;

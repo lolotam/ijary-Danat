@@ -97,15 +97,17 @@ Dokploy deploys code, never schema. Nothing applies `db/migrations/` for you, an
 
 ### Password write guard cutover (migrations 345-351)
 
-Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, and the new bundle needs 345-350, so the order is fixed:
+Migration `351_password_write_guard.sql` installs a trigger on `auth.users` that refuses every password change without a live write permit. Only the new bundle issues permits, and the new bundle needs 345-350. The new bundle must also never serve password writes without the trigger: a timed-out GoTrue update can commit after its permit and its hold ended, and without the trigger nothing stops it from overwriting a newer reset. So the cutover is a short maintenance window in which no app instance runs:
 
 1. Before merging to `main`, pause Dokploy auto-deploy for the web and the worker apps. A merge with auto-deploy on ships the new bundle before its schema exists.
 2. Apply 345-350 and run `notify pgrst, 'reload schema';`. The previous release does not call these functions, so it keeps working.
-3. Merge to `main`, then deploy the new web bundle and the new worker bundle.
-4. Wait until every instance of the previous release has stopped (no old web or worker container left in Dokploy). An old instance changes passwords without a permit; once 351 is in place, those changes fail inside GoTrue.
-5. Apply 351.
-6. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
-7. Turn Dokploy auto-deploy back on.
+3. Merge to `main`. Build the new web and worker images without starting them, if Dokploy allows, to keep the window short.
+4. Stop the web app and the worker app, and wait until no container of either is left running. From here no process can call GoTrue's password update.
+5. Wait 2 minutes (the ambiguous hold, `RESET_AMBIGUOUS_HOLD`). This is the same bound the hold relies on: a GoTrue update the old release sent just before the stop has committed or failed by then.
+6. Apply 351.
+7. Start the new web bundle and the new worker bundle.
+8. Check, inside a transaction you roll back: a direct `update auth.users set encrypted_password = ...` without a permit raises `PASSWORD_WRITE_NOT_PERMITTED`. Then change a test account's password through the app; it succeeds.
+9. Turn Dokploy auto-deploy back on.
 
 Rollback: drop the trigger first (`drop trigger if exists guard_password_write on auth.users;`), then roll back the app if needed. Rolling back the app while the trigger is in place blocks every password change.
 

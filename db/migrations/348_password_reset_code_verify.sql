@@ -255,7 +255,8 @@ as $$
   on conflict (company_id, user_id) do update
     set owner_id = excluded.owner_id,
         reserved_until = excluded.reserved_until,
-        write_permit_until = null
+        write_permit_until = null,
+        write_permit_spent_at = null
   returning owner_id;
 $$;
 
@@ -500,8 +501,11 @@ $$;
  * callback: once its reservation expired and a newer attempt took over
  * (whose write may already have committed while its answer was lost),
  * reopening would hand out a working credential for a password that may have
- * changed. Only this row reopens; the requests and links its consume
- * invalidated stay closed. The caller releases the reservation afterwards.
+ * changed. The permit must also be unspent: the write guard of 351 stamps
+ * `write_permit_spent_at` when a password write lands, so a spent permit after a rejection means
+ * an older attempt's late write used it and the password may have changed.
+ * Only this row reopens; the requests and links its consume invalidated stay
+ * closed. The caller releases the reservation afterwards.
  */
 create or replace function public.unconsume_password_reset_code(p_id uuid, p_attempt_id uuid)
 returns boolean
@@ -533,6 +537,7 @@ begin
     select 1 from public.password_reset_inflight i
      where i.company_id = v_company and i.user_id = v_user
        and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
+       and i.write_permit_spent_at is null
   ) then
     return false;
   end if;

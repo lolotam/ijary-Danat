@@ -125,7 +125,9 @@ create table if not exists public.platform_password_reset_inflight (
   -- The password write permit of this attempt: null when the attempt
   -- reserves, issued right before the GoTrue call (350); one password write
   -- of the user may land while it is live (351 guard). Null once used.
-  write_permit_until timestamptz
+  write_permit_until timestamptz,
+  -- When the guard (351) spent this attempt's permit; see the company table.
+  write_permit_spent_at timestamptz
 );
 
 alter table public.platform_password_reset_inflight enable row level security;
@@ -302,7 +304,8 @@ as $$
   on conflict on constraint platform_password_reset_inflight_pkey do update
     set owner_id = excluded.owner_id,
         reserved_until = excluded.reserved_until,
-        write_permit_until = null
+        write_permit_until = null,
+        write_permit_spent_at = null
   returning owner_id;
 $$;
 
@@ -486,7 +489,7 @@ $$;
 
 /*
  * يعيد فتح طلب استعادة مشرف المنصة بعد رفض قاطع من GoTrue، بنفس شروط الشركة: للمحاولة
- * التي ما زالت تملك الحجز الحيّ وحدها.
+ * التي ما زالت تملك الحجز الحيّ وتصريحها لم يُصرف وحدها.
  */
 create or replace function public.unconsume_platform_password_reset_code(
   p_id uuid,
@@ -514,7 +517,7 @@ begin
   if not exists (
     select 1 from public.platform_password_reset_inflight i
      where i.user_id = v_user and i.owner_id = p_attempt_id
-       and i.reserved_until > clock_timestamp()
+       and i.reserved_until > clock_timestamp() and i.write_permit_spent_at is null
   ) then
     return false;
   end if;

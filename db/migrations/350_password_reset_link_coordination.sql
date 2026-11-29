@@ -9,8 +9,9 @@
 -- `password_reset_inflight`), 348 (lock, hold and reservation helpers) and
 -- 349 (`platform_password_reset_inflight`,
 -- `close_open_platform_password_reset_codes`). The `auth.users` guard that
--- enforces the permit is migration 351, applied only after the new bundle is
--- live; nothing here changes how a release that does not call it behaves.
+-- enforces the permit is migration 351, applied while no app instance runs,
+-- before the new bundle starts; nothing here changes how a release that does
+-- not call it behaves.
 --
 -- Why:
 --   - D6/D7: the link and the code are two credentials for one recovery. The
@@ -168,9 +169,11 @@ $$;
  *
  * Compare-and-set: only a row still used, unexpired, whose attempt still owns
  * the user's live reservation, and with no reset of the same user logged
- * since its `used_at`. A delayed callback whose reservation was taken over by
- * a newer attempt reopens nothing. The caller releases the reservation after
- * this returns.
+ * since its `used_at`, and whose permit is unspent (351 stamps
+ * `write_permit_spent_at` when a write uses it: a late write of an older
+ * attempt landed).
+ * A delayed callback whose reservation was taken over by a newer attempt
+ * reopens nothing. The caller releases the reservation after this returns.
  */
 create or replace function public.unconsume_password_reset_token(
   p_token_id uuid,
@@ -205,6 +208,7 @@ begin
     select 1 from public.password_reset_inflight i
      where i.company_id = v_company and i.user_id = v_user
        and i.owner_id = p_attempt_id and i.reserved_until > clock_timestamp()
+       and i.write_permit_spent_at is null
   ) then
     return false;
   end if;

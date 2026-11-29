@@ -9,6 +9,7 @@ import {
   consumeTokenAs,
   insertCode,
   insertToken,
+  permitAs,
   recordAmbiguousAs,
   releaseAs,
   reserveAndPermitAs,
@@ -267,6 +268,30 @@ describe("every writer reserves, and attempts never cross (migrations 348-350)",
         [A.id, user],
       );
       expect(rows).toHaveLength(0);
+    });
+  });
+
+  test.each([
+    { label: "unspent", spend: false, reopened: true },
+    { label: "spent by another write", spend: true, reopened: false },
+  ])("a rejected attempt reopens its code only while its permit is $label", async (row) => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const user = A.users.admin.id;
+      const code = await insertCode(client, A.id, user);
+      const attempt = await consumeAs(client, A.id, code, "good-hash");
+      expect(await permitAs(client, A.id, user, attempt.attempt_id)).toBe(true);
+      // An older attempt's late GoTrue write lands on this attempt's permit.
+      if (row.spend) expect(await writePassword(client, user, "late-hash")).toBeNull();
+
+      const { rows } = await runAsCompanyService(client, A.id, () =>
+        client.query<{ reopened: boolean }>(
+          `select public.unconsume_password_reset_code($1, $2) as reopened`,
+          [code, attempt.attempt_id],
+        ),
+      );
+
+      expect(rows[0].reopened).toBe(row.reopened);
     });
   });
 

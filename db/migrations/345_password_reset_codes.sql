@@ -178,6 +178,10 @@ create table if not exists public.password_reset_inflight (
   -- the `auth.users` guard (351) lets exactly one password write of the
   -- user through and clears it in the same statement. Null once used.
   write_permit_until timestamptz,
+  -- When the guard (351) spent this attempt's permit on a password write;
+  -- null until then. A definitive GoTrue rejection reopens a credential only
+  -- while this is null: a spent permit means another write used it.
+  write_permit_spent_at timestamptz,
   primary key (company_id, user_id),
   foreign key (company_id, user_id)
     references public.profiles (company_id, id) on delete cascade

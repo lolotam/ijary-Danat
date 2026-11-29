@@ -354,6 +354,67 @@ describe("the platform company operations", () => {
         suspended_reason: "creation failed",
       });
     });
+
+    it("clears the owner flag before deleting the auth user when the company audit write fails", async () => {
+      const events: string[] = [];
+      const { writes } = installFakeDatabase({
+        "companies:insert": { data: { id: COMPANY_ID } },
+        "platform_audit_log:insert": { error: { message: "audit down" } },
+      });
+
+      const origFrom = mocks.from.getMockImplementation();
+      mocks.from.mockImplementation((table: string) => {
+        const chain = origFrom!(table);
+        if (table === "profiles") {
+          const origUpdate = chain.update as Mock;
+          chain.update = vi.fn((payload: unknown) => {
+            events.push(`profiles:update:${JSON.stringify(payload)}`);
+            return origUpdate(payload);
+          });
+        }
+        return chain;
+      });
+      mocks.deleteUser.mockImplementation(async () => {
+        events.push("deleteAuthUser");
+        return { data: null, error: null };
+      });
+
+      await expect(platformCreateCompany(CREATION)).rejects.toThrow(
+        /company creation failed: Platform audit write failed: audit down/,
+      );
+
+      const clearIdx = events.indexOf('profiles:update:{"is_company_owner":false}');
+      const deleteIdx = events.indexOf("deleteAuthUser");
+      expect(clearIdx).toBeGreaterThan(-1);
+      expect(deleteIdx).toBeGreaterThan(clearIdx);
+      expect(writeTo(writes, "companies", "update")?.payload).toMatchObject({
+        status: "suspended",
+        suspended_reason: "creation failed",
+      });
+    });
+
+    it("never marks the profile as owner when the role insert fails", async () => {
+      const { writes } = installFakeDatabase({
+        "companies:insert": { data: { id: COMPANY_ID } },
+        "user_roles:insert": { error: { message: "role insert failed" } },
+      });
+
+      await expect(platformCreateCompany(CREATION)).rejects.toThrow(
+        /company creation failed: user_roles insert failed: role insert failed/,
+      );
+
+      expect(writeTo(writes, "profiles", "upsert")?.payload).toMatchObject({
+        is_company_owner: false,
+      });
+      const ownerMarkWrites = writes.filter(
+        (write) =>
+          write.table === "profiles" &&
+          write.method === "update" &&
+          (write.payload as { is_company_owner?: boolean })?.is_company_owner === true,
+      );
+      expect(ownerMarkWrites).toHaveLength(0);
+      expect(mocks.deleteUser).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("platformListCompanies", () => {

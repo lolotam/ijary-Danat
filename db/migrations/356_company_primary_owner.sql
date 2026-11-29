@@ -68,6 +68,7 @@ update public.profiles p
  where p.id = ro.id
    and p.company_id = ro.company_id;
 
+-- يحمي صف المالك الأساسي للشركة في جدول الملفات الشخصية من التعيين غير المصرح به عند الإدراج أو التعديل ومن التعطيل أو النقل أو الحذف.
 create or replace function public.tg_profiles_protect_company_owner()
 returns trigger
 language plpgsql
@@ -83,6 +84,12 @@ begin
       raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
     end if;
     return old;
+  end if;
+
+  if tg_op = 'INSERT' and not v_privileged then
+    if new.is_company_owner then
+      raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
+    end if;
   end if;
 
   if tg_op = 'UPDATE' and not v_privileged then
@@ -105,7 +112,7 @@ end;
 $$;
 
 create trigger profiles_protect_company_owner
-  before update or delete on public.profiles
+  before insert or update or delete on public.profiles
   for each row
   execute function public.tg_profiles_protect_company_owner();
 
@@ -146,9 +153,11 @@ create trigger user_roles_protect_company_owner
   for each row
   execute function public.tg_user_roles_protect_company_owner();
 
+-- ينقل علامة المالك الأساسي للشركة إلى مدير نشط فيها ويسجّل ذلك في سجل تدقيق المنصة ضمن المعاملة نفسها.
 create or replace function public.platform_set_company_owner(
   p_company_id uuid,
-  p_user_id uuid
+  p_user_id uuid,
+  p_actor_id uuid
 )
 returns uuid
 language plpgsql
@@ -156,38 +165,50 @@ security invoker
 set search_path = public, pg_temp
 as $$
 declare
+  v_profile_found boolean := false;
   v_is_active boolean;
+  v_has_admin boolean := false;
   v_prev_owner_id uuid;
 begin
+  -- Lock the target profile, its admin role row, and the current owner profile
+  -- before validating: the triggers on profiles/user_roles re-read the flag
+  -- after the lock is released, so a concurrent demote/deactivate either waits
+  -- and is then refused, or commits first and the RPC sees it.
   select p.is_active
     into v_is_active
     from public.profiles p
    where p.id = p_user_id
-     and p.company_id = p_company_id;
+     and p.company_id = p_company_id
+     for update;
+  v_profile_found := found;
 
-  if not found then
+  select true
+    into v_has_admin
+    from public.user_roles ur
+   where ur.user_id = p_user_id
+     and ur.company_id = p_company_id
+     and ur.role = 'admin'
+     for update;
+  v_has_admin := coalesce(v_has_admin, false);
+
+  select p.id
+    into v_prev_owner_id
+    from public.profiles p
+   where p.company_id = p_company_id
+     and p.is_company_owner
+     for update;
+
+  if not v_profile_found then
     raise exception 'USER_NOT_FOUND' using errcode = 'P0002';
   end if;
 
-  if not exists (
-    select 1
-      from public.user_roles ur
-     where ur.user_id = p_user_id
-       and ur.company_id = p_company_id
-       and ur.role = 'admin'
-  ) then
+  if not v_has_admin then
     raise exception 'OWNER_MUST_BE_ADMIN' using errcode = '22023';
   end if;
 
   if not v_is_active then
     raise exception 'OWNER_MUST_BE_ACTIVE' using errcode = '22023';
   end if;
-
-  select p.id
-    into v_prev_owner_id
-    from public.profiles p
-   where p.company_id = p_company_id
-     and p.is_company_owner;
 
   if v_prev_owner_id is not null and v_prev_owner_id <> p_user_id then
     update public.profiles
@@ -202,11 +223,29 @@ begin
      and company_id = p_company_id
      and not is_company_owner;
 
+  insert into public.platform_audit_log (
+    actor_id,
+    company_id,
+    action,
+    entity,
+    entity_id,
+    before,
+    after
+  ) values (
+    p_actor_id,
+    p_company_id,
+    'user.owner.transfer',
+    'user',
+    p_user_id,
+    jsonb_build_object('owner_user_id', v_prev_owner_id),
+    jsonb_build_object('owner_user_id', p_user_id)
+  );
+
   return v_prev_owner_id;
 end;
 $$;
 
-revoke all on function public.platform_set_company_owner(uuid, uuid)
+revoke all on function public.platform_set_company_owner(uuid, uuid, uuid)
   from public, anon, authenticated, company_service;
-grant execute on function public.platform_set_company_owner(uuid, uuid)
+grant execute on function public.platform_set_company_owner(uuid, uuid, uuid)
   to service_role;

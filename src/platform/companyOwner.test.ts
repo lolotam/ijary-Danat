@@ -107,7 +107,7 @@ describe("platform company owner operations", () => {
   });
 
   describe("platformSetCompanyOwner", () => {
-    it("calls the RPC, maps success, and writes the platform audit entry", async () => {
+    it("calls the RPC with actor id and maps success (audit is written inside the RPC)", async () => {
       const { writes } = installFakeDatabase();
       mocks.rpc.mockResolvedValue({ data: PREV_OWNER_ID, error: null });
 
@@ -119,21 +119,10 @@ describe("platform company owner operations", () => {
       expect(mocks.rpc).toHaveBeenCalledWith("platform_set_company_owner", {
         p_company_id: COMPANY_ID,
         p_user_id: USER_ID,
+        p_actor_id: ADMIN_ID,
       });
       expect(result).toEqual({ userId: USER_ID, previousOwnerId: PREV_OWNER_ID });
-      expect(writes).toContainEqual({
-        table: "platform_audit_log",
-        method: "insert",
-        payload: expect.objectContaining({
-          action: "user.owner.transfer",
-          entity: "user",
-          entity_id: USER_ID,
-          company_id: COMPANY_ID,
-          actor_id: ADMIN_ID,
-          before: { owner_user_id: PREV_OWNER_ID },
-          after: { owner_user_id: USER_ID },
-        }),
-      });
+      expect(writes.filter((w) => w.table === "platform_audit_log")).toHaveLength(0);
     });
 
     it.each([USER_NOT_FOUND, OWNER_MUST_BE_ADMIN, OWNER_MUST_BE_ACTIVE])(
@@ -240,6 +229,28 @@ describe("platform company owner operations", () => {
       expect(err.message).toMatch(/gotrue down/);
       expect(err.message).toMatch(/restore failed/);
       expect(err.message).toMatch(/without a primary owner until one is set again/);
+    });
+
+    it("throws when the post-delete survivor check fails without writing an audit row", async () => {
+      const { writes } = installFakeDatabase({
+        "profiles:select": [
+          {
+            data: {
+              id: USER_ID,
+              username: "staff",
+              display_name: "Staff",
+              is_company_owner: false,
+            },
+          },
+          { data: null, error: { message: "survivor lookup failed" } },
+        ],
+        "platform_admins:select": { data: null },
+      });
+
+      await expect(platformDeleteUser({ companyId: COMPANY_ID, userId: USER_ID })).rejects.toThrow(
+        /survivor lookup failed/,
+      );
+      expect(writes.filter((w) => w.table === "platform_audit_log")).toHaveLength(0);
     });
 
     it("refuses deleting a platform admin account before touching GoTrue", async () => {

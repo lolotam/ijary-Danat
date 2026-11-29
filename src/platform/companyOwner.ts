@@ -44,9 +44,10 @@ function mapOwnerRpcError(message: string): Error {
 /**
  * ينقل علامة المالك الأساسي للشركة إلى مدير نشط آخر داخل الشركة نفسها.
  *
- * Delegates the atomic swap to `platform_set_company_owner` so the partial
- * unique index `profiles_one_owner_per_company` is satisfied in one statement
- * block without leaving a window with two owners or an invalid target.
+ * Delegates the atomic swap and its `user.owner.transfer` audit row to
+ * `platform_set_company_owner` so the partial unique index
+ * `profiles_one_owner_per_company` and the audit log commit together without
+ * leaving a window with two owners or an unaudited transfer.
  */
 export async function platformSetCompanyOwner(input: {
   companyId: string;
@@ -58,21 +59,12 @@ export async function platformSetCompanyOwner(input: {
   const { data: previousOwnerId, error } = await supabaseAdmin.rpc("platform_set_company_owner", {
     p_company_id: target.companyId,
     p_user_id: target.userId,
+    p_actor_id: admin.userId,
   });
 
   if (error) {
     throw mapOwnerRpcError(error.message);
   }
-
-  await writePlatformAudit({
-    action: "user.owner.transfer",
-    entity: "user",
-    entityId: target.userId,
-    companyId: target.companyId,
-    actorId: admin.userId,
-    before: { owner_user_id: previousOwnerId ?? null },
-    after: { owner_user_id: target.userId },
-  });
 
   return { userId: target.userId, previousOwnerId: previousOwnerId ?? null };
 }
@@ -157,6 +149,10 @@ export async function platformDeleteUser(input: {
     .select("id")
     .eq("id", target.userId)
     .maybeSingle();
+
+  if (survivor.error) {
+    throw new Error(`profiles survivor check failed: ${survivor.error.message}`);
+  }
 
   if (survivor.data) {
     const cleanup = await supabaseAdmin.from("profiles").delete().eq("id", target.userId);

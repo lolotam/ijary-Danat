@@ -163,4 +163,6 @@ export const platformCompaniesUi: Record<string, string> = {
     "This account will be permanently deleted and will no longer be able to sign in.",
   "platformCompaniesUi.users.delete.ownerBody":
     "Warning: this account is the company's primary owner. Deleting it leaves the company without a primary owner until a new one is set.",
+  "platformCompaniesUi.users.loadMore": "Load more",
+  "platformCompaniesUi.users.loadingMore": "Loading…",
 };

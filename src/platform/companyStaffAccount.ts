@@ -141,13 +141,32 @@ async function assertEmailAvailable(
 }
 
 /**
+ * يزيل علامة المالك الأساسي عن الحساب قبل حذفه في مسارات التراجع.
+ *
+ * The DELETE trigger on `profiles` blocks cascading `auth.users` deletes
+ * while `is_company_owner` is true, so rollbacks clear it first under
+ * `service_role`.
+ */
+export async function releaseOwnerFlagForRollback(
+  userId: string,
+): Promise<{ error: { message: string } | null }> {
+  const { error } = await supabaseAdmin
+    .from("profiles")
+    .update({ is_company_owner: false })
+    .eq("id", userId);
+  return { error };
+}
+
+/**
  * ينشئ حساب موظف داخل شركة: مستخدم GoTrue، ثم ملف شخصي، ثم دور.
  *
  * The three writes are not one transaction — GoTrue and Postgres are separate
  * stores — so they are ordered so that any partial failure lands on "no
  * account", never on "an account nobody can use": the GoTrue user is deleted
  * when the profile or the role cannot be written, and deleting it cascades to
- * both rows.
+ * both rows. `is_company_owner` is written last (only after the admin role is
+ * in place) so a failed role insert never leaves a profile marked owner, and
+ * every rollback clears the flag first so the DELETE trigger allows cleanup.
  *
  * The account is created with `must_change_password`, so the temporary
  * password is worthless after the first sign-in.
@@ -186,7 +205,7 @@ export async function createPlatformStaffAccount(
       email: account.email ?? null,
       phone: account.phone ?? null,
       is_active: true,
-      is_company_owner: account.isCompanyOwner ?? false,
+      is_company_owner: false,
       must_change_password: true,
     })
     .select("id")
@@ -213,6 +232,19 @@ export async function createPlatformStaffAccount(
   if (role.error) {
     await deleteAuthUser(userId);
     throw new Error(`user_roles insert failed: ${role.error.message}`);
+  }
+
+  if (account.isCompanyOwner) {
+    const ownerFlag = await supabaseAdmin
+      .from("profiles")
+      .update({ is_company_owner: true })
+      .eq("id", userId)
+      .eq("company_id", account.companyId);
+
+    if (ownerFlag.error) {
+      await deleteAuthUser(userId);
+      throw new Error(`profile owner flag update failed: ${ownerFlag.error.message}`);
+    }
   }
 
   return { userId, tempPassword };

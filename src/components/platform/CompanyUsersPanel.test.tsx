@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => {
   // The translator is one function for the whole file: a new one on every
   // render would give the panel a new `t` each time, and its load effect
   // would then run forever.
-  const t = (key: string) => key;
+  const t = (key: string) =>
+    key.startsWith("platformCompanies.error.") ? `translated:${key}` : key;
   return {
     t,
     fetchPlatformCompanyUsers: vi.fn(),
@@ -215,6 +216,91 @@ describe("the company users panel", () => {
     expect(mocks.deletePlatformCompanyUser).toHaveBeenCalledWith({
       companyId: COMPANY_ID,
       userId: OWNER_ID,
+    });
+  });
+
+  it("shows make-owner and delete errors inside the open dialog and clears them on close", async () => {
+    mocks.fetchPlatformCompanyUsers.mockResolvedValue({
+      rows: [OWNER, SECOND_ADMIN],
+      count: 2,
+    });
+    mocks.setPlatformCompanyOwner.mockRejectedValueOnce(new Error("OWNER_MUST_BE_ACTIVE"));
+    mocks.deletePlatformCompanyUser.mockRejectedValueOnce(new Error("PLATFORM_ADMIN_PROTECTED"));
+
+    mount();
+    await settle();
+
+    // Make-owner error appears inside the alertdialog and clears when cancelled.
+    await act(async () => button("platformCompaniesUi.users.makeOwner").click());
+    await settle();
+    await act(async () => button("common.confirm").click());
+    await settle();
+
+    const ownerDialog = document.querySelector('[role="alertdialog"]');
+    expect(ownerDialog?.querySelector('[role="alert"]')?.textContent).toBe(
+      "translated:platformCompanies.error.OWNER_MUST_BE_ACTIVE",
+    );
+
+    await act(async () => button("common.cancel").click());
+    await settle();
+    await act(async () => button("platformCompaniesUi.users.makeOwner").click());
+    await settle();
+    expect(document.querySelector('[role="alertdialog"] [role="alert"]')).toBeNull();
+    await act(async () => button("common.cancel").click());
+    await settle();
+
+    // Delete error appears inside the alertdialog and clears when cancelled.
+    await act(async () => button("platformCompaniesUi.users.delete").click());
+    await settle();
+    await act(async () => button("common.confirm").click());
+    await settle();
+
+    const deleteDialog = document.querySelector('[role="alertdialog"]');
+    expect(deleteDialog?.querySelector('[role="alert"]')?.textContent).toBe(
+      "translated:platformCompanies.error.PLATFORM_ADMIN_PROTECTED",
+    );
+
+    await act(async () => button("common.cancel").click());
+    await settle();
+    await act(async () => button("platformCompaniesUi.users.delete").click());
+    await settle();
+    expect(document.querySelector('[role="alertdialog"] [role="alert"]')).toBeNull();
+  });
+
+  it("loads the next page with load more and resets to page one on refresh", async () => {
+    mocks.fetchPlatformCompanyUsers
+      .mockResolvedValueOnce({ rows: [OWNER], count: 2 })
+      .mockResolvedValueOnce({ rows: [SECOND_ADMIN], count: 2 })
+      .mockResolvedValueOnce({ rows: [OWNER], count: 2 });
+
+    mount();
+    await settle();
+
+    expect(mocks.fetchPlatformCompanyUsers).toHaveBeenNthCalledWith(1, {
+      companyId: COMPANY_ID,
+      limit: 50,
+      offset: 0,
+    });
+    expect(document.body.textContent).toContain("platformCompaniesUi.users.loadMore");
+
+    await act(async () => button("platformCompaniesUi.users.loadMore").click());
+    await settle();
+
+    expect(mocks.fetchPlatformCompanyUsers).toHaveBeenNthCalledWith(2, {
+      companyId: COMPANY_ID,
+      limit: 50,
+      offset: 1,
+    });
+    expect(document.body.textContent).toContain("Second Admin");
+    expect(document.body.textContent).not.toContain("platformCompaniesUi.users.loadMore");
+
+    await act(async () => button("platformCompaniesUi.users.refresh").click());
+    await settle();
+
+    expect(mocks.fetchPlatformCompanyUsers).toHaveBeenNthCalledWith(3, {
+      companyId: COMPANY_ID,
+      limit: 50,
+      offset: 0,
     });
   });
 });

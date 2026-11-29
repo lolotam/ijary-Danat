@@ -241,9 +241,34 @@ describe("356_company_primary_owner: one primary owner per company and protectio
     });
   });
 
-  test("platform_set_company_owner moves owner, enforces admin/active/company, and is service_role-only", async () => {
+  test("company_service cannot insert a profile with is_company_owner = true", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const newUserId = randomUUID();
+      await actAsSuperuser(client);
+      await client.query(`insert into auth.users (id, email) values ($1, $2)`, [
+        newUserId,
+        `${newUserId}@users.local`,
+      ]);
+
+      await runAsCompanyService(client, A.id, async () => {
+        expect(
+          await captureRaise(client, () =>
+            client.query(
+              `insert into public.profiles (id, company_id, username, display_name, is_active, is_company_owner)
+               values ($1, $2, $3, $4, true, true)`,
+              [newUserId, A.id, `owner_${newUserId.slice(0, 8)}`, "Injected Owner"],
+            ),
+          ),
+        ).toBe("COMPANY_OWNER_PROTECTED");
+      });
+    });
+  });
+
+  test("platform_set_company_owner moves owner, writes audit atomically, enforces admin/active/company, and is service_role-only", async () => {
     await withRollback(async (client) => {
       const { A, B } = await seedTwoCompanies(client);
+      const platformAdminId = await seedPlatformAdmin(client);
       await markAsOwner(client, A.id, A.users.admin.id);
       const secondAdmin = await insertStaffUser(client, {
         companyId: A.id,
@@ -255,14 +280,22 @@ describe("356_company_primary_owner: one primary owner per company and protectio
       await runAsCompanyService(client, A.id, async () => {
         expect(
           await captureRaise(client, () =>
-            client.query(`select public.platform_set_company_owner($1, $2)`, [A.id, secondAdmin]),
+            client.query(`select public.platform_set_company_owner($1, $2, $3)`, [
+              A.id,
+              secondAdmin,
+              platformAdminId,
+            ]),
           ),
         ).toMatch(/permission denied/i);
       });
       await runAsUser(client, A.users.admin, async () => {
         expect(
           await captureRaise(client, () =>
-            client.query(`select public.platform_set_company_owner($1, $2)`, [A.id, secondAdmin]),
+            client.query(`select public.platform_set_company_owner($1, $2, $3)`, [
+              A.id,
+              secondAdmin,
+              platformAdminId,
+            ]),
           ),
         ).toMatch(/permission denied/i);
       });
@@ -272,9 +305,10 @@ describe("356_company_primary_owner: one primary owner per company and protectio
       // Refuses non-admin target
       expect(
         await captureRaise(client, () =>
-          client.query(`select public.platform_set_company_owner($1, $2)`, [
+          client.query(`select public.platform_set_company_owner($1, $2, $3)`, [
             A.id,
             A.users.accountant.id,
+            platformAdminId,
           ]),
         ),
       ).toBe("OWNER_MUST_BE_ADMIN");
@@ -282,9 +316,10 @@ describe("356_company_primary_owner: one primary owner per company and protectio
       // Refuses target from another company
       expect(
         await captureRaise(client, () =>
-          client.query(`select public.platform_set_company_owner($1, $2)`, [
+          client.query(`select public.platform_set_company_owner($1, $2, $3)`, [
             A.id,
             B.users.admin.id,
+            platformAdminId,
           ]),
         ),
       ).toBe("USER_NOT_FOUND");
@@ -295,17 +330,30 @@ describe("356_company_primary_owner: one primary owner per company and protectio
       ]);
       expect(
         await captureRaise(client, () =>
-          client.query(`select public.platform_set_company_owner($1, $2)`, [A.id, secondAdmin]),
+          client.query(`select public.platform_set_company_owner($1, $2, $3)`, [
+            A.id,
+            secondAdmin,
+            platformAdminId,
+          ]),
         ),
       ).toBe("OWNER_MUST_BE_ACTIVE");
 
+      // No audit row was written for any of the failed calls above.
+      await actAsSuperuser(client);
+      const { rows: failedAudits } = await client.query<{ id: string }>(
+        `select id from public.platform_audit_log where company_id = $1 and action = 'user.owner.transfer'`,
+        [A.id],
+      );
+      expect(failedAudits).toHaveLength(0);
+
       // Reactivate and transfer
+      await actAs(client, "service_role");
       await client.query(`update public.profiles set is_active = true where id = $1`, [
         secondAdmin,
       ]);
       const { rows } = await client.query<{ prev: string | null }>(
-        `select public.platform_set_company_owner($1, $2) as prev`,
-        [A.id, secondAdmin],
+        `select public.platform_set_company_owner($1, $2, $3) as prev`,
+        [A.id, secondAdmin, platformAdminId],
       );
       expect(rows[0].prev).toBe(A.users.admin.id);
 
@@ -316,6 +364,33 @@ describe("356_company_primary_owner: one primary owner per company and protectio
       );
       expect(owners.find((r) => r.id === A.users.admin.id)?.is_company_owner).toBe(false);
       expect(owners.find((r) => r.id === secondAdmin)?.is_company_owner).toBe(true);
+
+      const { rows: audits } = await client.query<{
+        actor_id: string | null;
+        company_id: string | null;
+        action: string;
+        entity: string;
+        entity_id: string | null;
+        before: { owner_user_id: string | null } | null;
+        after: { owner_user_id: string | null } | null;
+      }>(
+        `select actor_id, company_id, action, entity, entity_id, before, after
+           from public.platform_audit_log
+          where company_id = $1
+            and action = 'user.owner.transfer'`,
+        [A.id],
+      );
+      expect(audits).toEqual([
+        {
+          actor_id: platformAdminId,
+          company_id: A.id,
+          action: "user.owner.transfer",
+          entity: "user",
+          entity_id: secondAdmin,
+          before: { owner_user_id: A.users.admin.id },
+          after: { owner_user_id: secondAdmin },
+        },
+      ]);
     });
   });
 

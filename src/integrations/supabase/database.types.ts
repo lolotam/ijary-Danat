@@ -2973,7 +2973,7 @@ export interface Database {
       };
       /** Migration 356 — ينقل علامة المالك الأساسي للشركة إلى مدير نشط فيها؛ لـ service_role فقط. */
       platform_set_company_owner: {
-        Args: { p_company_id: string; p_user_id: string };
+        Args: { p_company_id: string; p_user_id: string; p_actor_id: string };
         Returns: string | null;
       };
       platform_overview_totals: {

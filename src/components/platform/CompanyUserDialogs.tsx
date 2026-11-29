@@ -69,9 +69,11 @@ export interface CompanyUserDialogsProps {
   ownerTarget: PlatformUserSummary | null;
   onCloseOwner: () => void;
   onConfirmOwner: () => void;
+  ownerError: string | null;
   deleteTarget: PlatformUserSummary | null;
   onCloseDelete: () => void;
   onConfirmDelete: () => void;
+  deleteError: string | null;
   busy: boolean;
 }
 
@@ -92,9 +94,11 @@ export function CompanyUserDialogs({
   ownerTarget,
   onCloseOwner,
   onConfirmOwner,
+  ownerError,
   deleteTarget,
   onCloseDelete,
   onConfirmDelete,
+  deleteError,
   busy,
 }: CompanyUserDialogsProps) {
   const { t } = useI18n();
@@ -234,6 +238,11 @@ export function CompanyUserDialogs({
               {t("platformCompaniesUi.users.makeOwner.body")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {ownerError ? (
+            <p className="text-sm text-destructive" role="alert">
+              {ownerError}
+            </p>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel asChild>
               <Button variant="outline">{t("common.cancel")}</Button>
@@ -260,6 +269,11 @@ export function CompanyUserDialogs({
                 : t("platformCompaniesUi.users.delete.body")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {deleteError ? (
+            <p className="text-sm text-destructive" role="alert">
+              {deleteError}
+            </p>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel asChild>
               <Button variant="outline">{t("common.cancel")}</Button>

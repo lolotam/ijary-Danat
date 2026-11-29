@@ -25,6 +25,9 @@ export interface CompanyUsersPanelProps {
   companyId: string;
 }
 
+/** حجم الصفحة الواحدة عند سرد حسابات الشركة. */
+const PAGE_SIZE = 50;
+
 /**
  * لوحة حسابات الشركة: عرض كل الحسابات، وإنشاؤها، وتعيين المالك الأساسي،
  * وإيقافها أو تفعيلها، وإعادة تعيين كلمة مرورها، وحذفها.
@@ -36,14 +39,18 @@ export interface CompanyUsersPanelProps {
 export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
   const { t } = useI18n();
   const [rows, setRows] = useState<PlatformUserSummary[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<PlatformUserSummary | null>(null);
   const [ownerTarget, setOwnerTarget] = useState<PlatformUserSummary | null>(null);
+  const [ownerError, setOwnerError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PlatformUserSummary | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [tempPassword, setTempPassword] = useState<string | null>(null);
   // Set when the reset went through but a cleanup step after it failed.
   const [cleanupWarning, setCleanupWarning] = useState(false);
@@ -51,12 +58,13 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<PlatformUserForm>(EMPTY_PLATFORM_USER_FORM);
 
-  /** يقرأ حسابات الشركة ويعرضها. */
+  /** يقرأ الصفحة الأولى من حسابات الشركة ويعرضها. */
   const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await fetchPlatformCompanyUsers({ companyId });
+      const result = await fetchPlatformCompanyUsers({ companyId, limit: PAGE_SIZE, offset: 0 });
       setRows(result.rows);
+      setTotal(result.count);
       setError(null);
     } catch (cause) {
       setError(platformErrorMessage(t, cause));
@@ -64,6 +72,25 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
       setLoading(false);
     }
   }, [companyId, t]);
+
+  /** يقرأ الصفحة التالية من حسابات الشركة ويلحقها بالقائمة المعروضة. */
+  async function loadMore() {
+    setActionError(null);
+    setLoadingMore(true);
+    try {
+      const result = await fetchPlatformCompanyUsers({
+        companyId,
+        limit: PAGE_SIZE,
+        offset: rows.length,
+      });
+      setRows((current) => [...current, ...result.rows]);
+      setTotal(result.count);
+    } catch (cause) {
+      setActionError(platformErrorMessage(t, cause));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     void loadUsers();
@@ -146,7 +173,7 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
   /** ينقل علامة المالك الأساسي للشركة إلى الحساب المحدد. */
   async function confirmMakeOwner() {
     if (!ownerTarget) return;
-    setActionError(null);
+    setOwnerError(null);
     setBusy(true);
     try {
       await setPlatformCompanyOwner({
@@ -154,9 +181,10 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
         userId: ownerTarget.id,
       });
       setOwnerTarget(null);
+      setOwnerError(null);
       await loadUsers();
     } catch (cause) {
-      setActionError(platformErrorMessage(t, cause));
+      setOwnerError(platformErrorMessage(t, cause));
     } finally {
       setBusy(false);
     }
@@ -165,7 +193,7 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
   /** يحذف حساب المستخدم المحدد من الشركة نهائياً. */
   async function confirmDeleteUser() {
     if (!deleteTarget) return;
-    setActionError(null);
+    setDeleteError(null);
     setBusy(true);
     try {
       await deletePlatformCompanyUser({
@@ -173,9 +201,10 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
         userId: deleteTarget.id,
       });
       setDeleteTarget(null);
+      setDeleteError(null);
       await loadUsers();
     } catch (cause) {
-      setActionError(platformErrorMessage(t, cause));
+      setDeleteError(platformErrorMessage(t, cause));
     } finally {
       setBusy(false);
     }
@@ -257,14 +286,36 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
           {t("platformCompaniesUi.users.empty")}
         </p>
       ) : (
-        <CompanyUsersTable
-          rows={rows}
-          busy={busy}
-          onToggleActive={(user) => void toggleActive(user)}
-          onRequestResetPassword={setResetTarget}
-          onRequestMakeOwner={setOwnerTarget}
-          onRequestDelete={setDeleteTarget}
-        />
+        <>
+          <CompanyUsersTable
+            rows={rows}
+            busy={busy}
+            onToggleActive={(user) => void toggleActive(user)}
+            onRequestResetPassword={setResetTarget}
+            onRequestMakeOwner={(user) => {
+              setOwnerError(null);
+              setOwnerTarget(user);
+            }}
+            onRequestDelete={(user) => {
+              setDeleteError(null);
+              setDeleteTarget(user);
+            }}
+          />
+          {rows.length < total ? (
+            <div className="flex justify-center">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loadingMore || busy}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore
+                  ? t("platformCompaniesUi.users.loadingMore")
+                  : t("platformCompaniesUi.users.loadMore")}
+              </Button>
+            </div>
+          ) : null}
+        </>
       )}
 
       <CompanyUserDialogs
@@ -285,11 +336,19 @@ export function CompanyUsersPanel({ companyId }: CompanyUsersPanelProps) {
         onCloseReset={() => setResetTarget(null)}
         onConfirmReset={() => void confirmResetPassword()}
         ownerTarget={ownerTarget}
-        onCloseOwner={() => setOwnerTarget(null)}
+        onCloseOwner={() => {
+          setOwnerTarget(null);
+          setOwnerError(null);
+        }}
         onConfirmOwner={() => void confirmMakeOwner()}
+        ownerError={ownerError}
         deleteTarget={deleteTarget}
-        onCloseDelete={() => setDeleteTarget(null)}
+        onCloseDelete={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
         onConfirmDelete={() => void confirmDeleteUser()}
+        deleteError={deleteError}
         busy={busy}
       />
     </section>

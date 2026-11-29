@@ -175,7 +175,7 @@ export function UsersTable({
               </TableCell>
               <TableCell>
                 <div className="flex items-center gap-2">
-                  {!profile.is_company_owner && (
+                  {!(profile.is_company_owner && profile.is_active) && (
                     <Switch
                       checked={profile.is_active}
                       disabled={!canToggleActive || statusPending}

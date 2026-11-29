@@ -158,4 +158,6 @@ export const platformCompaniesUi: Record<string, string> = {
     "سيُحذف هذا الحساب نهائياً من النظام ولن يتمكن من تسجيل الدخول.",
   "platformCompaniesUi.users.delete.ownerBody":
     "تحذير: هذا الحساب هو المالك الأساسي للشركة. عند حذفه لن يكون للشركة مالك أساسي حتى يتم تعيين مالك أساسي جديد.",
+  "platformCompaniesUi.users.loadMore": "تحميل المزيد",
+  "platformCompaniesUi.users.loadingMore": "جارٍ التحميل…",
 };

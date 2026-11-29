@@ -29,6 +29,9 @@ const DEFINER_ALLOWLIST = new Set<string>([
   // Seeds a new company's defaults from platform.default_rows; it names the
   // company it fills and is executable by service_role only (migration 317).
   "seed_company_defaults",
+  // Seeds the six disabled notification provider rows of one company; called
+  // from seed_company_defaults, executable by service_role only (migration 352).
+  "seed_company_provider_configs",
   "session_lifetime_for",
   "backup_excluded_tables",
   "backup_protected_tables",

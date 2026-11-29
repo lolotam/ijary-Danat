@@ -118,6 +118,7 @@ export function createEvolutionClient(options: EvolutionClientOptions) {
           instanceName: input.instanceName,
           integration: "WHATSAPP-BAILEYS",
           qrcode: true,
+          syncFullHistory: true,
           webhook: {
             enabled: true,
             url: input.webhook.url,
@@ -145,6 +146,28 @@ export function createEvolutionClient(options: EvolutionClientOptions) {
             headers: webhook.headers,
             events: webhook.events,
           },
+        }),
+      });
+    },
+
+    /**
+     * يطلب من نسخة قائمة مزامنة سجل الهاتف كاملًا عند الاقتران القادم.
+     *
+     * `syncFullHistory` is a per-instance setting in Evolution v2, read when the
+     * socket is created, so it takes effect on the next QR scan. The settings
+     * endpoint replaces the whole record; the other fields carry Evolution's
+     * defaults, which IJARY never changes.
+     */
+    enableFullHistorySync(instanceName: string) {
+      return request(`/settings/set/${encodeURIComponent(instanceName)}`, {
+        method: "POST",
+        body: JSON.stringify({
+          rejectCall: false,
+          groupsIgnore: false,
+          alwaysOnline: false,
+          readMessages: false,
+          readStatus: false,
+          syncFullHistory: true,
         }),
       });
     },

@@ -153,11 +153,12 @@ create trigger user_roles_protect_company_owner
   for each row
   execute function public.tg_user_roles_protect_company_owner();
 
--- ينقل علامة المالك الأساسي للشركة إلى مدير نشط فيها ويسجّل ذلك في سجل تدقيق المنصة ضمن المعاملة نفسها.
+-- ينقل علامة المالك الأساسي للشركة إلى مدير نشط فيها ويسجّل ذلك في سجل تدقيق المنصة ضمن المعاملة نفسها؛ وعند تفعيل p_only_if_unowned يرفض النقل إذا كان للشركة مالك أساسي آخر.
 create or replace function public.platform_set_company_owner(
   p_company_id uuid,
   p_user_id uuid,
-  p_actor_id uuid
+  p_actor_id uuid,
+  p_only_if_unowned boolean default false
 )
 returns uuid
 language plpgsql
@@ -217,6 +218,12 @@ begin
     raise exception 'OWNER_MUST_BE_ACTIVE' using errcode = '22023';
   end if;
 
+  if coalesce(p_only_if_unowned, false)
+     and v_prev_owner_id is not null
+     and v_prev_owner_id <> p_user_id then
+    raise exception 'OWNER_ALREADY_SET' using errcode = '22023';
+  end if;
+
   if v_prev_owner_id is not null and v_prev_owner_id <> p_user_id then
     update public.profiles
        set is_company_owner = false
@@ -252,7 +259,7 @@ begin
 end;
 $$;
 
-revoke all on function public.platform_set_company_owner(uuid, uuid, uuid)
+revoke all on function public.platform_set_company_owner(uuid, uuid, uuid, boolean)
   from public, anon, authenticated, company_service;
-grant execute on function public.platform_set_company_owner(uuid, uuid, uuid)
+grant execute on function public.platform_set_company_owner(uuid, uuid, uuid, boolean)
   to service_role;

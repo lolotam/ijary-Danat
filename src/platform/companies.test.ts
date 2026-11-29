@@ -254,6 +254,7 @@ describe("the platform company operations", () => {
         p_company_id: COMPANY_ID,
         p_user_id: expect.any(String),
         p_actor_id: ADMIN_ID,
+        p_only_if_unowned: true,
       });
     });
 

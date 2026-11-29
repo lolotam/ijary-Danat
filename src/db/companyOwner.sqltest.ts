@@ -463,4 +463,42 @@ describe("356_company_primary_owner: one primary owner per company and protectio
       expect(ownerB.map((r) => r.id)).toEqual([B.users.admin.id]);
     });
   });
+
+  test("platform_set_company_owner with p_only_if_unowned=true refuses when company already has another owner", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const platformAdminId = await seedPlatformAdmin(client);
+      await markAsOwner(client, A.id, A.users.admin.id);
+      const secondAdmin = await insertStaffUser(client, {
+        companyId: A.id,
+        role: "admin",
+        grantedBy: null,
+      });
+
+      await actAs(client, "service_role");
+      expect(
+        await captureRaise(client, () =>
+          client.query(`select public.platform_set_company_owner($1, $2, $3, true)`, [
+            A.id,
+            secondAdmin,
+            platformAdminId,
+          ]),
+        ),
+      ).toBe("OWNER_ALREADY_SET");
+
+      await actAsSuperuser(client);
+      const { rows: owners } = await client.query<{ id: string; is_company_owner: boolean }>(
+        `select id, is_company_owner from public.profiles where id = any($1::uuid[])`,
+        [[A.users.admin.id, secondAdmin]],
+      );
+      expect(owners.find((r) => r.id === A.users.admin.id)?.is_company_owner).toBe(true);
+      expect(owners.find((r) => r.id === secondAdmin)?.is_company_owner).toBe(false);
+
+      const { rows: audits } = await client.query<{ id: string }>(
+        `select id from public.platform_audit_log where company_id = $1 and action = 'user.owner.transfer'`,
+        [A.id],
+      );
+      expect(audits).toHaveLength(0);
+    });
+  });
 });

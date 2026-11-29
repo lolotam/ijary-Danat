@@ -254,6 +254,7 @@ export async function createPlatformStaffAccount(
       p_company_id: account.companyId,
       p_user_id: userId,
       p_actor_id: account.actorId,
+      p_only_if_unowned: true,
     });
 
     if (ownerResult.error) {

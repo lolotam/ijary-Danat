@@ -29,7 +29,6 @@ import { useI18n } from "@/i18n/provider";
 import type { AppRole } from "@/integrations/supabase/database.types";
 import { PASSWORD_WRITE_BUSY } from "@/auth/passwordWriteCodes";
 import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
-import { useAuth } from "@/auth/AuthProvider";
 import { updateAppUser } from "@/fns/updateAppUser";
 import { extractErrorMessage } from "@/lib/extractErrorMessage";
 import { describeUserError } from "@/lib/userConflicts";
@@ -58,6 +57,7 @@ import { MANAGERIAL_ROLES } from "@/components/admin/users/userRoles";
  */
 export function EditUserDialog({
   user,
+  signedInUserId,
   assignedTenantIds,
   canAssignTenants,
   close,
@@ -65,6 +65,8 @@ export function EditUserDialog({
   refresh,
 }: {
   user: UserWithRoles | null;
+  /** معرّف المستخدم المسجّل دخوله حاليًا، لقفل تعديل بيانات دخول مالك الشركة عن غيره. */
+  signedInUserId: string | null;
   /**
    * Current `user_tenants` links for this user, or `undefined` while
    * `userTenantsQuery` has not resolved (loading, or errored). `undefined`
@@ -80,7 +82,6 @@ export function EditUserDialog({
   refresh: () => void;
 }) {
   const { t } = useI18n();
-  const { user: signedInUser } = useAuth();
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
@@ -107,7 +108,7 @@ export function EditUserDialog({
   );
   const hasMultipleManagerialRoles = managerialRoles.length > 1;
   const isCompanyOwner = Boolean(user?.is_company_owner);
-  const ownerCredentialsLocked = isCompanyOwner && signedInUser?.id !== user?.id;
+  const ownerCredentialsLocked = isCompanyOwner && signedInUserId !== user?.id;
 
   // A stable primitive standing in for "assignedTenantIds has arrived", so the
   // sync effect below can react to the load *finishing* without reacting to

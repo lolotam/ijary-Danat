@@ -77,6 +77,9 @@ vi.mock("@tanstack/react-query", async (original) => ({
 vi.mock("@/fns/deleteAppUser", () => ({ deleteAppUser: mocks.deleteUser }));
 vi.mock("@/fns/createAppUser", () => ({ createAppUser: vi.fn() }));
 vi.mock("@/fns/updateAppUser", () => ({ updateAppUser: vi.fn() }));
+vi.mock("@/auth/AuthProvider", () => ({
+  useAuth: () => ({ user: { id: "admin-1" } }),
+}));
 vi.mock("@/hooks/usePermissions", () => ({
   usePermissions: () => ({
     can: mocks.can,

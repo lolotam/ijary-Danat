@@ -14,19 +14,22 @@ export const PROVIDER_CONFIGS_COMPANY_FK = "provider_configs_company_id_fkey";
 export const PROVIDER_CONFIGS_EMBED = `provider_configs!${PROVIDER_CONFIGS_COMPANY_FK}(*)`;
 
 /**
- * يقسّم نص `select` إلى عناصره العليا، متجاهلاً الفواصل داخل الأقواس.
+ * يقسّم نص `select` إلى عناصره العليا، متجاهلاً الفواصل داخل الأقواس والأسماء المقتبسة.
  *
  * An embed's own column list is nested in parentheses, so only commas at
- * depth zero separate select items.
+ * depth zero separate select items. A double-quoted identifier may itself
+ * hold parentheses or commas, so nothing inside quotes counts.
  */
 function topLevelSelectItems(columns: string): string[] {
   const items: string[] = [];
   let depth = 0;
+  let quoted = false;
   let current = "";
   for (const char of columns) {
-    if (char === "(") depth += 1;
-    if (char === ")") depth -= 1;
-    if (char === "," && depth === 0) {
+    if (char === '"') quoted = !quoted;
+    if (!quoted && char === "(") depth += 1;
+    if (!quoted && char === ")") depth -= 1;
+    if (!quoted && char === "," && depth === 0) {
       items.push(current.trim());
       current = "";
     } else {

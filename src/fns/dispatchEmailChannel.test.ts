@@ -55,11 +55,12 @@ vi.mock("nodemailer", () => ({
   },
 }));
 
-vi.mock("@/company/companyClient.server", () => {
-  function resultFor(table: string, filters: Array<[string, unknown]>) {
+vi.mock("@/company/companyClient.server", async () => {
+  const { withEmbeddedProviders } = await import("./emailSenderEmbed.testkit");
+  function resultFor(table: string, filters: Array<[string, unknown]>, columns?: string) {
     const rows =
       table === "companies"
-        ? [{ ...db.company, provider_configs: db.providerConfigs }]
+        ? [withEmbeddedProviders(db.company, columns, db.providerConfigs)]
         : table === "provider_configs"
           ? db.providerConfigs
           : table === "company_secrets"
@@ -72,8 +73,12 @@ vi.mock("@/company/companyClient.server", () => {
 
   function builder(table: string) {
     const filters: Array<[string, unknown]> = [];
+    let columns: string | undefined;
     const chain: Record<string, unknown> = {
-      select: () => chain,
+      select: (requested?: string) => {
+        columns = requested;
+        return chain;
+      },
       upsert: (row: Record<string, unknown>) => {
         db.gmailMessages.push(row);
         return chain;
@@ -84,10 +89,13 @@ vi.mock("@/company/companyClient.server", () => {
       },
       in: () => chain,
       maybeSingle: () =>
-        Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
-      single: () => Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
+        Promise.resolve({ data: resultFor(table, filters, columns)[0] ?? null, error: null }),
+      single: () =>
+        Promise.resolve({ data: resultFor(table, filters, columns)[0] ?? null, error: null }),
       then: (onFulfilled: (value: unknown) => unknown) =>
-        Promise.resolve({ data: resultFor(table, filters), error: null }).then(onFulfilled),
+        Promise.resolve({ data: resultFor(table, filters, columns), error: null }).then(
+          onFulfilled,
+        ),
     };
     return chain;
   }

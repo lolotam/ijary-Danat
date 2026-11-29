@@ -29,15 +29,17 @@ const { db, COMPANY_ID } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/company/companyClient.server", () => {
+vi.mock("@/company/companyClient.server", async () => {
+  const { withEmbeddedProviders } = await import("./emailSenderEmbed.testkit");
   /** يبني استعلاماً وهمياً يرشّح الصفوف حسب `eq` و`in`. */
   function builder(table: string) {
     const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+    let columns: string | undefined;
     /** يعيد الصفوف المطابقة للجدول المطلوب. */
     const rows = () => {
       const source =
         table === "companies"
-          ? [{ ...db.company, provider_configs: db.providerConfigs }]
+          ? [withEmbeddedProviders(db.company, columns, db.providerConfigs)]
           : table === "provider_configs"
             ? db.providerConfigs
             : table === "company_secrets"
@@ -46,7 +48,10 @@ vi.mock("@/company/companyClient.server", () => {
       return (source as Record<string, unknown>[]).filter((row) => filters.every((f) => f(row)));
     };
     const chain: Record<string, unknown> = {
-      select: () => chain,
+      select: (requested?: string) => {
+        columns = requested;
+        return chain;
+      },
       eq: (column: string, value: unknown) => {
         filters.push((row) => row[column] === value);
         return chain;

@@ -48,69 +48,9 @@ vi.mock("@tanstack/react-start", () => ({
 }));
 vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth: vi.fn() }));
 
-vi.mock("@/company/companyClient.server", () => {
-  function resultFor(
-    table: string,
-    filters: Array<
-      | { kind: "eq"; column: string; value: unknown }
-      | { kind: "in"; column: string; values: unknown[] }
-    >,
-  ) {
-    const rows =
-      table === "companies"
-        ? [{ ...db.company, provider_configs: db.providerConfigs }]
-        : table === "provider_configs"
-          ? db.providerConfigs
-          : table === "company_secrets"
-            ? db.secrets
-            : [];
-    return rows.filter((row) =>
-      filters.every((filter) =>
-        filter.kind === "eq"
-          ? row[filter.column] === filter.value
-          : filter.values.includes(row[filter.column]),
-      ),
-    );
-  }
-
-  /** يعيد الصفوف، أو خطأ PostgREST بنص خام للجدول المعطّل عمداً. */
-  function outcome(table: string, data: unknown) {
-    return db.failingTable === table
-      ? { data: null, error: { code: "57014", message: "canceling statement: raw detail" } }
-      : { data, error: null };
-  }
-
-  function builder(table: string) {
-    const filters: Array<
-      | { kind: "eq"; column: string; value: unknown }
-      | { kind: "in"; column: string; values: unknown[] }
-    > = [];
-    const chain: Record<string, unknown> = {
-      select: () => chain,
-      eq: (column: string, value: unknown) => {
-        filters.push({ kind: "eq", column, value });
-        return chain;
-      },
-      in: (column: string, values: unknown[]) => {
-        filters.push({ kind: "in", column, values });
-        return chain;
-      },
-      maybeSingle: () => Promise.resolve(outcome(table, resultFor(table, filters)[0] ?? null)),
-      then: (onFulfilled: (value: unknown) => unknown) =>
-        Promise.resolve(outcome(table, resultFor(table, filters))).then(onFulfilled),
-    };
-    return chain;
-  }
-
-  const client = { from: (table: string) => builder(table) };
-  return {
-    companyClient: () => client,
-    serverCompanyClient: (companyId?: string) => ({
-      companyId: companyId ?? COMPANY_ID,
-      client,
-    }),
-  };
-});
+vi.mock("@/company/companyClient.server", async () =>
+  (await import("./emailSenderFakeDb.testkit")).fakeCompanyClientModule(db, COMPANY_ID),
+);
 
 const { resolveEmailSender } = await import("./emailSender.server");
 const { getEmailSenderStatus } = await import("./emailSenderStatus.server");

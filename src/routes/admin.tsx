@@ -1,8 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useNavigate } from "@tanstack/react-router";
-import { Power } from "lucide-react";
 import { useEffect } from "react";
 
 import { useAuth } from "@/auth/AuthProvider";
+import { useSecondFactorGate } from "@/auth/useSecondFactorGate";
+import { AccountMenu } from "@/components/account/AccountMenu";
+import { SecondFactorScreen } from "@/components/auth/SecondFactorScreen";
+import { redeemMfaRecoveryCode } from "@/fns/mfaRecoveryCodes";
+import { primaryStaffRole } from "@/lib/primaryStaffRole";
 import { useI18n } from "@/i18n/provider";
 import { useHostBrandName } from "@/hooks/useHostBrandName";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -15,7 +20,6 @@ import { CompanySubscriptionBanner } from "@/components/admin/SubscriptionBanner
 import { SupportSessionBanner } from "@/components/admin/SupportSessionBanner";
 import { WhatsappSessionBanner } from "@/components/admin/WhatsappSessionBanner";
 import { BrandLogo } from "@/components/BrandLogo";
-import { Button } from "@/components/ui/button";
 
 import { ThemeToggle } from "@/components/ThemeToggle";
 
@@ -41,7 +45,11 @@ export const Route = createFileRoute("/admin")({
  * flex items shrink past their declared width, so `size-11` on its own
  * collapses silently on a 320px phone. `shrink-0` pins the icons — but
  * pinning every item would overflow the header instead, which is worse, so
- * the one variable-width item, the sign-out label, is what yields.
+ * the one variable-width item, the welcome line, is what yields.
+ *
+ * A staff account with a verified TOTP factor must pass the second-factor
+ * challenge before anything of the panel renders; accounts without one go
+ * straight in, as before.
  */
 function AdminLayout() {
   const { user, loading, signOut } = useAuth();
@@ -49,23 +57,63 @@ function AdminLayout() {
   const { t, dir, toggle } = useI18n();
   const brandName = useHostBrandName();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const secondFactor = useSecondFactorGate();
 
   // Staff-only shell: any authenticated non-staff (e.g. tenant portal sessions)
   // must not see the admin sidebar or child routes. Unauthenticated → /auth.
   // When roles fail to load, do not treat empty roles as "tenant" and bounce
-  // a real admin to /portal — show an error instead.
+  // a real admin to /portal — show an error instead. Wait for `secondFactor ===
+  // "pass"` too, because at `aal1` + verified factor Postgres hides all roles.
   useEffect(() => {
     if (loading) return;
     if (!user) {
       navigate({ to: "/auth" });
       return;
     }
+    if (secondFactor !== "pass") return;
     if (!permissions.isLoading && !permissions.error && !permissions.isStaff) {
       navigate({ to: "/portal", search: {} });
     }
-  }, [loading, user, permissions.isLoading, permissions.error, permissions.isStaff, navigate]);
+  }, [
+    loading,
+    user,
+    secondFactor,
+    permissions.isLoading,
+    permissions.error,
+    permissions.isStaff,
+    navigate,
+  ]);
 
-  const blocking = loading || !user || permissions.isLoading;
+  const blocking = loading || !user || permissions.isLoading || secondFactor === "checking";
+
+  /**
+   * ينهي الجلسة ويعيد الموظف إلى صفحة الدخول.
+   */
+  async function signOutToAuth() {
+    await signOut();
+    navigate({ to: "/auth" });
+  }
+
+  /**
+   * يعيد تحميل الاستعلامات بعد اجتياز العامل الثاني، فلا يطرد الأثر القديم المستخدم قبل وصول بيانات الجلسة الجديدة.
+   */
+  function handleSecondFactorVerified() {
+    // Reset (not invalidate) so stale aal1 cache does not fire the redirect effect before aal2 refetches.
+    void queryClient.resetQueries();
+  }
+
+  if (user && secondFactor === "challenge") {
+    return (
+      <SecondFactorScreen
+        inputId="admin-mfa-code"
+        enrollWhenMissing={false}
+        onVerified={handleSecondFactorVerified}
+        onSignOut={signOutToAuth}
+        onRedeemRecoveryCode={(code) => redeemMfaRecoveryCode({ data: { code } })}
+      />
+    );
+  }
 
   if (blocking) {
     return (
@@ -110,6 +158,8 @@ function AdminLayout() {
     );
   }
 
+  const staffRole = primaryStaffRole(permissions.roles);
+
   return (
     <SidebarProvider>
       <div dir={dir} className="flex min-h-screen w-full bg-background">
@@ -134,20 +184,12 @@ function AdminLayout() {
               <span className="hidden text-xs text-muted-foreground xl:inline">
                 {t("admin.welcome")}, {user.user_metadata?.username ?? user.email}
               </span>
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label={t("admin.signOut")}
-                title={t("admin.signOut")}
-                className="shrink-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                onClick={async () => {
-                  await signOut();
-                  navigate({ to: "/auth" });
-                }}
-              >
-                <Power className="size-4 sm:hidden" />
-                <span className="hidden sm:inline">{t("admin.signOut")}</span>
-              </Button>
+              <AccountMenu
+                name={user.user_metadata?.username ?? user.email ?? ""}
+                roleLabel={staffRole ? t(`roles.${staffRole}`) : ""}
+                accountPath="/admin/account"
+                onSignOut={signOutToAuth}
+              />
             </div>
           </header>
           <SupportSessionBanner />

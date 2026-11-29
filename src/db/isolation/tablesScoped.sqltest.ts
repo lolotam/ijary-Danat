@@ -19,6 +19,9 @@ const TABLES_WITHOUT_COMPANY_ID_ALLOWLIST = new Set<string>([
   "platform_audit_log",
   "platform_gateway_launch",
   "impersonation_sessions",
+  // Super admins sit outside every company, so their recovery codes have no
+  // `company_id` column (migration 343).
+  "platform_mfa_recovery_codes",
 ]);
 
 /** جداول المنصة التي لا تفرض سياسات `current_company_id()` بل صلاحية المنصة. */
@@ -29,6 +32,10 @@ const PLATFORM_GLOBAL_TABLES = new Set<string>([
   "platform_audit_log",
   "platform_gateway_launch",
   "impersonation_sessions",
+  // Super admins sit outside every company, so their recovery codes are closed
+  // to every company role and carry no `current_company_id()` policy
+  // (migration 343).
+  "platform_mfa_recovery_codes",
 ]);
 
 interface TableAuditRow {

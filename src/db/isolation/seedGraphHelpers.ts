@@ -13,6 +13,9 @@ export const NON_COMPANY_TABLES = new Set([
   "platform_audit_log",
   "platform_gateway_launch",
   "impersonation_sessions",
+  // Super admins sit outside every company, so their recovery codes carry no
+  // `company_id` and no company-scoped policy (migration 343).
+  "platform_mfa_recovery_codes",
 ]);
 
 export type ColumnSetMap = Map<string, Set<string>>;
@@ -106,6 +109,7 @@ export interface SeededCompanyIds {
   tenantMsgId: string;
   contactInquiryId: string;
   domainId: string;
+  mfaRecoveryCodeId: string;
 }
 
 export interface SeededCompanyGraph {

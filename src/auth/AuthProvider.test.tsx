@@ -22,6 +22,10 @@ const mocks = vi.hoisted(() => ({
   // membership check (AuthProvider's "counts as not signed in" rule).
   requestCompanyIdFn: vi.fn(),
   profileRow: { company_id: "company-a" } as { company_id: string } | null,
+  assuranceLevel: vi.fn().mockResolvedValue({
+    data: { currentLevel: "aal1", nextLevel: "aal1" },
+    error: null,
+  }),
   setSession: vi.fn().mockResolvedValue({ error: null }),
   signOut: vi.fn().mockResolvedValue(undefined),
   // One object, like the real hook: usePostHog returns the same client on
@@ -65,6 +69,9 @@ vi.mock("@/integrations/supabase/client", () => ({
       setSession: mocks.setSession,
       signInWithPassword: (args: unknown) => mocks.directSignIn(args),
       signOut: mocks.signOut,
+      mfa: {
+        getAuthenticatorAssuranceLevel: () => mocks.assuranceLevel(),
+      },
     },
     from: () => ({
       select: () => ({
@@ -84,31 +91,46 @@ import { AuthProvider, useAuth } from "@/auth/AuthProvider";
 
 /** الخطأ الذي أعادته محاولة الدخول، أو undefined ما لم تكتمل بعد. */
 let reported: string | null | undefined;
+/** نتيجة إعادة التحقق من شركة المضيف بعد العامل الثاني، أو undefined ما لم تكتمل بعد. */
+let confirmed: boolean | undefined;
 
 /**
- * زرّ يمرّر محاولة الدخول عبر المزوّد ويسجّل الخطأ العائد منه.
+ * زرّ يمرّر محاولة الدخول وإعادة التحقق عبر المزوّد ويسجّل النتيجة العائدة.
  */
 function Harness() {
-  const { signInWithPassword } = useAuth();
+  const { signInWithPassword, confirmHostCompany } = useAuth();
   return (
-    <button
-      type="button"
-      onClick={() => {
-        // The rejection path records too. `signInWithPassword` is contracted to
-        // resolve with an error string rather than throw, so a rejection here is
-        // itself the bug — and without this branch it would surface as the test
-        // hanging until timeout instead of as a readable failure.
-        void signInWithPassword("someone", "pw")
-          .then(({ error }) => {
-            reported = error;
-          })
-          .catch((error: unknown) => {
-            reported = error instanceof Error ? error.message : String(error);
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          // The rejection path records too. `signInWithPassword` is contracted to
+          // resolve with an error string rather than throw, so a rejection here is
+          // itself the bug — and without this branch it would surface as the test
+          // hanging until timeout instead of as a readable failure.
+          void signInWithPassword("someone", "pw")
+            .then(({ error }) => {
+              reported = error;
+            })
+            .catch((error: unknown) => {
+              reported = error instanceof Error ? error.message : String(error);
+            });
+        }}
+      >
+        go
+      </button>
+      <button
+        type="button"
+        data-action="confirm"
+        onClick={() => {
+          void confirmHostCompany().then((ok) => {
+            confirmed = ok;
           });
-      }}
-    >
-      go
-    </button>
+        }}
+      >
+        confirm
+      </button>
+    </>
   );
 }
 
@@ -147,6 +169,24 @@ async function clickGo() {
     });
   }
   return reported;
+}
+
+/**
+ * يضغط زر إعادة التحقق وينتظر اكتمال الوعد حتى تُسجَّل النتيجة.
+ */
+async function clickConfirm() {
+  confirmed = undefined;
+  const button = document.querySelector('button[data-action="confirm"]');
+  expect(button, "the confirm button should render").toBeTruthy();
+  await act(async () => {
+    button!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  while (confirmed === undefined) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+  return confirmed;
 }
 
 afterEach(() => {
@@ -223,11 +263,33 @@ describe("company membership after sign-in", () => {
     mocks.resolver.mockReset();
     mocks.directSignIn.mockReset();
     mocks.requestCompanyIdFn.mockReset().mockResolvedValue("company-a");
+    mocks.assuranceLevel.mockReset().mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal1" },
+      error: null,
+    });
     mocks.setSession.mockReset().mockResolvedValue({ error: null });
     mocks.signOut.mockReset().mockResolvedValue(undefined);
     mocks.profileRow = { company_id: "company-a" };
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
+
+  /**
+   * يضغط زر إعادة التحقق وينتظر اكتمال الوعد حتى تُسجَّل النتيجة.
+   */
+  async function clickConfirm() {
+    confirmed = undefined;
+    const button = document.querySelector('button[data-action="confirm"]');
+    expect(button, "the confirm button should render").toBeTruthy();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    while (confirmed === undefined) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    return confirmed;
+  }
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -289,6 +351,87 @@ describe("company membership after sign-in", () => {
 
     expect(error).toBe("Invalid login credentials");
     expect(mocks.signOut).toHaveBeenCalled();
+  });
+
+  test("a session with no visible profile at aal2 is not signed in", async () => {
+    stageFallbackSession("user-b");
+    mocks.profileRow = null;
+    mocks.assuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal2", nextLevel: "aal2" },
+      error: null,
+    });
+
+    mountProvider();
+    const error = await clickGo();
+
+    expect(error).toBe("Invalid login credentials");
+    expect(mocks.signOut).toHaveBeenCalled();
+  });
+
+  test("a session with no visible profile at aal1 waiting for aal2 is kept", async () => {
+    stageFallbackSession("user-a");
+    mocks.profileRow = null;
+    mocks.assuranceLevel.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal2" },
+      error: null,
+    });
+
+    mountProvider();
+    const error = await clickGo();
+
+    expect(error).toBeNull();
+    expect(mocks.signOut).not.toHaveBeenCalled();
+  });
+
+  test("a session with no visible profile when the AAL check errors is not signed in", async () => {
+    stageFallbackSession("user-a");
+    mocks.profileRow = null;
+    mocks.assuranceLevel.mockResolvedValue({
+      data: null,
+      error: { message: "mfa unavailable" },
+    });
+
+    mountProvider();
+    const error = await clickGo();
+
+    expect(error).toBe("Invalid login credentials");
+    expect(mocks.signOut).toHaveBeenCalled();
+  });
+
+  test("a session with no visible profile when the AAL check throws is not signed in", async () => {
+    stageFallbackSession("user-a");
+    mocks.profileRow = null;
+    mocks.assuranceLevel.mockRejectedValue(new Error("offline"));
+
+    mountProvider();
+    const error = await clickGo();
+
+    expect(error).toBe("Invalid login credentials");
+    expect(mocks.signOut).toHaveBeenCalled();
+  });
+
+  test("confirmHostCompany signs out and returns false when the profile belongs to another company", async () => {
+    mocks.initialSession = { user: { id: "user-b" } };
+    mocks.profileRow = { company_id: "company-b" };
+
+    await mountResolvedProvider();
+    const ok = await clickConfirm();
+
+    expect(ok).toBe(false);
+    expect(mocks.signOut).toHaveBeenCalledTimes(1);
+    mocks.initialSession = null;
+  });
+
+  test("confirmHostCompany returns true without signing out when the profile matches the host company", async () => {
+    mocks.initialSession = { user: { id: "user-a" } };
+    mocks.profileRow = { company_id: "company-a" };
+
+    await mountResolvedProvider();
+    const ok = await clickConfirm();
+
+    expect(ok).toBe(true);
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    mocks.initialSession = null;
   });
 
   test("a host with no company refuses the session", async () => {

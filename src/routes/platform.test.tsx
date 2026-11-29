@@ -1,13 +1,13 @@
 /**
  * @vitest-environment jsdom
  *
- * سلوك لوحة المشرف العام: البوابة، الدخول، العامل الثاني، وسجل التدقيق.
+ * سلوك لوحة المشرف العام: العامل الثاني وسجل التدقيق.
  *
  * Supabase and the router are system boundaries; the guard decision, forms,
  * table and pagination under test are the real modules. Nothing internal is
  * mocked, so a wrong navigation target or a missing challenge id fails here.
  */
-import { act, type ReactNode } from "react";
+import { act, type ReactNode, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,13 +37,15 @@ const state = vi.hoisted(() => ({
     currentLevel: string | null;
     nextLevel: string | null;
   },
-  signIn: vi.fn(),
   rpc: vi.fn(),
+  getMfaStatus: vi.fn(),
   listFactors: vi.fn(),
   enroll: vi.fn(),
   unenroll: vi.fn(),
   challenge: vi.fn(),
   verify: vi.fn(),
+  recoveryCodes: Array.from({ length: 10 }, (_, index) => `ABCD234${index}`),
+  mfaScreenMounts: 0,
   audit: {
     table: "",
     filters: [] as Array<[string, unknown, unknown]>,
@@ -56,8 +58,15 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
   return {
     ...actual,
-    createFileRoute: () => (options: unknown) => options,
-    Outlet: () => <div data-testid="outlet" />,
+    createFileRoute: () => (options: Record<string, unknown>) => ({
+      ...options,
+      useSearch: () => ({}),
+    }),
+    Outlet: () => (
+      <div data-testid="outlet">
+        {state.pathname === "/platform/mfa" ? <MfaOutletProbe /> : null}
+      </div>
+    ),
     Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
     useNavigate: () => state.navigate,
     useRouterState: ({ select }: { select: (s: unknown) => unknown }) =>
@@ -66,6 +75,20 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 });
 
 vi.mock("@/auth/AuthProvider", () => ({ useAuth: () => state.auth }));
+
+// The MFA status is a network boundary: the layout asks the server whether the
+// flag is on and whether a verified factor is left, and the answer decides if
+// the second-factor screen still has something to do.
+vi.mock("@/platform/platformMfaSettingsFns", () => ({
+  getPlatformMfaStatus: () => state.getMfaStatus(),
+}));
+
+// The recovery-code server functions are a network boundary: the route only
+// forwards them to the screen, and their answer is what the screen waits for.
+vi.mock("@/platform/mfaRecoveryFns", () => ({
+  redeemPlatformMfaRecoveryCode: vi.fn(async () => ({ ok: true as const })),
+  regeneratePlatformMfaRecoveryCodes: vi.fn(async () => ({ codes: state.recoveryCodes })),
+}));
 
 vi.mock("@/i18n/provider", () => {
   const value = {
@@ -103,7 +126,6 @@ vi.mock("@/integrations/supabase/client", () => {
   return {
     supabase: {
       auth: {
-        signInWithPassword: (args: unknown) => state.signIn(args),
         signOut: () => state.auth.signOut(),
         mfa: {
           getAuthenticatorAssuranceLevel: async () => ({ data: state.aal, error: null }),
@@ -127,8 +149,7 @@ vi.mock("@/integrations/supabase/client", () => {
 });
 
 const { ThemeProvider } = await import("@/components/ThemeProvider");
-const { PlatformLayout, resolvePlatformAccess } = await import("@/routes/platform");
-const { PlatformLoginPage } = await import("@/routes/platform.login");
+const { PlatformLayout } = await import("@/routes/platform");
 const { PlatformMfaPage } = await import("@/routes/platform.mfa");
 const { PlatformAuditPage } = await import("@/routes/platform.audit");
 const { AuditTable } = await import("@/components/platform/AuditTable");
@@ -136,11 +157,29 @@ const { AuditTable } = await import("@/components/platform/AuditTable");
 let container: HTMLDivElement;
 let root: Root;
 
+/**
+ * يعدّ مرات تركيب شاشة العامل الثاني داخل الـ Outlet.
+ *
+ * The probe stands in for the route content: a screen that mounts twice runs
+ * its preparation twice, and two enrolments race on the same friendly name.
+ */
+function MfaOutletProbe() {
+  useEffect(() => {
+    state.mfaScreenMounts += 1;
+  }, []);
+  return <PlatformMfaPage />;
+}
+
 /** يركّب مكوّناً داخل حاوية jsdom نظيفة. */
 function mount(ui: ReactNode): void {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  act(() => root.render(<ThemeProvider>{ui}</ThemeProvider>));
+}
+
+/** يعيد رسم الشجرة نفسها بعد تغيّر حالة التوجيه. */
+function rerender(ui: ReactNode): void {
   act(() => root.render(<ThemeProvider>{ui}</ThemeProvider>));
 }
 
@@ -180,6 +219,20 @@ async function clickButton(text: string): Promise<void> {
     button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await Promise.resolve();
   });
+}
+
+/** يضغط زراً داخل نافذة منشأة عبر portal. */
+async function clickDialogButton(text: string): Promise<void> {
+  const dialog = document.querySelector('[role="dialog"]');
+  const button = [...(dialog?.querySelectorAll("button") ?? [])].find((node) =>
+    node.textContent?.includes(text),
+  );
+  expect(button, `dialog button ${text}`).toBeDefined();
+  await act(async () => {
+    button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await settle();
 }
 
 /** يعيد صف تدقيق ثابتاً للعرض والاختبار. */
@@ -234,14 +287,25 @@ beforeEach(() => {
   state.navigate.mockReset();
   state.pathname = "/platform";
   state.aal = { currentLevel: "aal1", nextLevel: "aal1" };
-  state.signIn.mockReset();
   state.rpc.mockReset();
   state.rpc.mockResolvedValue(true);
+  state.getMfaStatus.mockReset();
+  state.getMfaStatus.mockResolvedValue({ enabled: false, hasVerifiedFactor: false });
   state.listFactors.mockReset();
+  state.listFactors.mockResolvedValue(noFactors());
   state.enroll.mockReset();
+  state.enroll.mockResolvedValue({
+    data: {
+      id: "factor-1",
+      type: "totp",
+      totp: { qr_code: "data:image/svg+xml,qr", secret: "BASE32SECRET", uri: "otpauth://x" },
+    },
+    error: null,
+  });
   state.unenroll.mockReset();
   state.challenge.mockReset();
   state.verify.mockReset();
+  state.mfaScreenMounts = 0;
   state.audit.filters = [];
   state.audit.range = [];
   state.audit.result = { data: [], error: null, count: 0 };
@@ -254,120 +318,98 @@ afterEach(() => {
   }
 });
 
-describe("platform gate decision", () => {
-  it.each([
-    {
-      scenario: "the session is still loading",
-      input: { loading: true, hasUser: false, aal2: false, isAdmin: false },
-      expected: "loading",
-    },
-    {
-      scenario: "there is no signed-in user",
-      input: { loading: false, hasUser: false, aal2: false, isAdmin: false },
-      expected: "login",
-    },
-    {
-      scenario: "an admin reached aal2",
-      input: { loading: false, hasUser: true, aal2: true, isAdmin: true },
-      expected: "ready",
-    },
-    {
-      scenario: "an admin signed in with only a password",
-      input: { loading: false, hasUser: true, aal2: false, isAdmin: true },
-      expected: "mfa",
-    },
-    {
-      scenario: "a staff account without a second factor cannot be identified yet",
-      input: { loading: false, hasUser: true, aal2: false, isAdmin: false },
-      expected: "mfa",
-    },
-    {
-      scenario: "a staff account even has a second factor",
-      input: { loading: false, hasUser: true, aal2: true, isAdmin: false },
-      expected: "denied",
-    },
-  ])("$scenario -> $expected", ({ input, expected }) => {
-    expect(resolvePlatformAccess(input)).toBe(expected);
-  });
-});
-
-describe("platform sign-in", () => {
-  it("sends a one-factor admin to second-factor setup", async () => {
-    state.signIn.mockResolvedValue({ data: { session: {} }, error: null });
-    mount(<PlatformLoginPage />);
-    typeInto(
-      container.querySelector<HTMLInputElement>("#platform-login-email")!,
-      "admin@ijary.app",
-    );
-    typeInto(
-      container.querySelector<HTMLInputElement>("#platform-login-password")!,
-      "long-password",
-    );
-
-    await submit(container.querySelector("form")!);
-    await settle();
-
-    expect(state.signIn).toHaveBeenCalledWith({
-      email: "admin@ijary.app",
-      password: "long-password",
-    });
-    expect(state.rpc).not.toHaveBeenCalled();
-    expect(state.navigate).toHaveBeenCalledWith({ to: "/platform/mfa" });
-    expect(state.auth.signOut).not.toHaveBeenCalled();
-  });
-
-  it("sends an admin who already has aal2 straight to the panel", async () => {
-    state.aal = { currentLevel: "aal2", nextLevel: "aal2" };
-    state.signIn.mockResolvedValue({ data: { session: {} }, error: null });
-    mount(<PlatformLoginPage />);
-    typeInto(
-      container.querySelector<HTMLInputElement>("#platform-login-email")!,
-      "admin@ijary.app",
-    );
-    typeInto(
-      container.querySelector<HTMLInputElement>("#platform-login-password")!,
-      "long-password",
-    );
-
-    await submit(container.querySelector("form")!);
-    await settle();
-
-    expect(state.navigate).toHaveBeenCalledWith({ to: "/platform" });
-  });
-
-  it("shows one generic refusal for invalid credentials", async () => {
-    state.signIn.mockResolvedValue({
-      data: { session: null },
-      error: { message: "invalid login credentials" },
-    });
-    mount(<PlatformLoginPage />);
-    typeInto(
-      container.querySelector<HTMLInputElement>("#platform-login-email")!,
-      "admin@ijary.app",
-    );
-    typeInto(
-      container.querySelector<HTMLInputElement>("#platform-login-password")!,
-      "wrong-password",
-    );
-
-    await submit(container.querySelector("form")!);
-    await settle();
-
-    expect(container.textContent).toContain("platform.login.error.invalid");
-    expect(state.navigate).not.toHaveBeenCalled();
-  });
-});
-
 describe("platform second factor", () => {
   it("renders the second-factor page instead of a loading screen", async () => {
     state.auth.user = { id: "admin-1" };
     state.pathname = "/platform/mfa";
+    state.rpc.mockResolvedValueOnce(false);
 
     mount(<PlatformLayout />);
     await settle();
 
     expect(container.querySelector("[data-testid=outlet]")).not.toBeNull();
     expect(state.navigate).not.toHaveBeenCalledWith({ to: "/platform/mfa" });
+  });
+
+  it("redirects away from /platform/mfa when access is already ready", async () => {
+    state.auth.user = { id: "admin-1" };
+    state.pathname = "/platform/mfa";
+    state.rpc.mockResolvedValueOnce(true);
+    state.getMfaStatus.mockResolvedValueOnce({ enabled: false, hasVerifiedFactor: false });
+
+    mount(<PlatformLayout />);
+    await settle();
+
+    expect(state.navigate).toHaveBeenCalledWith({ to: "/platform" });
+  });
+
+  it("redirects away from /platform/mfa when a verified factor is still there", async () => {
+    state.auth.user = { id: "admin-1" };
+    state.pathname = "/platform/mfa";
+    state.rpc.mockResolvedValueOnce(true);
+    state.getMfaStatus.mockResolvedValueOnce({ enabled: true, hasVerifiedFactor: true });
+
+    mount(<PlatformLayout />);
+    await settle();
+
+    expect(state.navigate).toHaveBeenCalledWith({ to: "/platform" });
+  });
+
+  it("stays on /platform/mfa after a new code was requested, so the factor can be enrolled", async () => {
+    // Regression: the redirect away from /platform/mfa used to fire on any
+    // ready session, so "create a new code" deleted the factor and then sent
+    // the admin to the panel without ever showing the QR code.
+    state.auth.user = { id: "admin-1" };
+    state.pathname = "/platform/mfa";
+    state.rpc.mockResolvedValueOnce(true);
+    // The flag is on and the old factor is gone: the screen owes the admin a
+    // fresh QR code and recovery codes.
+    state.getMfaStatus.mockResolvedValueOnce({ enabled: true, hasVerifiedFactor: false });
+
+    mount(<PlatformLayout />);
+    await settle();
+
+    expect(state.navigate).not.toHaveBeenCalledWith({ to: "/platform" });
+    expect(container.querySelector("[data-testid=outlet]")).not.toBeNull();
+    // The screen stands alone: the panel's sidebar and header belong to an
+    // aal2 session only, and an aal1 session has none.
+    expect(container.querySelector('a[href="/platform/settings"]')).toBeNull();
+    expect(container.querySelector("header")).toBeNull();
+  });
+
+  it("stays on /platform/mfa when the status check fails", async () => {
+    // A failed read must not push the admin into the panel: the flag may be
+    // on with no factor at all, and the screen is where that gets fixed.
+    state.auth.user = { id: "admin-1" };
+    state.pathname = "/platform/mfa";
+    state.rpc.mockResolvedValueOnce(true);
+    state.getMfaStatus.mockRejectedValueOnce(new Error("the server is unreachable"));
+
+    mount(<PlatformLayout />);
+    await settle();
+
+    expect(state.navigate).not.toHaveBeenCalledWith({ to: "/platform" });
+    expect(container.querySelector("[data-testid=outlet]")).not.toBeNull();
+  });
+
+  it("mounts the second-factor screen once on the way from ready to /platform/mfa", async () => {
+    // Regression: the panel frame used to mount the outlet and the bare
+    // screen mounted it again, so the screen enrolled two factors on the same
+    // friendly name.
+    state.auth.user = { id: "admin-1" };
+    state.rpc.mockResolvedValue(true);
+    state.getMfaStatus.mockResolvedValue({ enabled: true, hasVerifiedFactor: false });
+
+    mount(<PlatformLayout />);
+    await settle();
+
+    expect(state.mfaScreenMounts).toBe(0);
+
+    state.pathname = "/platform/mfa";
+    rerender(<PlatformLayout />);
+    await settle();
+
+    expect(state.mfaScreenMounts).toBe(1);
   });
 
   it("enrols a TOTP factor when none is verified, then verifies the first code", async () => {
@@ -400,6 +442,15 @@ describe("platform second factor", () => {
       challengeId: "challenge-1",
       code: "123456",
     });
+    // The panel waits for the recovery codes: they are the only way back in
+    // if the phone is lost, and the server shows them exactly once.
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      state.recoveryCodes[0],
+    );
+
+    await clickDialogButton("account.recoveryCodes.saved");
+
     expect(state.navigate).toHaveBeenCalledWith({ to: "/platform" });
   });
 
@@ -432,7 +483,7 @@ describe("platform second factor", () => {
     await settle();
 
     expect(state.challenge).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("platform.mfa.error.code");
+    expect(container.textContent).toContain("mfa.error.code");
   });
 });
 

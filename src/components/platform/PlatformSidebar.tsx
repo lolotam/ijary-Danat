@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { Building2, CreditCard, LayoutDashboard, ScrollText } from "lucide-react";
+import { Building2, CreditCard, LayoutDashboard, ScrollText, Settings } from "lucide-react";
 import type { ComponentType } from "react";
 
 import { BrandMark } from "@/components/BrandLogo";
@@ -17,7 +17,12 @@ import { useI18n } from "@/i18n/provider";
 
 /** عنصر واحد في شريط تنقّل المشرف العام. */
 interface PlatformNavItem {
-  to: "/platform" | "/platform/companies" | "/platform/gateways" | "/platform/audit";
+  to:
+    | "/platform"
+    | "/platform/companies"
+    | "/platform/gateways"
+    | "/platform/audit"
+    | "/platform/settings";
   labelKey: string;
   icon: ComponentType<{ className?: string }>;
 }
@@ -28,6 +33,7 @@ const NAV_ITEMS: readonly PlatformNavItem[] = [
   { to: "/platform/companies", labelKey: "platform.nav.companies", icon: Building2 },
   { to: "/platform/gateways", labelKey: "platform.nav.gateways", icon: CreditCard },
   { to: "/platform/audit", labelKey: "platform.nav.audit", icon: ScrollText },
+  { to: "/platform/settings", labelKey: "platform.nav.settings", icon: Settings },
 ];
 
 /**

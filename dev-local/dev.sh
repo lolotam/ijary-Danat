@@ -25,6 +25,7 @@ export SUPABASE_ANON_KEY="$ANON_KEY"
 export SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
 export SUPABASE_JWT_SECRET="$JWT_SECRET"
 export INTEGRATIONS_MASTER_KEY
+export MFA_RECOVERY_CODE_PEPPER="${MFA_RECOVERY_CODE_PEPPER:-local-mfa-recovery-pepper-not-for-production}"
 export REDIS_URL="redis://localhost:56380"
 export PLATFORM_ROOT_HOST="localhost"
 export PLATFORM_ADMIN_HOST="admin.localhost"

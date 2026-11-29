@@ -19,17 +19,18 @@ The compose file publishes no ports and adds no Traefik labels: the web app and 
 
 The web server (`src/server.ts`) and the worker (`src/worker/main.ts`) validate the server schema in `src/lib/env.server.ts` at startup. These names are required:
 
-| Variable                    | Purpose                                                                        |
-| --------------------------- | ------------------------------------------------------------------------------ |
-| `SUPABASE_URL`              | URL of the self-hosted Supabase API.                                           |
-| `SUPABASE_PUBLISHABLE_KEY`  | Publishable/anon key used by browser and auth calls.                           |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only key for the lint-allowlisted platform files; bypasses RLS.         |
-| `SUPABASE_JWT_SECRET`       | Server-only secret used to sign and verify company and support-session tokens. |
-| `INTEGRATIONS_MASTER_KEY`   | Server-only AES-256-GCM key that encrypts `company_secrets`.                   |
-| `REDIS_URL`                 | Redis connection for the worker. Compose sets it to the private service URL.   |
-| `PLATFORM_ROOT_HOST`        | Root platform host used by host resolution.                                    |
-| `PLATFORM_ADMIN_HOST`       | Super admin host used by host resolution.                                      |
-| `CRON_SECRET`               | Required by the server schema; signs the Gmail OAuth `state` parameter.        |
+| Variable                    | Purpose                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| `SUPABASE_URL`              | URL of the self-hosted Supabase API.                                                           |
+| `SUPABASE_PUBLISHABLE_KEY`  | Publishable/anon key used by browser and auth calls.                                           |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only key for the lint-allowlisted platform files; bypasses RLS.                         |
+| `SUPABASE_JWT_SECRET`       | Server-only secret used to sign and verify company and support-session tokens.                 |
+| `INTEGRATIONS_MASTER_KEY`   | Server-only AES-256-GCM key that encrypts `company_secrets`.                                   |
+| `MFA_RECOVERY_CODE_PEPPER`  | Server-only HMAC-SHA256 pepper for two-step verification recovery codes; validated at startup. |
+| `REDIS_URL`                 | Redis connection for the worker. Compose sets it to the private service URL.                   |
+| `PLATFORM_ROOT_HOST`        | Root platform host used by host resolution.                                                    |
+| `PLATFORM_ADMIN_HOST`       | Super admin host used by host resolution.                                                      |
+| `CRON_SECRET`               | Required by the server schema; signs the Gmail OAuth `state` parameter.                        |
 
 `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET` and `INTEGRATIONS_MASTER_KEY` **must never be given a `VITE_` prefix**: anything prefixed `VITE_` is compiled into the browser bundle. `GMAIL_CLIENT_SECRET` is server-only for the same reason. `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are also injected into the browser at runtime from `src/fns/publicRuntimeConfig.ts`.
 
@@ -67,7 +68,7 @@ Several names are paired by `superRefine` in `src/lib/env.server.ts`: a sender p
 
 ### Worker and Supabase environment
 
-The worker reads `deploy/ijary/.env.worker`, an untracked file you create; `.gitignore` already ignores `.env.*`. `REDIS_URL` is set by the compose file, not by that file. The full optional-name list is also in the comment above the `worker` service in `docker-compose.yml`.
+The worker reads `deploy/ijary/.env.worker`, an untracked file you create; `.gitignore` already ignores `.env.*`. It must include every required server runtime variable listed above (including `MFA_RECOVERY_CODE_PEPPER`) because the worker validates the full schema on startup. `REDIS_URL` is set by the compose file, not by that file. The full required and optional lists are also in the comment above the `worker` service in `docker-compose.yml`.
 
 The Supabase stack is configured by its own deployment, not by this compose file. `supabase.env.example` is its placeholder template: GoTrue's `GOTRUE_SITE_URL` / `SITE_URL` and redirect allow-list (`GOTRUE_URI_ALLOW_LIST` / `ADDITIONAL_REDIRECT_URLS`) cover the root host, the admin host and `https://*.ijary.app/**`, and `API_CORS_ORIGINS` covers the same hosts for Kong. Set the name family the deployed compose actually reads. Verified custom domains are added per company; the wildcard is not widened for them.
 

@@ -21,6 +21,7 @@ import { Route as SupportSessionRouteImport } from './routes/support-session'
 import { Route as SuspendedRouteImport } from './routes/suspended'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
+import { Route as AdminAccountRouteImport } from './routes/admin.account'
 import { Route as AdminAuditRouteImport } from './routes/admin.audit'
 import { Route as AdminContractsRouteImport } from './routes/admin.contracts'
 import { Route as AdminDepositsRouteImport } from './routes/admin.deposits'
@@ -33,11 +34,14 @@ import { Route as AdminPaymentsRouteImport } from './routes/admin.payments'
 import { Route as AdminReportsRouteImport } from './routes/admin.reports'
 import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
 import { Route as PlatformIndexRouteImport } from './routes/platform.index'
+import { Route as PlatformAccountRouteImport } from './routes/platform.account'
 import { Route as PlatformAuditRouteImport } from './routes/platform.audit'
 import { Route as PlatformGatewaysRouteImport } from './routes/platform.gateways'
 import { Route as PlatformLoginRouteImport } from './routes/platform.login'
 import { Route as PlatformMfaRouteImport } from './routes/platform.mfa'
+import { Route as PlatformSettingsRouteImport } from './routes/platform.settings'
 import { Route as PortalIndexRouteImport } from './routes/portal.index'
+import { Route as PortalAccountRouteImport } from './routes/portal.account'
 import { Route as PortalInvoicesRouteImport } from './routes/portal.invoices'
 import { Route as PortalLeaseRouteImport } from './routes/portal.lease'
 import { Route as PortalPaymentsRouteImport } from './routes/portal.payments'
@@ -136,6 +140,11 @@ const AdminIndexRoute = AdminIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminAccountRoute = AdminAccountRouteImport.update({
+  id: '/account',
+  path: '/account',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminAuditRoute = AdminAuditRouteImport.update({
   id: '/audit',
   path: '/audit',
@@ -196,6 +205,11 @@ const PlatformIndexRoute = PlatformIndexRouteImport.update({
   path: '/',
   getParentRoute: () => PlatformRoute,
 } as any)
+const PlatformAccountRoute = PlatformAccountRouteImport.update({
+  id: '/account',
+  path: '/account',
+  getParentRoute: () => PlatformRoute,
+} as any)
 const PlatformAuditRoute = PlatformAuditRouteImport.update({
   id: '/audit',
   path: '/audit',
@@ -216,9 +230,19 @@ const PlatformMfaRoute = PlatformMfaRouteImport.update({
   path: '/mfa',
   getParentRoute: () => PlatformRoute,
 } as any)
+const PlatformSettingsRoute = PlatformSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => PlatformRoute,
+} as any)
 const PortalIndexRoute = PortalIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => PortalRoute,
+} as any)
+const PortalAccountRoute = PortalAccountRouteImport.update({
+  id: '/account',
+  path: '/account',
   getParentRoute: () => PortalRoute,
 } as any)
 const PortalInvoicesRoute = PortalInvoicesRouteImport.update({
@@ -428,6 +452,7 @@ export interface FileRoutesByFullPath {
   '/support-session': typeof SupportSessionRoute
   '/suspended': typeof SuspendedRoute
   '/terms': typeof TermsRoute
+  '/admin/account': typeof AdminAccountRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/contracts': typeof AdminContractsRoute
   '/admin/deposits': typeof AdminDepositsRoute
@@ -439,10 +464,13 @@ export interface FileRoutesByFullPath {
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRouteWithChildren
+  '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
+  '/platform/settings': typeof PlatformSettingsRoute
+  '/portal/account': typeof PortalAccountRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
   '/portal/payments': typeof PortalPaymentsRoute
@@ -493,6 +521,7 @@ export interface FileRoutesByTo {
   '/support-session': typeof SupportSessionRoute
   '/suspended': typeof SuspendedRoute
   '/terms': typeof TermsRoute
+  '/admin/account': typeof AdminAccountRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/contracts': typeof AdminContractsRoute
   '/admin/deposits': typeof AdminDepositsRoute
@@ -503,10 +532,13 @@ export interface FileRoutesByTo {
   '/admin/invoices': typeof AdminInvoicesRoute
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
+  '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
+  '/platform/settings': typeof PlatformSettingsRoute
+  '/portal/account': typeof PortalAccountRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
   '/portal/payments': typeof PortalPaymentsRoute
@@ -560,6 +592,7 @@ export interface FileRoutesById {
   '/support-session': typeof SupportSessionRoute
   '/suspended': typeof SuspendedRoute
   '/terms': typeof TermsRoute
+  '/admin/account': typeof AdminAccountRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/contracts': typeof AdminContractsRoute
   '/admin/deposits': typeof AdminDepositsRoute
@@ -571,10 +604,13 @@ export interface FileRoutesById {
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRouteWithChildren
+  '/platform/account': typeof PlatformAccountRoute
   '/platform/audit': typeof PlatformAuditRoute
   '/platform/gateways': typeof PlatformGatewaysRoute
   '/platform/login': typeof PlatformLoginRoute
   '/platform/mfa': typeof PlatformMfaRoute
+  '/platform/settings': typeof PlatformSettingsRoute
+  '/portal/account': typeof PortalAccountRoute
   '/portal/invoices': typeof PortalInvoicesRoute
   '/portal/lease': typeof PortalLeaseRoute
   '/portal/payments': typeof PortalPaymentsRoute
@@ -630,6 +666,7 @@ export interface FileRouteTypes {
     | '/support-session'
     | '/suspended'
     | '/terms'
+    | '/admin/account'
     | '/admin/audit'
     | '/admin/contracts'
     | '/admin/deposits'
@@ -641,10 +678,13 @@ export interface FileRouteTypes {
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/settings'
+    | '/platform/account'
     | '/platform/audit'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
+    | '/platform/settings'
+    | '/portal/account'
     | '/portal/invoices'
     | '/portal/lease'
     | '/portal/payments'
@@ -695,6 +735,7 @@ export interface FileRouteTypes {
     | '/support-session'
     | '/suspended'
     | '/terms'
+    | '/admin/account'
     | '/admin/audit'
     | '/admin/contracts'
     | '/admin/deposits'
@@ -705,10 +746,13 @@ export interface FileRouteTypes {
     | '/admin/invoices'
     | '/admin/payments'
     | '/admin/reports'
+    | '/platform/account'
     | '/platform/audit'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
+    | '/platform/settings'
+    | '/portal/account'
     | '/portal/invoices'
     | '/portal/lease'
     | '/portal/payments'
@@ -761,6 +805,7 @@ export interface FileRouteTypes {
     | '/support-session'
     | '/suspended'
     | '/terms'
+    | '/admin/account'
     | '/admin/audit'
     | '/admin/contracts'
     | '/admin/deposits'
@@ -772,10 +817,13 @@ export interface FileRouteTypes {
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/settings'
+    | '/platform/account'
     | '/platform/audit'
     | '/platform/gateways'
     | '/platform/login'
     | '/platform/mfa'
+    | '/platform/settings'
+    | '/portal/account'
     | '/portal/invoices'
     | '/portal/lease'
     | '/portal/payments'
@@ -927,6 +975,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminIndexRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/account': {
+      id: '/admin/account'
+      path: '/account'
+      fullPath: '/admin/account'
+      preLoaderRoute: typeof AdminAccountRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/audit': {
       id: '/admin/audit'
       path: '/audit'
@@ -1011,6 +1066,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PlatformIndexRouteImport
       parentRoute: typeof PlatformRoute
     }
+    '/platform/account': {
+      id: '/platform/account'
+      path: '/account'
+      fullPath: '/platform/account'
+      preLoaderRoute: typeof PlatformAccountRouteImport
+      parentRoute: typeof PlatformRoute
+    }
     '/platform/audit': {
       id: '/platform/audit'
       path: '/audit'
@@ -1039,11 +1101,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PlatformMfaRouteImport
       parentRoute: typeof PlatformRoute
     }
+    '/platform/settings': {
+      id: '/platform/settings'
+      path: '/settings'
+      fullPath: '/platform/settings'
+      preLoaderRoute: typeof PlatformSettingsRouteImport
+      parentRoute: typeof PlatformRoute
+    }
     '/portal/': {
       id: '/portal/'
       path: '/'
       fullPath: '/portal/'
       preLoaderRoute: typeof PortalIndexRouteImport
+      parentRoute: typeof PortalRoute
+    }
+    '/portal/account': {
+      id: '/portal/account'
+      path: '/account'
+      fullPath: '/portal/account'
+      preLoaderRoute: typeof PortalAccountRouteImport
       parentRoute: typeof PortalRoute
     }
     '/portal/invoices': {
@@ -1353,6 +1429,7 @@ const AdminTenantsIdRouteWithChildren = AdminTenantsIdRoute._addFileChildren(
 )
 
 interface AdminRouteChildren {
+  AdminAccountRoute: typeof AdminAccountRoute
   AdminAuditRoute: typeof AdminAuditRoute
   AdminContractsRoute: typeof AdminContractsRoute
   AdminDepositsRoute: typeof AdminDepositsRoute
@@ -1377,6 +1454,7 @@ interface AdminRouteChildren {
 }
 
 const AdminRouteChildren: AdminRouteChildren = {
+  AdminAccountRoute: AdminAccountRoute,
   AdminAuditRoute: AdminAuditRoute,
   AdminContractsRoute: AdminContractsRoute,
   AdminDepositsRoute: AdminDepositsRoute,
@@ -1403,20 +1481,24 @@ const AdminRouteChildren: AdminRouteChildren = {
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
 interface PlatformRouteChildren {
+  PlatformAccountRoute: typeof PlatformAccountRoute
   PlatformAuditRoute: typeof PlatformAuditRoute
   PlatformGatewaysRoute: typeof PlatformGatewaysRoute
   PlatformLoginRoute: typeof PlatformLoginRoute
   PlatformMfaRoute: typeof PlatformMfaRoute
+  PlatformSettingsRoute: typeof PlatformSettingsRoute
   PlatformIndexRoute: typeof PlatformIndexRoute
   PlatformCompaniesIdRoute: typeof PlatformCompaniesIdRoute
   PlatformCompaniesIndexRoute: typeof PlatformCompaniesIndexRoute
 }
 
 const PlatformRouteChildren: PlatformRouteChildren = {
+  PlatformAccountRoute: PlatformAccountRoute,
   PlatformAuditRoute: PlatformAuditRoute,
   PlatformGatewaysRoute: PlatformGatewaysRoute,
   PlatformLoginRoute: PlatformLoginRoute,
   PlatformMfaRoute: PlatformMfaRoute,
+  PlatformSettingsRoute: PlatformSettingsRoute,
   PlatformIndexRoute: PlatformIndexRoute,
   PlatformCompaniesIdRoute: PlatformCompaniesIdRoute,
   PlatformCompaniesIndexRoute: PlatformCompaniesIndexRoute,
@@ -1427,6 +1509,7 @@ const PlatformRouteWithChildren = PlatformRoute._addFileChildren(
 )
 
 interface PortalRouteChildren {
+  PortalAccountRoute: typeof PortalAccountRoute
   PortalInvoicesRoute: typeof PortalInvoicesRoute
   PortalLeaseRoute: typeof PortalLeaseRoute
   PortalPaymentsRoute: typeof PortalPaymentsRoute
@@ -1436,6 +1519,7 @@ interface PortalRouteChildren {
 }
 
 const PortalRouteChildren: PortalRouteChildren = {
+  PortalAccountRoute: PortalAccountRoute,
   PortalInvoicesRoute: PortalInvoicesRoute,
   PortalLeaseRoute: PortalLeaseRoute,
   PortalPaymentsRoute: PortalPaymentsRoute,

@@ -29,6 +29,7 @@ import { whatsappSettings } from "./en/whatsappSettings";
 import { supportSession } from "./en/supportSession";
 import { marketing } from "./en/marketing";
 import { deferred } from "./en/deferred";
+import { account } from "./en/account";
 
 /**
  * كتالوج الترجمة الإنجليزية — يجب أن يطابق مفاتيح `ar.ts` حرفياً.
@@ -72,4 +73,5 @@ export const en: Record<string, string> = {
   ...supportSession,
   ...marketing,
   ...deferred,
+  ...account,
 };

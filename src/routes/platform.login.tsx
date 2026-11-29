@@ -16,8 +16,20 @@ const platformLoginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+/** معاملات البحث في صفحة دخول المشرف العام. */
+export interface PlatformLoginSearch {
+  passwordChanged?: "1";
+  sessionsRevoked?: "0";
+}
+
 export const Route = createFileRoute("/platform/login")({
   ssr: false,
+  validateSearch: (search: Record<string, unknown>): PlatformLoginSearch => ({
+    passwordChanged:
+      search.passwordChanged === "1" || search.passwordChanged === 1 ? "1" : undefined,
+    sessionsRevoked:
+      search.sessionsRevoked === "0" || search.sessionsRevoked === 0 ? "0" : undefined,
+  }),
   component: PlatformLoginPage,
 });
 
@@ -25,14 +37,15 @@ export const Route = createFileRoute("/platform/login")({
  * صفحة دخول المشرف العام.
  *
  * Signs in through the browser client directly: the shared identifier resolver
- * requires a request company and has no meaning on the platform host. The
- * roster is not queried here because `is_platform_admin()` demands `aal2` and
- * would refuse a genuine admin who has just entered a password; the layout
- * checks the roster once the second factor has raised the session to aal2.
+ * requires a request company and has no meaning on the platform host. After
+ * password sign-in, an `aal1` session checks `is_platform_admin()` so an admin
+ * who turned two-step verification off goes straight to `/platform` without
+ * stopping at `/platform/mfa`.
  */
 export function PlatformLoginPage() {
   const { t, dir } = useI18n();
   const navigate = useNavigate();
+  const { passwordChanged, sessionsRevoked } = Route.useSearch();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -66,7 +79,18 @@ export function PlatformLoginPage() {
         return;
       }
 
-      void navigate({ to: level?.currentLevel === "aal2" ? "/platform" : "/platform/mfa" });
+      if (level?.currentLevel === "aal2") {
+        void navigate({ to: "/platform" });
+        return;
+      }
+
+      const { data: isAdmin, error: adminError } = await supabase.rpc("is_platform_admin");
+      if (adminError) {
+        setError(t("platform.login.error.generic"));
+        return;
+      }
+
+      void navigate({ to: isAdmin === true ? "/platform" : "/platform/mfa" });
     } catch (error) {
       console.warn("[platform/login] sign-in failed", error);
       setError(t("platform.login.error.generic"));
@@ -93,6 +117,17 @@ export function PlatformLoginPage() {
         </div>
 
         <form className="mt-7 grid gap-4" onSubmit={onSubmit}>
+          {passwordChanged === "1" && (
+            <div
+              className="rounded-[12px] border border-emerald-600/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-400"
+              role="status"
+            >
+              <p>{t("account.platformPassword.changed")}</p>
+              {sessionsRevoked === "0" && (
+                <p className="mt-1">{t("account.platformPassword.sessionsNotRevoked")}</p>
+              )}
+            </div>
+          )}
           <label htmlFor="platform-login-email" className="grid gap-1.5 text-sm font-medium">
             {t("platform.login.email")}
             <input

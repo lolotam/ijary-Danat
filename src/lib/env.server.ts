@@ -84,6 +84,13 @@ export const envSchema = z
         isValidBase64Key32,
         "INTEGRATIONS_MASTER_KEY must be a base64-encoded 32-byte key (openssl rand -base64 32)",
       ),
+    MFA_RECOVERY_CODE_PEPPER: z
+      .string()
+      .trim()
+      .min(
+        32,
+        "MFA_RECOVERY_CODE_PEPPER must be at least 32 characters long (openssl rand -base64 32)",
+      ),
     REDIS_URL: z
       .string()
       .trim()

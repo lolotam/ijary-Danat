@@ -237,28 +237,6 @@ function normalizeOption(value: unknown): EmailSendingOption {
 }
 
 /**
- * يقرأ اسم الشركة وعنوانها وخيار الإرسال المحفوظ لها.
- */
-async function readCompanyIdentity(
-  db: SupabaseClient<Database>,
-  companyId: string,
-  locale: LocaleCode,
-): Promise<CompanyIdentity> {
-  const { data, error } = await db
-    .from("companies")
-    .select("name_ar, name_en, email, email_sending_option")
-    .eq("id", companyId)
-    .maybeSingle();
-  if (error) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_READ_FAILED", companyId, error);
-  if (!data) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_MISSING", companyId, null);
-  return {
-    displayName: (locale === "en" ? data.name_en : data.name_ar) || data.name_ar,
-    email: data.email?.trim() || null,
-    option: normalizeOption(data.email_sending_option),
-  };
-}
-
-/**
  * يبني عنوان المُرسِل بصيغة «الاسم <العنوان>»، مع تهريب علامات الاقتباس.
  *
  * The display name is the company's own, so a renter sees who wrote to them.
@@ -313,35 +291,41 @@ export function ownRowUsable(row: EmailProviderRow): boolean {
   return port !== null && (ALLOWED_SMTP_PORTS as readonly number[]).includes(port);
 }
 
-/** عدد محاولات قراءة الإعدادات قبل رفض قراءة لا تستقر. */
-const SETTINGS_READ_ATTEMPTS = 3;
-
 /**
- * يقرأ هوية الشركة وصفوف مُرسِلها من حالة إعدادات واحدة.
+ * يقرأ هوية الشركة وكل صفوف مُرسِل بريدها، مفعّلة أو لا، في طلب واحد.
  *
  * `save_company_email_settings` changes the option and the provider rows in
- * one transaction, but they arrive here in separate requests. The option is
- * read on both sides of the rows: when the two reads agree, no save that moved
- * the option landed in between, so the rows belong to that option's state (a
- * save that keeps the option changes rows only, and one row read sees it
- * whole). Otherwise a save switched provider mid-read, say Resend to SMTP,
- * and the rows could pair the new option with the old enabled row, reporting
- * `own_not_configured` for a configured sender; that read is retried, and one
- * that never settles fails closed as a settings read failure.
+ * one transaction. Read in separate requests, they can straddle saves (even
+ * two, Resend to SMTP and back) and pair one state's option with another
+ * state's enabled row, reporting `own_not_configured` for a configured
+ * sender. One embedded select is one SQL statement, so PostgREST reads both
+ * from one snapshot. The FK hint keeps the embed unambiguous should another
+ * table ever link the two.
  */
 export async function readSenderSettings(
   db: SupabaseClient<Database>,
   companyId: string,
   locale: LocaleCode,
-  loadRows: () => Promise<EmailProviderRow[]>,
 ): Promise<{ identity: CompanyIdentity; rows: EmailProviderRow[] }> {
-  for (let attempt = 0; attempt < SETTINGS_READ_ATTEMPTS; attempt += 1) {
-    const before = await readCompanyIdentity(db, companyId, locale);
-    const rows = await loadRows();
-    const identity = await readCompanyIdentity(db, companyId, locale);
-    if (identity.option === before.option) return { identity, rows };
-  }
-  throw emailSettingsReadFailed("EMAIL_SETTINGS_SNAPSHOT_UNSTABLE", companyId, null);
+  const { data, error } = await db
+    .from("companies")
+    .select(
+      "name_ar, name_en, email, email_sending_option, provider_configs!provider_configs_company_id_fkey(*)",
+    )
+    .eq("id", companyId)
+    .maybeSingle();
+  if (error) throw emailSettingsReadFailed("EMAIL_SENDER_SETTINGS_READ_FAILED", companyId, error);
+  if (!data) throw emailSettingsReadFailed("EMAIL_COMPANY_IDENTITY_MISSING", companyId, null);
+  return {
+    identity: {
+      displayName: (locale === "en" ? data.name_en : data.name_ar) || data.name_ar,
+      email: data.email?.trim() || null,
+      option: normalizeOption(data.email_sending_option),
+    },
+    rows: (data.provider_configs ?? []).filter((row) =>
+      (EMAIL_PROVIDERS as readonly string[]).includes(row.provider),
+    ),
+  };
 }
 
 /**
@@ -487,22 +471,9 @@ export async function resolveEmailSender(input: {
   requiredOption?: EmailSendingOption;
 }): Promise<ResolvedEmailSender> {
   const db = companyClient(input.companyId);
-  const { identity, rows } = await readSenderSettings(
-    db,
-    input.companyId,
-    input.locale,
-    async () => {
-      const { data, error } = await db
-        .from("provider_configs")
-        .select("*")
-        .eq("is_enabled", true)
-        .in("provider", [...EMAIL_PROVIDERS]);
-      if (error) {
-        throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", input.companyId, error);
-      }
-      return (data ?? []) as EmailProviderRow[];
-    },
-  );
+  const settings = await readSenderSettings(db, input.companyId, input.locale);
+  const rows = settings.rows.filter((row) => row.is_enabled);
+  const { identity } = settings;
 
   const plan = planSender(identity, rows);
 

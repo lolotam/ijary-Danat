@@ -125,3 +125,19 @@ describe("provider_configs email rows are server-only (migration 344, D1)", () =
     });
   });
 });
+
+describe("the email sender's one-snapshot read (PR #6)", () => {
+  test("provider_configs links to companies only by the foreign key the embed names", async () => {
+    // readSenderSettings embeds provider_configs!provider_configs_company_id_fkey;
+    // a renamed or second link would break that read in production only.
+    await withRollback(async (client) => {
+      const { rows } = await client.query<{ conname: string }>(
+        `select conname from pg_constraint
+          where contype = 'f'
+            and conrelid = 'public.provider_configs'::regclass
+            and confrelid = 'public.companies'::regclass`,
+      );
+      expect(rows.map((row) => row.conname)).toEqual(["provider_configs_company_id_fkey"]);
+    });
+  });
+});

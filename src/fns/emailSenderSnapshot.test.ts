@@ -8,8 +8,8 @@ import { encryptSecret } from "@/lib/secrets.server";
  * حسم المُرسِل حين يصل حفظ للإعدادات أثناء قراءتها (مراجعة PR #6).
  *
  * The option lives on `companies` and the provider rows on `provider_configs`;
- * a save changes both in one transaction but the resolver reads them in
- * separate requests. These cases land a save between those requests.
+ * a save changes both in one transaction. This case lands saves after every
+ * request the resolver makes, so any pairing read across requests shows.
  */
 
 const { db, COMPANY_ID } = vi.hoisted(() => ({
@@ -24,8 +24,8 @@ const { db, COMPANY_ID } = vi.hoisted(() => ({
     },
     providerConfigs: [] as Record<string, unknown>[],
     secrets: [] as Record<string, unknown>[],
-    /** يُستدعى بعد كل قراءة لصفوف المزوّدين، ليحاكي حفظاً يصل بين القراءات. */
-    afterRowsRead: null as (() => void) | null,
+    /** يُستدعى بعد كل طلب، ليحاكي حفظاً يصل بين الطلبات. */
+    afterRequest: null as (() => void) | null,
   },
 }));
 
@@ -37,7 +37,7 @@ vi.mock("@/company/companyClient.server", () => {
     const rows = () => {
       const source =
         table === "companies"
-          ? [db.company]
+          ? [{ ...db.company, provider_configs: db.providerConfigs }]
           : table === "provider_configs"
             ? db.providerConfigs
             : table === "company_secrets"
@@ -55,10 +55,14 @@ vi.mock("@/company/companyClient.server", () => {
         filters.push((row) => values.includes(row[column]));
         return chain;
       },
-      maybeSingle: () => Promise.resolve({ data: rows()[0] ?? null, error: null }),
+      maybeSingle: () => {
+        const data = rows()[0] ?? null;
+        db.afterRequest?.();
+        return Promise.resolve({ data, error: null });
+      },
       then: (onFulfilled: (value: unknown) => unknown) => {
         const data = rows();
-        if (table === "provider_configs") db.afterRowsRead?.();
+        db.afterRequest?.();
         return Promise.resolve({ data, error: null }).then(onFulfilled);
       },
     };
@@ -68,7 +72,7 @@ vi.mock("@/company/companyClient.server", () => {
   return { companyClient: () => client };
 });
 
-const { resolveEmailSender, EMAIL_SETTINGS_READ_FAILED } = await import("./emailSender.server");
+const { resolveEmailSender } = await import("./emailSender.server");
 
 const RESEND_ROW = {
   id: "pc-resend",
@@ -117,7 +121,7 @@ describe("resolveEmailSender with a save landing mid-read", () => {
   beforeEach(() => {
     vi.stubEnv("INTEGRATIONS_MASTER_KEY", randomBytes(32).toString("base64"));
     db.secrets = [];
-    db.afterRowsRead = null;
+    db.afterRequest = null;
     saveOption("resend");
     storeSecret("pc-resend", "api_key", "re_company_key");
     storeSecret("pc-smtp", "password", "smtp_company_pass");
@@ -128,27 +132,19 @@ describe("resolveEmailSender with a save landing mid-read", () => {
     vi.restoreAllMocks();
   });
 
-  it("switching Resend to SMTP mid-read resolves the configured SMTP sender", async () => {
-    // The rows come back with Resend enabled, then the save to SMTP lands:
-    // pairing those rows with the new option would find no SMTP row.
-    db.afterRowsRead = () => {
-      db.afterRowsRead = null;
-      saveOption("smtp");
+  it("two saves, Resend to SMTP and back, between requests still resolve the Resend sender", async () => {
+    // Read across requests, the option could come from the Resend states and
+    // the rows from the SMTP state between them: no enabled Resend row, so a
+    // configured sender would report own_not_configured.
+    const saves: Array<"resend" | "smtp"> = ["smtp", "resend"];
+    db.afterRequest = () => {
+      const next = saves.shift();
+      if (next) saveOption(next);
     };
 
     const resolved = await resolveEmailSender({ companyId: COMPANY_ID, locale: "ar" });
 
-    expect(resolved).toMatchObject({ option: "smtp", mode: "own", from: "mail@bayt.test" });
-    expect(resolved.providers.map((provider) => provider.provider)).toEqual(["smtp"]);
-  });
-
-  it("settings that never settle fail closed as a settings read failure", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    db.afterRowsRead = () =>
-      saveOption(db.company.email_sending_option === "resend" ? "smtp" : "resend");
-
-    await expect(resolveEmailSender({ companyId: COMPANY_ID, locale: "ar" })).rejects.toThrow(
-      EMAIL_SETTINGS_READ_FAILED,
-    );
+    expect(resolved).toMatchObject({ option: "resend", mode: "own", from: "billing@bayt.test" });
+    expect(resolved.providers.map((provider) => provider.provider)).toEqual(["resend"]);
   });
 });

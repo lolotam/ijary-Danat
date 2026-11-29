@@ -2489,7 +2489,19 @@ export interface Database {
         | "kind"
       >;
       notification_templates: TableDefinition<NotificationTemplateRow, "code" | "type" | "channel">;
-      provider_configs: TableDefinition<ProviderConfigRow, "provider">;
+      provider_configs: Omit<TableDefinition<ProviderConfigRow, "provider">, "Relationships"> & {
+        // Declared so the email sender can read a company's option and its
+        // provider rows in one embedded select (one snapshot).
+        Relationships: [
+          {
+            foreignKeyName: "provider_configs_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       notifications: TableDefinition<NotificationRow, "type" | "channel">;
       expense_categories: TableDefinition<ExpenseCategoryRow, "code" | "name_ar">;
       expenses: TableDefinition<ExpenseRow, "amount" | "expense_date">;

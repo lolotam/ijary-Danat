@@ -59,7 +59,7 @@ vi.mock("@/company/companyClient.server", () => {
   function resultFor(table: string, filters: Array<[string, unknown]>) {
     const rows =
       table === "companies"
-        ? [db.company]
+        ? [{ ...db.company, provider_configs: db.providerConfigs }]
         : table === "provider_configs"
           ? db.providerConfigs
           : table === "company_secrets"

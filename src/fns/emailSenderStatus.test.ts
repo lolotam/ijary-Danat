@@ -58,7 +58,7 @@ vi.mock("@/company/companyClient.server", () => {
   ) {
     const rows =
       table === "companies"
-        ? [db.company]
+        ? [{ ...db.company, provider_configs: db.providerConfigs }]
         : table === "provider_configs"
           ? db.providerConfigs
           : table === "company_secrets"
@@ -71,6 +71,13 @@ vi.mock("@/company/companyClient.server", () => {
           : filter.values.includes(row[filter.column]),
       ),
     );
+  }
+
+  /** يعيد الصفوف، أو خطأ PostgREST بنص خام للجدول المعطّل عمداً. */
+  function outcome(table: string, data: unknown) {
+    return db.failingTable === table
+      ? { data: null, error: { code: "57014", message: "canceling statement: raw detail" } }
+      : { data, error: null };
   }
 
   function builder(table: string) {
@@ -88,15 +95,9 @@ vi.mock("@/company/companyClient.server", () => {
         filters.push({ kind: "in", column, values });
         return chain;
       },
-      maybeSingle: () =>
-        Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
-      single: () => Promise.resolve({ data: resultFor(table, filters)[0] ?? null, error: null }),
+      maybeSingle: () => Promise.resolve(outcome(table, resultFor(table, filters)[0] ?? null)),
       then: (onFulfilled: (value: unknown) => unknown) =>
-        Promise.resolve(
-          db.failingTable === table
-            ? { data: null, error: { code: "57014", message: "canceling statement: raw detail" } }
-            : { data: resultFor(table, filters), error: null },
-        ).then(onFulfilled),
+        Promise.resolve(outcome(table, resultFor(table, filters))).then(onFulfilled),
     };
     return chain;
   }
@@ -583,13 +584,13 @@ describe("getEmailSenderStatus & resolveEmailSender", () => {
 
   it("reports a failed settings read with the fixed code and logs only the company and code", async () => {
     seedOwnSmtp("smtp.bayt.test", 587);
-    db.failingTable = "provider_configs";
+    db.failingTable = "companies";
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const failure = await getEmailSenderStatus(COMPANY_ID, "en").catch((error: unknown) => error);
 
     expect((failure as Error).message).toBe("EMAIL_SETTINGS_READ_FAILED");
-    expect(log).toHaveBeenCalledWith("EMAIL_PROVIDER_CONFIGS_READ_FAILED", {
+    expect(log).toHaveBeenCalledWith("EMAIL_SENDER_SETTINGS_READ_FAILED", {
       companyId: COMPANY_ID,
       code: "57014",
     });

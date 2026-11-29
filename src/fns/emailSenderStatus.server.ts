@@ -123,15 +123,7 @@ export async function getEmailSenderStatus(
   locale: LocaleCode,
 ): Promise<EmailSenderStatus> {
   const db = companyClient(companyId);
-  const { identity, rows } = await readSenderSettings(db, companyId, locale, async () => {
-    const { data, error } = await db
-      .from("provider_configs")
-      .select("*")
-      .in("provider", [...EMAIL_PROVIDERS]);
-    if (error)
-      throw emailSettingsReadFailed("EMAIL_PROVIDER_CONFIGS_READ_FAILED", companyId, error);
-    return (data ?? []) as EmailProviderRow[];
-  });
+  const { identity, rows } = await readSenderSettings(db, companyId, locale);
   const plan = planSender(identity, rows);
   const secrets = await readCurrentSecrets(db, companyId, rows);
   const smtp = readSmtpPreview(rows);

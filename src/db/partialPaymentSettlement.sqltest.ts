@@ -27,14 +27,16 @@ type Scenario = Awaited<ReturnType<typeof scenario>>;
 
 /**
  * عقد بفواتير مولّدة، جاهز لاستقبال دفعات جزئية.
+ * نستخدم سنة تاريخية مكتملة (2025) لأن `generate_invoices` لا يولّد الأشهر السابقة
+ * من السنة الحالية (الهجرة 284)، ما كان يترك فاتورة واحدة فقط في ديسمبر.
  */
 async function scenario(client: PoolClient, monthlyAmount = 500) {
   const fx = await seedContract(client, {
-    startDate: "2026-01-01",
-    endDate: "2026-12-31",
+    startDate: "2025-01-01",
+    endDate: "2025-12-31",
     monthlyAmount,
   });
-  await client.query(`select public.generate_invoices($1::uuid, 2026)`, [fx.contractId]);
+  await client.query(`select public.generate_invoices($1::uuid, 2025)`, [fx.contractId]);
   const invoices = await client.query<{
     id: string;
     total: string;
@@ -59,7 +61,7 @@ async function insertPartial(
   const row = await client.query<{ id: string }>(
     `insert into public.partial_payments
        (company_id, tenant_id, contract_id, invoice_id, amount, paid_date)
-     values ($1, $2, $3, $4, $5, '2026-01-10') returning id`,
+     values ($1, $2, $3, $4, $5, '2025-01-10') returning id`,
     [fx.companyId, fx.tenantId, linked ? fx.contractId : null, linked, options.amount],
   );
   return row.rows[0].id;
@@ -310,6 +312,11 @@ describe("the money it moves is guarded", () => {
   test("a later invoice is accepted once the earlier one is settled", async () => {
     await withRollback(async (client) => {
       const fx = await scenario(client);
+      // نضبط استحقاق الفاتورة الثانية ليكون في المستقبل بالنسبة لـ current_date
+      // حتى لا يغلب `overdue` حالة `partially_paid` (الهجرة 218)، مع بقاء الأولى أقدم.
+      await client.query(`update public.invoices set due_date = current_date + 30 where id = $1`, [
+        fx.invoices[1].id,
+      ]);
       await insertPartial(client, fx, { amount: Number(fx.invoices[0].total) });
       await insertPartial(client, fx, { amount: 100, invoiceId: fx.invoices[1].id });
 

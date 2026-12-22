@@ -20,14 +20,16 @@ export type Scenario = Awaited<ReturnType<typeof scenario>>;
 
 /**
  * عقد بفواتير مولّدة، جاهز لاستقبال دفعات جزئية.
+ * نستخدم سنة تاريخية مكتملة (2025) لأن `generate_invoices` يبدأ من الشهر الحالي
+ * في السنة الجارية (الهجرة 284)، فيولّد 12 فاتورة ثابتة في كل شهور السنة.
  */
 export async function scenario(client: PoolClient, monthlyAmount = 500) {
   const fx = await seedContract(client, {
-    startDate: "2026-01-01",
-    endDate: "2026-12-31",
+    startDate: "2025-01-01",
+    endDate: "2025-12-31",
     monthlyAmount,
   });
-  await client.query(`select public.generate_invoices($1::uuid, 2026)`, [fx.contractId]);
+  await client.query(`select public.generate_invoices($1::uuid, 2025)`, [fx.contractId]);
   const invoices = await client.query<{
     id: string;
     total: string;
@@ -59,7 +61,7 @@ export async function insertPartial(
       linked ? fx.contractId : null,
       linked,
       options.amount,
-      options.paidDate ?? "2026-01-10",
+      options.paidDate ?? "2025-01-10",
     ],
   );
   return row.rows[0].id;

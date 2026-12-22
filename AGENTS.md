@@ -3,6 +3,19 @@
 > never rewrite published git history: no force pushing, and no rebasing,
 > amending or squashing of commits already pushed to a shared branch.
 
+## Unified delivery pipeline v1.0
+
+At task start and handoff, every manager, implementer, test author and reviewer reads the
+[IJARY constitution](.specify/memory/constitution.md) and the [delivery policy](docs/delivery-pipeline.md).
+Include the constitution path and applicable rules in every assignment. Reply to the owner
+in Arabic throughout, including progress, questions, decision cards and reports. Keep
+English only for technical terms and exact names or identifiers.
+
+The manager selects and starts Light, Medium or Heavy automatically. Medium and Heavy
+require independent tests and at most three joint Neon High and Codex Bot review rounds.
+Get approval before any extra round. Failed checks and P0/P1 block merge. Record deferred
+findings in GitHub. Preserve IJARY release approval, company isolation and all holds.
+
 ## Writing code in this repo
 
 **Keep every new file under 500–600 lines.** Past that, split by responsibility —
@@ -48,28 +61,14 @@ that swallows the error; the guards are what catch those.
 
 ## Deployment and migrations
 
-**Any push or merge to `main` deploys to production automatically.** Dokploy
-watches the branch and rebuilds the app container with no manual step. There is
-no staging environment. Pushing a *feature branch* does not deploy, so branches
-are safe to push freely.
+Use only the [IJARY release procedure](deploy/ijary/README.md). Never target Danat.
+Dokploy rebuilds IJARY on pushes to `main`. Get explicit owner approval at release
+time before merging to `main` or touching any server. Preserve published history
+with a merge commit. Manual deployment and production migrations need separate approval.
 
-**Dokploy deploys code, never schema.** Migrations in `db/migrations/` do not
-auto-apply — run them yourself over the `ssh-danatfuture-mcp` MCP server against
-the `danatfuture-supabase-ozoxsa-db-1` container. Apply them **before** the new
-code goes live, or the new bundle runs against the old schema.
-
-The files reach the server for free: Dokploy clones `main` into
-`/etc/dokploy/applications/danatfuture-danatfuture-vk5hnn/code` at the start of
-every build, minutes before the container swaps, so concatenate the new
-migrations from there instead of transferring anything. Checksum the result
-against the local file before applying — that is what proves production ran the
-same bytes the test suite validated — then
-`notify pgrst, 'reload schema'`, or new RPCs will 404 from a stale cache.
-
-`pg_dump` first. Schema changes are not reversible.
-
-Full runbook, including the MCP call-timeout and command-size workarounds, is in
-the "Migrations do not auto-apply" section of `CLAUDE.md`.
+Schema changes are manual. Follow the [database order](db/README.md), test on a clean
+database, back up first and check migration files against the reviewed bytes before
+applying them. Verify prerequisites before releasing dependent code.
 
 ## graphify
 

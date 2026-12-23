@@ -20,6 +20,20 @@ export function num(value: unknown): number {
 }
 
 /**
+ * يحوّل صفوف Postgres الخام إلى صفوف شهرية رقمية بالأعمدة الستة.
+ */
+export function mapMonthRows(rows: Array<Record<string, unknown>>): MonthRow[] {
+  return rows.map((row) => ({
+    month: num(row.month),
+    count: num(row.count),
+    total: num(row.total),
+    paid: num(row.paid),
+    outstanding: num(row.outstanding),
+    overdue: num(row.overdue),
+  }));
+}
+
+/**
  * يستدعي ملخّص الشهور لسنة وعقار محدّد ويعيد الأعمدة الستة مرتّبة من يناير إلى ديسمبر.
  */
 export async function summary(
@@ -31,14 +45,7 @@ export async function summary(
     year,
     propertyId,
   ]);
-  return rows.map((row) => ({
-    month: num(row.month),
-    count: num(row.count),
-    total: num(row.total),
-    paid: num(row.paid),
-    outstanding: num(row.outstanding),
-    overdue: num(row.overdue),
-  }));
+  return mapMonthRows(rows);
 }
 
 /**
@@ -64,6 +71,24 @@ export function expectMonths(
 }
 
 /**
+ * يضيف وحدة جديدة إلى عقار قائم داخل الشركة نفسها لاختبار تجميع الوحدات المتعددة تحت عقار واحد.
+ */
+export async function addUnitToProperty(
+  client: PoolClient,
+  companyId: string,
+  propertyId: string,
+  suffix: string,
+): Promise<string> {
+  const tag = `${suffix}-${randomUUID().slice(0, 6)}`;
+  const unit = await client.query<{ id: string }>(
+    `insert into public.units (company_id, code, property_id, name)
+     values ($1, $2, $3, $4) returning id`,
+    [companyId, `U-${tag}`, propertyId, `Unit ${tag}`],
+  );
+  return unit.rows[0].id;
+}
+
+/**
  * ينشئ عقاراً ووحدة مرتبطة به داخل الشركة الحالية لإسناد بنود الفواتير إليه.
  */
 export async function seedPropertyWithUnit(
@@ -78,12 +103,8 @@ export async function seedPropertyWithUnit(
     [`P-${tag}`, companyId, `عقار ${tag}`, `Property ${tag}`],
   );
   const propertyId = prop.rows[0].id;
-  const unit = await client.query<{ id: string }>(
-    `insert into public.units (company_id, code, property_id, name)
-     values ($1, $2, $3, $4) returning id`,
-    [companyId, `U-${tag}`, propertyId, `Unit ${tag}`],
-  );
-  return { propertyId, unitId: unit.rows[0].id };
+  const unitId = await addUnitToProperty(client, companyId, propertyId, suffix);
+  return { propertyId, unitId };
 }
 
 /**

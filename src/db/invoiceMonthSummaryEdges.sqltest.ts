@@ -1,6 +1,7 @@
 import { afterAll, describe, test } from "vitest";
 
 import {
+  addUnitToProperty,
   expectMonths,
   insertInvoice,
   insertItem,
@@ -12,13 +13,16 @@ import { closePool, seedContract, withRollback } from "@/db/testDb";
 afterAll(closePool);
 
 describe("get_invoice_month_summary membership and zero-sum rent (FR-A2, FR-A3)", () => {
-  test("split overdue and paid invoice with multiple lines on one property counts each property once", async () => {
+  test("split overdue, partially paid invoice across two units in one property counts each property once", async () => {
     await withRollback(async (client) => {
       const fx = await seedContract(client, { startDate: "2031-01-01", endDate: "2031-12-31" });
       const propX = await seedPropertyWithUnit(client, fx.companyId, "X");
+      const propXUnit2 = await addUnitToProperty(client, fx.companyId, propX.propertyId, "X2");
       const propY = await seedPropertyWithUnit(client, fx.companyId, "Y");
 
-      // Spec 003 US1 scenario 1: rent 100 + 200 in X, 200 in Y; total 500, paid 250, balance 250, overdue.
+      // Spec 003 US1 scenario 1: rent 100 (unit X1) + 200 (unit X2) in X, 200 in Y;
+      // total 500, paid 250, balance 250, overdue.
+      // Grouping by u.property_id (not ii.unit_id) counts X once with share 300/500 = 0.6.
       const invoiceId = await insertInvoice(client, {
         companyId: fx.companyId,
         tenantId: fx.tenantId,
@@ -41,7 +45,7 @@ describe("get_invoice_month_summary membership and zero-sum rent (FR-A2, FR-A3)"
         companyId: fx.companyId,
         invoiceId,
         line: 2,
-        unitId: propX.unitId,
+        unitId: propXUnit2,
         amount: 200,
       });
       await insertItem(client, {
@@ -279,6 +283,116 @@ describe("get_invoice_month_summary membership and zero-sum rent (FR-A2, FR-A3)"
       expectMonths(await summary(client, 2031, propX.propertyId), {});
       expectMonths(await summary(client, 2031, null), {
         8: { count: 1, total: 75, paid: 25, outstanding: 50, overdue: 1 },
+      });
+    });
+  });
+
+  test("paid, cancelled and waived invoices are included in property count and money with zero overdue", async () => {
+    await withRollback(async (client) => {
+      const fx = await seedContract(client, { startDate: "2031-01-01", endDate: "2031-12-31" });
+      const propX = await seedPropertyWithUnit(client, fx.companyId, "STX");
+      const propY = await seedPropertyWithUnit(client, fx.companyId, "STY");
+
+      // Hand calculation for month 11 (FR-A1: only state='overdue' adds to overdue):
+      // 1) paid: total=100, paid=100, bal=0; rent 100 in X, 100 in Y (share X=1/2, Y=1/2)
+      //    -> X: (50, 50, 0), Y: (50, 50, 0)
+      const invPaid = await insertInvoice(client, {
+        companyId: fx.companyId,
+        tenantId: fx.tenantId,
+        contractId: fx.contractId,
+        unitId: null,
+        year: 2031,
+        month: 11,
+        total: 100,
+        paid: 100,
+        state: "paid",
+      });
+      await insertItem(client, {
+        companyId: fx.companyId,
+        invoiceId: invPaid,
+        line: 1,
+        unitId: propX.unitId,
+        amount: 100,
+      });
+      await insertItem(client, {
+        companyId: fx.companyId,
+        invoiceId: invPaid,
+        line: 2,
+        unitId: propY.unitId,
+        amount: 100,
+      });
+
+      // 2) cancelled: total=200, paid=20, bal=180; rent 200 in X only (share X=1, Y=0)
+      //    -> X: (200, 20, 180), Y: not touched
+      const fxCancelled = await seedContract(client, {
+        companyId: fx.companyId,
+        startDate: "2031-01-01",
+        endDate: "2031-12-31",
+      });
+      const invCancelled = await insertInvoice(client, {
+        companyId: fx.companyId,
+        tenantId: fxCancelled.tenantId,
+        contractId: fxCancelled.contractId,
+        unitId: null,
+        year: 2031,
+        month: 11,
+        total: 200,
+        paid: 20,
+        state: "cancelled",
+      });
+      await insertItem(client, {
+        companyId: fx.companyId,
+        invoiceId: invCancelled,
+        line: 1,
+        unitId: propX.unitId,
+        amount: 200,
+      });
+
+      // 3) waived: total=120, paid=0, bal=120; rent 100 in X, 200 in Y (share X=1/3, Y=2/3)
+      //    -> X: (40, 0, 40), Y: (80, 0, 80)
+      const fxWaived = await seedContract(client, {
+        companyId: fx.companyId,
+        startDate: "2031-01-01",
+        endDate: "2031-12-31",
+      });
+      const invWaived = await insertInvoice(client, {
+        companyId: fx.companyId,
+        tenantId: fxWaived.tenantId,
+        contractId: fxWaived.contractId,
+        unitId: null,
+        year: 2031,
+        month: 11,
+        total: 120,
+        paid: 0,
+        state: "waived",
+      });
+      await insertItem(client, {
+        companyId: fx.companyId,
+        invoiceId: invWaived,
+        line: 1,
+        unitId: propX.unitId,
+        amount: 100,
+      });
+      await insertItem(client, {
+        companyId: fx.companyId,
+        invoiceId: invWaived,
+        line: 2,
+        unitId: propY.unitId,
+        amount: 200,
+      });
+
+      // Totals:
+      //   X: count=3, total=50+200+40=290, paid=50+20+0=70, outstanding=0+180+40=220, overdue=0
+      //   Y: count=2, total=50+80=130,     paid=50+0=50,    outstanding=0+80=80,      overdue=0
+      //   NULL: count=3, total=100+200+120=420, paid=100+20+0=120, outstanding=0+180+120=300, overdue=0
+      expectMonths(await summary(client, 2031, propX.propertyId), {
+        11: { count: 3, total: 290, paid: 70, outstanding: 220, overdue: 0 },
+      });
+      expectMonths(await summary(client, 2031, propY.propertyId), {
+        11: { count: 2, total: 130, paid: 50, outstanding: 80, overdue: 0 },
+      });
+      expectMonths(await summary(client, 2031, null), {
+        11: { count: 3, total: 420, paid: 120, outstanding: 300, overdue: 0 },
       });
     });
   });

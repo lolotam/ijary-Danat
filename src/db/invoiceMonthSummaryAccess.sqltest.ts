@@ -4,66 +4,29 @@ import type { PoolClient } from "pg";
 import { afterAll, describe, expect, test } from "vitest";
 
 import {
+  expectMonths,
+  insertInvoice,
+  insertItem,
+  mapMonthRows,
+  type MonthRow,
+  summary,
+} from "@/db/invoiceMonthSummaryTestHelpers";
+import {
   actAsCompanyUser,
   runAsCompanyService,
   runAsUser,
   seedTwoCompanies,
 } from "@/db/isolation/twoCompanies";
-import { actAs, captureRaiseError, closePool, seedContract, withRollback } from "@/db/testDb";
+import {
+  actAs,
+  captureRaiseError,
+  closePool,
+  seedContract,
+  setCompanyClaimContext,
+  withRollback,
+} from "@/db/testDb";
 
 afterAll(closePool);
-
-interface MonthRow {
-  month: number;
-  count: number;
-  total: number;
-  paid: number;
-  outstanding: number;
-  overdue: number;
-}
-
-/**
- * يحوّل القيم الرقمية الراجعة من Postgres إلى أرقام للمقارنة الدقيقة.
- */
-function num(value: unknown): number {
-  return Number(value ?? 0);
-}
-
-/**
- * يستدعي ملخّص الشهور ويعيد الصفوف مرتّبة بالأشهر مع تحويل الأعمدة الستة إلى أرقام.
- */
-async function summary(
-  client: PoolClient,
-  year: number,
-  propertyId: string | null,
-): Promise<MonthRow[]> {
-  const { rows } = await client.query(`select * from public.get_invoice_month_summary($1, $2)`, [
-    year,
-    propertyId,
-  ]);
-  return rows.map((row) => ({
-    month: num(row.month),
-    count: num(row.count),
-    total: num(row.total),
-    paid: num(row.paid),
-    outstanding: num(row.outstanding),
-    overdue: num(row.overdue),
-  }));
-}
-
-/**
- * يبني مصفوفة من 12 صفاً صفرياً للتحقّق من العزل عبر الشركات أو غياب الفواتير.
- */
-function twelveZeroRows(): MonthRow[] {
-  return Array.from({ length: 12 }, (_, index) => ({
-    month: index + 1,
-    count: 0,
-    total: 0,
-    paid: 0,
-    outstanding: 0,
-    overdue: 0,
-  }));
-}
 
 /**
  * يقرأ أعداد الصفوف في الجداول المالية والتدقيقية لشركة محدّدة لإثبات عدم وجود كتابة عند القراءة.
@@ -116,76 +79,107 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
         units: [{ monthlyAmount: 700 }],
       });
 
-      const invA = await client.query<{ id: string }>(
-        `insert into public.invoices
-           (company_id, tenant_id, contract_id, unit_id, period_year, period_month,
-            issue_date, due_date, subtotal, total, paid, state, idempotency_key)
-         values ($1, $2, $3, $4, 2031, 2, '2031-02-01', '2031-02-01', 400, 400, 100, 'overdue', $5)
-         returning id`,
-        [A.id, fxA.tenantId, fxA.contractId, fxA.unitId, `acc-a-${randomUUID()}`],
-      );
-      await client.query(
-        `insert into public.invoice_items
-           (company_id, invoice_id, line, unit_id, description_ar, description_en,
-            quantity, unit_price, discount_percent, amount, is_concession, is_extra_charge)
-         values ($1, $2, 1, $3, 'إيجار A', 'Rent A', 1, 400, 0, 400, false, false)`,
-        [A.id, invA.rows[0].id, fxA.unitId],
-      );
+      await setCompanyClaimContext(client, A.id);
+      const invA = await insertInvoice(client, {
+        companyId: A.id,
+        tenantId: fxA.tenantId,
+        contractId: fxA.contractId,
+        unitId: fxA.unitId,
+        year: 2031,
+        month: 2,
+        total: 400,
+        paid: 100,
+        state: "overdue",
+      });
+      await insertItem(client, {
+        companyId: A.id,
+        invoiceId: invA,
+        line: 1,
+        unitId: fxA.unitId,
+        amount: 400,
+      });
 
-      const invB = await client.query<{ id: string }>(
-        `insert into public.invoices
-           (company_id, tenant_id, contract_id, unit_id, period_year, period_month,
-            issue_date, due_date, subtotal, total, paid, state, idempotency_key)
-         values ($1, $2, $3, $4, 2031, 2, '2031-02-01', '2031-02-01', 700, 700, 0, 'due', $5)
-         returning id`,
-        [B.id, fxB.tenantId, fxB.contractId, fxB.unitId, `acc-b-${randomUUID()}`],
-      );
-      await client.query(
-        `insert into public.invoice_items
-           (company_id, invoice_id, line, unit_id, description_ar, description_en,
-            quantity, unit_price, discount_percent, amount, is_concession, is_extra_charge)
-         values ($1, $2, 1, $3, 'إيجار B', 'Rent B', 1, 700, 0, 700, false, false)`,
-        [B.id, invB.rows[0].id, fxB.unitId],
-      );
+      await setCompanyClaimContext(client, B.id);
+      const invB = await insertInvoice(client, {
+        companyId: B.id,
+        tenantId: fxB.tenantId,
+        contractId: fxB.contractId,
+        unitId: fxB.unitId,
+        year: 2031,
+        month: 2,
+        total: 700,
+        paid: 0,
+        state: "due",
+      });
+      await insertItem(client, {
+        companyId: B.id,
+        invoiceId: invB,
+        line: 1,
+        unitId: fxB.unitId,
+        amount: 700,
+      });
 
       await runAsUser(client, A.users.admin, async () => {
-        expect(await summary(client, 2031, fxB.propertyId)).toEqual(twelveZeroRows());
-        expect((await summary(client, 2031, null))[1]).toEqual({
-          month: 2,
-          count: 1,
-          total: 400,
-          paid: 100,
-          outstanding: 300,
-          overdue: 1,
+        expectMonths(await summary(client, 2031, fxB.propertyId), {});
+        expectMonths(await summary(client, 2031, null), {
+          2: { count: 1, total: 400, paid: 100, outstanding: 300, overdue: 1 },
         });
-        expect((await summary(client, 2031, fxA.propertyId))[1]).toEqual({
-          month: 2,
-          count: 1,
-          total: 400,
-          paid: 100,
-          outstanding: 300,
-          overdue: 1,
+        expectMonths(await summary(client, 2031, fxA.propertyId), {
+          2: { count: 1, total: 400, paid: 100, outstanding: 300, overdue: 1 },
         });
       });
 
       await runAsUser(client, B.users.admin, async () => {
-        expect(await summary(client, 2031, fxA.propertyId)).toEqual(twelveZeroRows());
-        expect((await summary(client, 2031, null))[1]).toEqual({
-          month: 2,
-          count: 1,
-          total: 700,
-          paid: 0,
-          outstanding: 700,
-          overdue: 0,
+        expectMonths(await summary(client, 2031, fxA.propertyId), {});
+        expectMonths(await summary(client, 2031, null), {
+          2: { count: 1, total: 700, paid: 0, outstanding: 700, overdue: 0 },
         });
-        expect((await summary(client, 2031, fxB.propertyId))[1]).toEqual({
-          month: 2,
-          count: 1,
-          total: 700,
-          paid: 0,
-          outstanding: 700,
-          overdue: 0,
+        expectMonths(await summary(client, 2031, fxB.propertyId), {
+          2: { count: 1, total: 700, paid: 0, outstanding: 700, overdue: 0 },
         });
+      });
+    });
+  });
+
+  test("one-argument call uses default NULL property and matches the two-argument NULL call", async () => {
+    await withRollback(async (client) => {
+      const { A } = await seedTwoCompanies(client);
+      const fx = await seedContract(client, {
+        companyId: A.id,
+        startDate: "2031-01-01",
+        endDate: "2031-12-31",
+      });
+      await setCompanyClaimContext(client, A.id);
+      const invoiceId = await insertInvoice(client, {
+        companyId: A.id,
+        tenantId: fx.tenantId,
+        contractId: fx.contractId,
+        unitId: fx.unitId,
+        year: 2031,
+        month: 4,
+        total: 320,
+        paid: 120,
+        state: "overdue",
+      });
+      await insertItem(client, {
+        companyId: A.id,
+        invoiceId,
+        line: 1,
+        unitId: fx.unitId,
+        amount: 320,
+      });
+
+      await runAsUser(client, A.users.admin, async () => {
+        const twoArgNull = await summary(client, 2031, null);
+        const { rows: oneArgRaw } = await client.query(
+          `select * from public.get_invoice_month_summary($1)`,
+          [2031],
+        );
+        const oneArg = mapMonthRows(oneArgRaw);
+        expectMonths(twoArgNull, {
+          4: { count: 1, total: 320, paid: 120, outstanding: 200, overdue: 1 },
+        });
+        expect(oneArg).toEqual(twoArgNull);
       });
     });
   });
@@ -262,21 +256,25 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
         startDate: "2031-01-01",
         endDate: "2031-12-31",
       });
-      const inv = await client.query<{ id: string }>(
-        `insert into public.invoices
-           (company_id, tenant_id, contract_id, unit_id, period_year, period_month,
-            issue_date, due_date, subtotal, total, paid, state, idempotency_key)
-         values ($1, $2, $3, $4, 2031, 6, '2031-06-01', '2031-06-01', 250, 250, 50, 'overdue', $5)
-         returning id`,
-        [A.id, fx.tenantId, fx.contractId, fx.unitId, `mod-${randomUUID()}`],
-      );
-      await client.query(
-        `insert into public.invoice_items
-           (company_id, invoice_id, line, unit_id, description_ar, description_en,
-            quantity, unit_price, discount_percent, amount, is_concession, is_extra_charge)
-         values ($1, $2, 1, $3, 'إيجار', 'Rent', 1, 250, 0, 250, false, false)`,
-        [A.id, inv.rows[0].id, fx.unitId],
-      );
+      await setCompanyClaimContext(client, A.id);
+      const inv = await insertInvoice(client, {
+        companyId: A.id,
+        tenantId: fx.tenantId,
+        contractId: fx.contractId,
+        unitId: fx.unitId,
+        year: 2031,
+        month: 6,
+        total: 250,
+        paid: 50,
+        state: "overdue",
+      });
+      await insertItem(client, {
+        companyId: A.id,
+        invoiceId: inv,
+        line: 1,
+        unitId: fx.unitId,
+        amount: 250,
+      });
 
       const countsBefore = await rowCountsForCompany(client, A.id);
 
@@ -312,15 +310,10 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
         retriedProp = await summary(client, 2031, fx.propertyId);
       });
 
-      expect(retriedNull[5]).toEqual({
-        month: 6,
-        count: 1,
-        total: 250,
-        paid: 50,
-        outstanding: 200,
-        overdue: 1,
+      expectMonths(retriedNull, {
+        6: { count: 1, total: 250, paid: 50, outstanding: 200, overdue: 1 },
       });
-      expect(retriedProp[5]).toEqual(retriedNull[5]);
+      expect(retriedProp).toEqual(retriedNull);
       expect(await rowCountsForCompany(client, A.id)).toEqual(countsBefore);
     });
   });
@@ -338,40 +331,34 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
         startDate: "2031-01-01",
         endDate: "2031-12-31",
       });
-      const invA = await client.query<{ id: string }>(
-        `insert into public.invoices
-           (company_id, tenant_id, contract_id, unit_id, period_year, period_month,
-            issue_date, due_date, subtotal, total, paid, state, idempotency_key)
-         values ($1, $2, $3, $4, 2031, 3, '2031-03-01', '2031-03-01', 600, 600, 200, 'due', $5)
-         returning id`,
-        [A.id, fxA.tenantId, fxA.contractId, fxA.unitId, `cs-${randomUUID()}`],
-      );
-      await client.query(
-        `insert into public.invoice_items
-           (company_id, invoice_id, line, unit_id, description_ar, description_en,
-            quantity, unit_price, discount_percent, amount, is_concession, is_extra_charge)
-         values ($1, $2, 1, $3, 'إيجار', 'Rent', 1, 600, 0, 600, false, false)`,
-        [A.id, invA.rows[0].id, fxA.unitId],
-      );
+      await setCompanyClaimContext(client, A.id);
+      const invA = await insertInvoice(client, {
+        companyId: A.id,
+        tenantId: fxA.tenantId,
+        contractId: fxA.contractId,
+        unitId: fxA.unitId,
+        year: 2031,
+        month: 3,
+        total: 600,
+        paid: 200,
+        state: "due",
+      });
+      await insertItem(client, {
+        companyId: A.id,
+        invoiceId: invA,
+        line: 1,
+        unitId: fxA.unitId,
+        amount: 600,
+      });
 
       await runAsCompanyService(client, A.id, async () => {
-        expect((await summary(client, 2031, null))[2]).toEqual({
-          month: 3,
-          count: 1,
-          total: 600,
-          paid: 200,
-          outstanding: 400,
-          overdue: 0,
+        expectMonths(await summary(client, 2031, null), {
+          3: { count: 1, total: 600, paid: 200, outstanding: 400, overdue: 0 },
         });
-        expect((await summary(client, 2031, fxA.propertyId))[2]).toEqual({
-          month: 3,
-          count: 1,
-          total: 600,
-          paid: 200,
-          outstanding: 400,
-          overdue: 0,
+        expectMonths(await summary(client, 2031, fxA.propertyId), {
+          3: { count: 1, total: 600, paid: 200, outstanding: 400, overdue: 0 },
         });
-        expect(await summary(client, 2031, fxB.propertyId)).toEqual(twelveZeroRows());
+        expectMonths(await summary(client, 2031, fxB.propertyId), {});
       });
 
       // current_company_id() returns null for service_role (migrations 254/342), so both branches raise COMPANY_REQUIRED.
@@ -387,7 +374,7 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
     });
   });
 
-  test("anonymous caller is refused and catalog grants, signature, volatility, search_path and security mode are intact", async () => {
+  test("anonymous caller is refused and catalog grants, signature, default, volatility, search_path and security mode are intact", async () => {
     await withRollback(async (client) => {
       const fn = "public.get_invoice_month_summary(integer, uuid)";
 
@@ -422,6 +409,7 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
 
       const { rows: meta } = await client.query<{
         args: string;
+        args_with_defaults: string;
         result: string;
         lang: string;
         volatile: string;
@@ -429,6 +417,7 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
         config: string[] | null;
       }>(
         `select pg_get_function_identity_arguments(p.oid) as args,
+                pg_get_function_arguments(p.oid) as args_with_defaults,
                 pg_get_function_result(p.oid) as result,
                 l.lanname as lang,
                 p.provolatile as volatile,
@@ -441,6 +430,7 @@ describe("get_invoice_month_summary access, isolation and catalog contract", () 
       );
       expect(meta[0]).toEqual({
         args: "p_year integer, p_property_id uuid",
+        args_with_defaults: "p_year integer, p_property_id uuid DEFAULT NULL::uuid",
         result:
           "TABLE(month integer, count bigint, total numeric, paid numeric, outstanding numeric, overdue bigint)",
         lang: "plpgsql",

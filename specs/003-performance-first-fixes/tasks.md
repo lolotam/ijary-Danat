@@ -36,17 +36,24 @@ implementation and test assignments. This document records no completed gates.
       `src/db/invoiceMonthSummary.sqltest.ts` unchanged.
 - [ ] T102 [Test author] In new `src/db/invoiceMonthSummaryEdges.sqltest.ts`
       use real Postgres fixtures with `src/db/testDb.ts`. Assert all six columns
-      for multiple same-property lines, split overdue and paid invoices, real
-      concession and extra-charge flags, unitless lines, rent summing to zero,
+      for multiple same-property lines on several units of one property, invoices
+      split over properties in every invoice state, real concession and
+      extra-charge flags, unitless lines, rent summing to zero,
       no qualifying rent, multiple fractions per month, an empty year and NULL
       property parity. Cover all-zero rent and +100 and −100 qualifying lines
       for the same property on one invoice. Count the touch once with zero
-      money. Distinguish that from no touch.
+      money. Distinguish that from no touch. Split by responsibility when a file
+      grows: `src/db/invoiceMonthSummaryRounding.sqltest.ts` holds the rounding,
+      empty-year and no-property parity cases, and
+      `src/db/invoiceMonthSummaryTestHelpers.ts` holds the shared fixtures.
       In `src/db/invoiceMonthSummaryShape.sqltest.ts` inspect `pg_proc.prosrc` for the exact
       `public.get_invoice_month_summary(integer, uuid)` signature. Ignore comments
       and whitespace differences. Check the NULL branch returns before rent work
       and reject per-invoice correlated subqueries over rent while allowing the
-      grouped totals query. Avoid CI timing assertions.
+      grouped totals query. Keep the rules independent of CTE names, share them
+      between `src/db/invoiceMonthSummaryShape.ts`, its mutation checks in
+      `src/db/invoiceMonthSummaryShape.test.ts` and the SQL test, and avoid CI
+      timing assertions.
 - [ ] T103 [Test author] In new `src/db/invoiceMonthSummaryAccess.sqltest.ts`
       test both branches as Staff from two Companies. Use the other property's
       UUID and assert twelve zero rows, then switch context and verify its own
@@ -57,7 +64,8 @@ implementation and test assignments. This document records no completed gates.
       `COMPANY_REQUIRED` respectively. Use `actAs` in `src/db/testDb.ts` for
       `service_role`. Expect execute privilege but `COMPANY_REQUIRED` on both
       calls because migration 342 resolves no Company for that role.
-      Check signature, volatility, search path and definer mode.
+      Check signature including the `DEFAULT NULL` of the property argument,
+      volatility, search path and definer mode.
 - [ ] T104 [Implementer] Add `db/migrations/360_invoice_month_summary.sql`.
       Replace only the named function, preserving the opening checks and interface.
       Implement the early NULL return, year-scoped rent aggregation and joined
@@ -68,7 +76,7 @@ implementation and test assignments. This document records no completed gates.
       restoring just the prior function from 302. Include an Arabic function
       comment and recovery prerequisites. Keep it outside the forward sequence.
 - [ ] T106 [Test author] On disposable Postgres run
-      `bun run test:sql src/db/invoiceMonthSummary.sqltest.ts src/db/invoiceMonthSummaryEdges.sqltest.ts src/db/invoiceMonthSummaryAccess.sqltest.ts src/db/invoiceMonthSummaryShape.sqltest.ts`.
+      `bun run test:sql src/db/invoiceMonthSummary.sqltest.ts src/db/invoiceMonthSummaryEdges.sqltest.ts src/db/invoiceMonthSummaryRounding.sqltest.ts src/db/invoiceMonthSummaryAccess.sqltest.ts src/db/invoiceMonthSummaryShape.sqltest.ts`.
       Record behavioral equivalence before and after. Demonstrate the catalog
       regression check fails on 302 and passes on 360. Outer `EXPLAIN` alone
       cannot check the inner scans. Rehearse failed atomic replacement, confirm

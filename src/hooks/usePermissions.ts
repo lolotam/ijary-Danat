@@ -27,6 +27,12 @@ export function useMyRoles() {
   });
 }
 
+/**
+ * يقرأ أدوار المستخدم وصلاحياته، ويعرض إجراء إعادة محاولة يعيد تحميل الاستعلام الفاشل فقط.
+ *
+ * Retrying a read never changes financial state; it exists so a failed role or
+ * permission lookup can resolve before the caller decides access.
+ */
 export function usePermissions() {
   const rolesQuery = useMyRoles();
   const roles = rolesQuery.data ?? [];
@@ -52,6 +58,19 @@ export function usePermissions() {
     [permissionsQuery.data],
   );
 
+  /**
+   * يعيد تحميل استعلام الأدوار إن فشل، وإلا استعلام الصلاحيات إن فشل، وإلا يكتفي بوعد محلول.
+   */
+  const retry = async () => {
+    if (rolesQuery.error) {
+      await rolesQuery.refetch();
+      return;
+    }
+    if (permissionsQuery.error) {
+      await permissionsQuery.refetch();
+    }
+  };
+
   return {
     roles,
     isAdmin,
@@ -62,5 +81,6 @@ export function usePermissions() {
       isAdmin || codes.some((code) => permissionSet.has(code)),
     isLoading: rolesQuery.isLoading || (!isAdmin && permissionsQuery.isLoading),
     error: rolesQuery.error ?? permissionsQuery.error,
+    retry,
   };
 }

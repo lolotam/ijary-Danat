@@ -178,6 +178,8 @@ export const admin: Record<string, string> = {
   "common.notAuthorized": "ليست لديك صلاحية للوصول إلى هذه الصفحة.",
   "common.notFound": "غير موجود",
   "common.previous": "السابق",
+  "common.retry": "إعادة المحاولة",
+  "common.backToFirstPage": "العودة إلى الصفحة الأولى",
   "common.perPage": "لكل صفحة",
   "payments.filters": "تصفية",
   "payments.dateFrom": "من تاريخ",

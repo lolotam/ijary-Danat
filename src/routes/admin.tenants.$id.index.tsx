@@ -7,6 +7,7 @@ import { SendManualMessageDialog } from "@/components/admin/SendManualMessageDia
 import { TenantFormDialog } from "@/components/admin/tenants/TenantFormDialog";
 
 import { InfoField } from "@/components/admin/InfoField";
+import { RenterPaidTotalCard } from "@/components/admin/tenant-detail/RenterPaidTotalCard";
 import { TenantContractTabs } from "@/components/admin/tenant-detail/TenantContractTabs";
 import { Badge, badgeVariants } from "@/components/ui/badge";
 import { tenantBlockedIconClass, tenantLifecycleTone, tenantCategoryTone } from "@/lib/statusTone";
@@ -16,7 +17,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { useContracts } from "@/hooks/useContracts";
 import { useCompany } from "@/hooks/useCompany";
 import { useInvoices } from "@/hooks/useInvoices";
-import { usePayments } from "@/hooks/usePayments";
+import { usePaymentsSummary } from "@/hooks/usePaymentsSummary";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useSetTenantBlocked, useTenant } from "@/hooks/useTenants";
 import { WhatsAppChatLink } from "@/components/admin/whatsapp/WhatsAppChatLink";
@@ -34,6 +35,12 @@ import { auditPrint } from "@/lib/exportAudit";
 
 export const Route = createFileRoute("/admin/tenants/$id/")({ component: TenantDetailPage });
 
+/**
+ * يعرض تفاصيل المستأجر وملخص مدفوعاته وعقوده وفواتيره بعد التحقق من الصلاحيات.
+ *
+ * Permission loading and failure return before any data renders, so a pending
+ * or failed lookup never shows a denial, a zero or cached money.
+ */
 function TenantDetailPage() {
   const { id } = Route.useParams();
   const { t, locale } = useI18n();
@@ -61,10 +68,14 @@ function TenantDetailPage() {
     { tenantId: id, fetchAll: true },
     permissions.can(PERMISSIONS.INVOICES_READ),
   );
-  const payments = usePayments(
-    { tenantId: id, pageSize: 100 },
-    permissions.can(PERMISSIONS.PAYMENTS_READ),
-  );
+  // Only an error-free permission lookup that grants both reads may fetch the
+  // summary; a pending or failed lookup never substitutes zero or cached money.
+  const canReadPayments =
+    !permissions.isLoading &&
+    !permissions.error &&
+    permissions.can(PERMISSIONS.TENANTS_READ) &&
+    permissions.can(PERMISSIONS.PAYMENTS_READ);
+  const paymentsSummary = usePaymentsSummary({ tenantId: id }, canReadPayments);
 
   const tenantContracts = useMemo(() => contracts.data?.items ?? [], [contracts.data]);
   const activeContract = useMemo(
@@ -81,6 +92,23 @@ function TenantDetailPage() {
       : (orderedContractIds[0] ?? null);
   const linkedBrand = brandForSelectedContract(brands.data, selectedTabContractId);
 
+  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.error) {
+    return (
+      <div className="space-y-3">
+        <p className="text-destructive">{t("common.error")}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            void permissions.retry();
+          }}
+        >
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
   if (!permissions.can(PERMISSIONS.TENANTS_READ)) {
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   }
@@ -90,10 +118,6 @@ function TenantDetailPage() {
   const outstandingTotal = (invoices.data?.items ?? [])
     .filter((inv) => inv.state !== "paid" && inv.state !== "cancelled")
     .reduce((sum, inv) => sum + Number(inv.balance ?? 0), 0);
-  const paidTotal = (payments.data?.items ?? [])
-    .filter((p) => p.status === "confirmed")
-    .reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
-
   // `blocked` is the one lifecycle value an admin sets by hand; every other
   // value is derived from the tenant's contracts (migration 54), so this page
   // offers the toggle and nothing else. Until now the badge below stated
@@ -249,7 +273,7 @@ function TenantDetailPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-semibold">{formatKwd(paidTotal, locale)}</p>
+            <RenterPaidTotalCard summary={paymentsSummary} canReadPayments={canReadPayments} />
           </CardContent>
         </Card>
       </div>
@@ -315,7 +339,7 @@ function TenantDetailPage() {
         contracts={contracts}
         tenantContracts={tenantContracts}
         invoices={invoices}
-        payments={payments}
+        canReadPayments={canReadPayments}
         selectedContractId={selectedTabContractId}
         onSelectedContractIdChange={setSelectedContractId}
       />

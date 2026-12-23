@@ -45,6 +45,18 @@ describe("invoiceMonthSummaryShape rules and mutation checks (FR-A5)", () => {
     expect(checkNoCorrelatedSubqueries(withInvoiceCte)).toEqual({ ok: true });
   });
 
+  test("extractFunctionBodyFromSql skips header comments containing create or replace function and $$ blocks", () => {
+    const sql = [
+      "-- Notes mentioning create or replace function public.fake()",
+      "-- Example body: $$ select 'from comment'; $$",
+      "create or replace function public.real_fn()",
+      "returns void language plpgsql as $$",
+      "begin return; end;",
+      "$$;",
+    ].join("\n");
+    expect(extractFunctionBodyFromSql(sql).trim()).toBe("begin return; end;");
+  });
+
   const withoutExists = body302.replace(/exists\s*\(\s*select[^)]*\)/gi, "true");
   const withoutExistsRenamed = withoutExists.replace(/\brent\b/g, "r_all");
   const withoutExistsRenamedCoalesced = withoutExistsRenamed.replace(
@@ -65,20 +77,23 @@ describe("invoiceMonthSummaryShape rules and mutation checks (FR-A5)", () => {
       base: undefined,
       expectEarlyReturn: false,
       expectNoSubqueries: false,
+      expectSubqueryReason: undefined,
     },
     {
-      name: "migration 302 with CTE renamed from rent to r_all",
-      body: body302.replace(/\brent\b/g, "r_all"),
-      base: body302,
+      name: "migration 302 with exists removed and CTE renamed from rent to r_all",
+      body: withoutExists.replace(/\brent\b/g, "r_all"),
+      base: withoutExists,
       expectEarlyReturn: false,
       expectNoSubqueries: false,
+      expectSubqueryReason: /parenthesised aggregate subquery/,
     },
     {
-      name: "migration 302 with select sum( replaced by select coalesce(sum(",
-      body: body302.replace(/select sum\(([^)]+)\)/g, "select coalesce(sum($1), 0)"),
-      base: body302,
+      name: "migration 302 with exists removed and select sum( replaced by select coalesce(sum(",
+      body: withoutExists.replace(/select sum\(([^)]+)\)/g, "select coalesce(sum($1), 0)"),
+      base: withoutExists,
       expectEarlyReturn: false,
       expectNoSubqueries: false,
+      expectSubqueryReason: /parenthesised aggregate subquery/,
     },
     {
       name: "migration 302 with exists removed and rent renamed plus coalesce(sum(",
@@ -86,6 +101,7 @@ describe("invoiceMonthSummaryShape rules and mutation checks (FR-A5)", () => {
       base: body302,
       expectEarlyReturn: false,
       expectNoSubqueries: false,
+      expectSubqueryReason: /parenthesised aggregate subquery/,
     },
     {
       name: "migration 360 with early NULL-return block removed",
@@ -93,6 +109,7 @@ describe("invoiceMonthSummaryShape rules and mutation checks (FR-A5)", () => {
       base: body360,
       expectEarlyReturn: false,
       expectNoSubqueries: true,
+      expectSubqueryReason: undefined,
     },
     {
       name: "migration 360 with rent CTE declared as materialized",
@@ -100,6 +117,7 @@ describe("invoiceMonthSummaryShape rules and mutation checks (FR-A5)", () => {
       base: body360,
       expectEarlyReturn: true,
       expectNoSubqueries: true,
+      expectSubqueryReason: undefined,
     },
     {
       name: "migration 360 with totals CTE declared as not materialized",
@@ -107,12 +125,20 @@ describe("invoiceMonthSummaryShape rules and mutation checks (FR-A5)", () => {
       base: body360,
       expectEarlyReturn: true,
       expectNoSubqueries: true,
+      expectSubqueryReason: undefined,
     },
-  ])("mutation: $name", ({ body, base, expectEarlyReturn, expectNoSubqueries }) => {
-    if (base !== undefined) {
-      expect(body).not.toBe(base);
-    }
-    expect(checkEarlyNullReturn(body).ok).toBe(expectEarlyReturn);
-    expect(checkNoCorrelatedSubqueries(body).ok).toBe(expectNoSubqueries);
-  });
+  ])(
+    "mutation: $name",
+    ({ body, base, expectEarlyReturn, expectNoSubqueries, expectSubqueryReason }) => {
+      if (base !== undefined) {
+        expect(body).not.toBe(base);
+      }
+      expect(checkEarlyNullReturn(body).ok).toBe(expectEarlyReturn);
+      const subqueryResult = checkNoCorrelatedSubqueries(body);
+      expect(subqueryResult.ok).toBe(expectNoSubqueries);
+      if (expectSubqueryReason) {
+        expect(subqueryResult.reason ?? "").toMatch(expectSubqueryReason);
+      }
+    },
+  );
 });

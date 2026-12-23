@@ -31,11 +31,13 @@ export function normalizeSqlBody(source: string): string {
  * cannot affect extraction.
  */
 export function extractFunctionBodyFromSql(sqlFileContent: string): string {
-  const createIdx = sqlFileContent.toLowerCase().indexOf("create or replace function");
-  if (createIdx < 0) {
+  // Anchor to line start so mentions of `CREATE OR REPLACE FUNCTION` inside `--`
+  // header comments cannot hijack extraction before the real statement.
+  const createMatch = /^[ \t]*create\s+or\s+replace\s+function\b/im.exec(sqlFileContent);
+  if (!createMatch) {
     throw new Error("Could not locate `create or replace function` in SQL file");
   }
-  const fromCreate = sqlFileContent.slice(createIdx);
+  const fromCreate = sqlFileContent.slice(createMatch.index);
   const match = /\$([a-zA-Z0-9_]*)\$([\s\S]*?)\$\1\$/.exec(fromCreate);
   if (!match) {
     throw new Error(

@@ -11,16 +11,16 @@
 --    scans rent.
 -- 3. The property branch groups the year's qualifying rent once by invoice and
 --    property, sums those groups per invoice, and derives each property's
---    share as its group over the invoice total.
+--    share as its rent group over the invoice's qualifying rent total.
 --
 -- Why:
--- The 302 body touched the rent CTE per invoice — an exists() touch test and
--- two sum() subqueries inside the shares CTE. On synthetic local fixtures
--- (spec 003 SC-A) that measured 54.5–60.0 s for 2,614 invoices (2021) and was
--- cancelled around 714 s for 36,392 (2026); this grouped form measured 61 ms
--- and 271 ms on the same fixtures. The figures are unchanged in every case,
--- including zero-denominator invoices, which keep their touch and overdue
--- counts with zero money.
+-- The 302 body touched the rent CTE up to three times per invoice (an
+-- exists() touch test and two sum() subqueries inside the shares CTE), so its
+-- cost grew with invoices × rent lines; this form groups that rent once
+-- instead. Reference timings of the grouped prototype, together with their
+-- limits, are recorded in spec 003, "Success criteria and evidence limits"
+-- (SC-A). The figures are unchanged in every case, including zero-denominator
+-- invoices, which keep their touch and overdue counts with zero money.
 --
 -- No grant or revoke here: CREATE OR REPLACE preserves 302's ACLs.
 -- Recovery: specs/003-performance-first-fixes/360_invoice_month_summary.down.sql

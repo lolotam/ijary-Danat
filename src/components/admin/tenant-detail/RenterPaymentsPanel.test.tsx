@@ -8,6 +8,7 @@
  * عند تبديل المستأجر أو تغيّر الصلاحية.
  */
 import { act } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -126,8 +127,9 @@ function errResponse(message = "boom"): PaymentsResponse {
 
 let container: HTMLDivElement;
 let root: Root;
+let queryClient: QueryClient;
 
-/** يركّب اللوحة بالخصائص المطلوبة. */
+/** يركّب اللوحة بالخصائص المطلوبة داخل `QueryClientProvider`. */
 async function renderPanel(tenantId: string, enabled = true): Promise<void> {
   localStorage.setItem(LOCALE_STORAGE_KEY, "en");
   if (!container) {
@@ -137,9 +139,11 @@ async function renderPanel(tenantId: string, enabled = true): Promise<void> {
   }
   await act(async () => {
     root.render(
-      <I18nProvider>
-        <RenterPaymentsPanel tenantId={tenantId} enabled={enabled} />
-      </I18nProvider>,
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider>
+          <RenterPaymentsPanel tenantId={tenantId} enabled={enabled} />
+        </I18nProvider>
+      </QueryClientProvider>,
     );
   });
 }
@@ -161,6 +165,7 @@ function rowNumbers(): number[] {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   mocks.lastCalls = [];
   mocks.refetch.mockReset().mockResolvedValue(undefined);
   mocks.usePayments.mockReset().mockReturnValue(okResponse([], 0));
@@ -168,6 +173,7 @@ beforeEach(() => {
 
 afterEach(() => {
   if (root) act(() => root.unmount());
+  queryClient.clear();
   container?.remove();
   container = undefined as unknown as HTMLDivElement;
   document.body.replaceChildren();
@@ -274,12 +280,21 @@ describe("RenterPaymentsPanel failure handling and stale counts (FR-X3)", () => 
     expect(mocks.refetch).toHaveBeenCalledTimes(1);
     expect(mocks.lastCalls.at(-1)?.params.page).toBe(2);
 
-    // بعد نجاح تقليص العدد إلى 80 تنتقل اللوحة للصفحة الأخيرة الصالحة (1) قبل عرض الصفوف.
+    // زر العودة إلى الصفحة الأولى يظهر عند فشل الصفحة الثانية ويُعيد المستخدم إلى الصفحة 1 مباشرةً.
+    expect(container.textContent).toContain(dictionaries.en["common.backToFirstPage"]);
+    await clickButton(dictionaries.en["common.backToFirstPage"]);
+    expect(mocks.lastCalls.at(-1)?.params.page).toBe(1);
+    expect(rowNumbers()[0]).toBe(1);
+
+    // العودة إلى الصفحة الثانية الفاشلة ثم تقليص العدد إلى 80 تنقل اللوحة للصفحة الأخيرة الصالحة (1).
+    await clickButton(dictionaries.en["common.next"]);
+    expect(mocks.lastCalls.at(-1)?.params.page).toBe(2);
     mocks.usePayments.mockImplementation((params: { page?: number }) =>
       okResponse(dataset.slice(0, 80), params.page === 1 ? 80 : 80),
     );
     await renderPanel(RENTER_A, true);
     expect(mocks.lastCalls.at(-1)?.params.page).toBe(1);
+    expect(rowNumbers()).toHaveLength(80);
   });
 
   it("hides the pager and discards stale count after a Renter switch or access change", async () => {

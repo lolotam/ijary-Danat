@@ -23,11 +23,15 @@ type TabsState = {
 };
 
 /**
- * يحسب التبويب النشط بعد تغيّر المستأجر أو العقود أو اختيار الأب، دون إغلاق تبويب المدفوعات عند إعادة التصيير.
+ * يحسب التبويب النشط بعد تغيّر المستأجر أو العقود أو اختيار الأب، دون إغلاق تبويب «كل المدفوعات»
+ * عند إعادة التصيير أو عند اختفاء العقد المختار سابقاً بينما التبويب مفتوح.
  *
  * The parent clamps its selected contract to contract IDs, so the payments
- * tab needs its own value here; a later parent change to a different visible
- * contract is still followed, while an unchanged value leaves it open.
+ * tab needs its own value here. A later parent change to a different visible
+ * contract is still followed, while an unchanged value leaves it open. When
+ * the previously selected contract disappears while All payments is open, the
+ * parent's fallback for the logo keeps All payments open as long as at least
+ * one contract remains visible.
  */
 function resolveTabState(
   state: TabsState,
@@ -40,8 +44,17 @@ function resolveTabState(
   if (state.tenantId !== tenantId) {
     value = firstId;
   } else {
+    const previousParentDisappeared =
+      state.parentSelected !== null && !contractIds.includes(state.parentSelected);
     const parentChanged = parentSelected !== state.parentSelected;
-    if (parentChanged && parentSelected !== null && contractIds.includes(parentSelected)) {
+    const keepPaymentsTabOpen =
+      value === ALL_PAYMENTS_TAB && (previousParentDisappeared || state.parentSelected === null);
+    if (
+      parentChanged &&
+      parentSelected !== null &&
+      contractIds.includes(parentSelected) &&
+      !keepPaymentsTabOpen
+    ) {
       value = parentSelected;
     } else if (value !== ALL_PAYMENTS_TAB && (value === null || !contractIds.includes(value))) {
       // Keeping the payments tab open also keeps the parent's last contract
@@ -97,11 +110,22 @@ export function TenantContractTabs({
   const activeTab = nextTabState.value;
   const activeContractId = activeTab !== null && activeTab !== ALL_PAYMENTS_TAB ? activeTab : null;
 
+  /**
+   * يبلّغ الأب بالعقد المختار، أو بأول عقد متاح عندما يختفي عقده المختار بينما «كل المدفوعات» مفتوحة،
+   * حتى ينتقل شعاره إلى العقد الباقي دون إغلاق التبويب.
+   */
   useEffect(() => {
     if (activeContractId && activeContractId !== selectedContractId) {
       onSelectedContractIdChange?.(activeContractId);
+    } else if (
+      activeContractId === null &&
+      selectedContractId &&
+      !orderedIds.includes(selectedContractId) &&
+      orderedIds[0]
+    ) {
+      onSelectedContractIdChange?.(orderedIds[0]);
     }
-  }, [activeContractId, selectedContractId, onSelectedContractIdChange]);
+  }, [activeContractId, orderedIds, onSelectedContractIdChange, selectedContractId]);
 
   // `defaultValue` is read once, on mount. The contracts arrive from a query, so
   // mounting before they land would fix the default at `undefined` and leave the

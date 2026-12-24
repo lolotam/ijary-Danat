@@ -16,6 +16,7 @@ import { LOCALE_STORAGE_KEY, dictionaries } from "@/i18n/dictionary";
 import { I18nProvider } from "@/i18n/provider";
 import type { Contract } from "@/hooks/useContracts";
 import type { Tenant } from "@/hooks/useTenants";
+import { orderContractsOldestFirst } from "@/lib/tenantLocations";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -123,16 +124,27 @@ function Harness({
   tenantId,
   tenantContracts,
   canReadPayments = true,
+  clampSelected = false,
 }: {
   tenantId: string;
   tenantContracts: Contract[];
   canReadPayments?: boolean;
+  clampSelected?: boolean;
 }) {
   const [selectedContractId, setSelectedContractId] = useState<string | null>(null);
+  const orderedContractIds = orderContractsOldestFirst(tenantContracts).map(
+    (contract) => contract.id,
+  );
+  // يحاكي سلوك صفحة التفاصيل التي تقصّر العقد المختار إلى أول عقد مرئي عند اختفاء العقد السابق.
+  const effectiveSelectedId = clampSelected
+    ? selectedContractId && orderedContractIds.includes(selectedContractId)
+      ? selectedContractId
+      : (orderedContractIds[0] ?? null)
+    : selectedContractId;
   const invoices = { data: { items: [], count: 0 }, isLoading: false, error: null };
   return (
     <div>
-      <span data-testid="parent-selected">{selectedContractId ?? "none"}</span>
+      <span data-testid="parent-selected">{effectiveSelectedId ?? "none"}</span>
       <TenantContractTabs
         tenantId={tenantId}
         tenant={makeTenant(tenantId)}
@@ -141,7 +153,7 @@ function Harness({
         tenantContracts={tenantContracts}
         invoices={invoices as never}
         canReadPayments={canReadPayments}
-        selectedContractId={selectedContractId}
+        selectedContractId={effectiveSelectedId}
         onSelectedContractIdChange={(id) => {
           mocks.onSelectedContractIdChange(id);
           setSelectedContractId(id);
@@ -170,6 +182,7 @@ async function mountHarness(
   tenantId: string,
   tenantContracts: Contract[],
   canReadPayments = true,
+  clampSelected = false,
 ): Promise<void> {
   localStorage.setItem(LOCALE_STORAGE_KEY, "en");
   if (!container) {
@@ -186,6 +199,7 @@ async function mountHarness(
             tenantId={tenantId}
             tenantContracts={tenantContracts}
             canReadPayments={canReadPayments}
+            clampSelected={clampSelected}
           />
         </I18nProvider>
       </QueryClientProvider>,
@@ -331,5 +345,26 @@ describe("TenantContractTabs payments hosts (scenario 6)", () => {
 
     await mountHarness("tenant-c", []);
     expect(container.textContent).toContain(dictionaries.en["invoices.title"]);
+  });
+
+  it("keeps All payments open when the selected contract disappears and the parent clamps selection", async () => {
+    const contractsTwo = [
+      makeContract("c-2", "CNT-2", "2025-01-01"),
+      makeContract("c-1", "CNT-1", "2024-01-01"),
+    ];
+    await mountHarness("tenant-a", contractsTwo, true, true);
+
+    await openTab(container, "CNT-2");
+    expect(container.querySelector('[data-testid="parent-selected"]')?.textContent).toBe("c-2");
+
+    await openTab(container, allPaymentsLabel);
+    expect(container.textContent).toContain("PAY-1");
+    expect(container.querySelector('[data-testid="parent-selected"]')?.textContent).toBe("c-2");
+
+    // بعد إزالة العقد الثاني يجب أن يبقى تبويب كل المدفوعات مفتوحاً مع انتقال شعار الأب للعقد الأول.
+    await mountHarness("tenant-a", [makeContract("c-1", "CNT-1", "2024-01-01")], true, true);
+    expect(container.textContent).toContain("PAY-1");
+    expect(container.textContent).not.toContain("CPAY-1");
+    expect(container.querySelector('[data-testid="parent-selected"]')?.textContent).toBe("c-1");
   });
 });

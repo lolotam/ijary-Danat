@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { TableState, Pager } from "@/components/admin/Phase2Ui";
 import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
@@ -20,6 +21,32 @@ import { formatAmount } from "@/lib/money";
 import { paymentStatusTone } from "@/lib/statusTone";
 
 const PAGE_SIZE = 100;
+
+/**
+ * يطابق مفتاح استعلام صفحة مدفوعات هذا المستأجر غير المفلترة فقط، لأن تصحيح العدد
+ * بعد التقليص يخصّ صفحات «كل المدفوعات» لهذا المستأجر وحده؛ حذف مفاتيح بمسوّحات أخرى
+ * أو لمستأجر آخر يُبطل ذاكرة طازجة لا علاقة لها بالتصحيح.
+ *
+ * The key layout mirrors `usePayments`, and the helper lives here rather than in
+ * that hook because panel tests mock `@/hooks/usePayments` and never load it.
+ */
+function isRenterPaymentsPageKey(queryKey: readonly unknown[], tenantId: string): boolean {
+  if (queryKey[0] !== "payments") return false;
+  const keyParams = queryKey[1];
+  if (typeof keyParams !== "object" || keyParams === null) return false;
+  const filters = keyParams as Record<string, unknown>;
+  return (
+    filters.tenantId === tenantId &&
+    filters.pageSize === PAGE_SIZE &&
+    filters.amountMax === undefined &&
+    filters.amountMin === undefined &&
+    filters.dateFrom === undefined &&
+    filters.dateTo === undefined &&
+    filters.method === undefined &&
+    filters.status === undefined &&
+    (filters.search === undefined || filters.search === "")
+  );
+}
 
 /**
  * يعرض مدفوعات المستأجر كاملة بترقيم من 100 صف مع إعادة المحاولة والاحتفاظ بآخر عدد ناجح.
@@ -48,26 +75,12 @@ export function RenterPaymentsPanel({ tenantId, enabled }: { tenantId: string; e
  */
 function RenterPaymentsPanelContent({ tenantId, enabled }: { tenantId: string; enabled: boolean }) {
   const { t, locale } = useI18n();
+  const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [keptCount, setKeptCount] = useState<number | null>(null);
-  /**
-   * لحظة استجابة الصفحة التي أثبتت أن الصفحة المفتوحة خارج النطاق؛ لا يُقبل بعدها رد أقدم منها لأن نسخة الذاكرة القديمة تحمل صفوفاً وعدداً لم يبقَ لهما وجود.
-   */
-  const [requiredAfter, setRequiredAfter] = useState<number | null>(null);
   const payments = usePayments({ tenantId, page, pageSize: PAGE_SIZE }, enabled);
-  const { dataUpdatedAt, errorUpdatedAt, fetchStatus, refetch } = payments;
 
-  /**
-   * لا يقرر الصفوف والعدد والخطأ إلا رد حديث: وصل بعد لحظة التصحيح، أو وصل بينما هذه الصفحة معروضة.
-   * القاعدة الثانية لا تعتمد على ساعة الجهاز التي قد تتراجع، فلا يتحول الانتظار إلى طلبات لا تنتهي.
-   * والخطأ رد أيضاً، فتُعرض حالته بدل انتظار بلا نهاية.
-   */
-  const responseFresh =
-    requiredAfter === null ||
-    payments.isFetchedAfterMount === true ||
-    dataUpdatedAt >= requiredAfter ||
-    errorUpdatedAt >= requiredAfter;
-  const successCount = enabled && responseFresh && payments.isSuccess ? payments.data.count : null;
+  const successCount = enabled && payments.isSuccess ? payments.data.count : null;
   const lastValidPage =
     successCount === null ? null : Math.max(1, Math.ceil(successCount / PAGE_SIZE));
   const pageOutOfRange = lastValidPage !== null && page > lastValidPage;
@@ -80,27 +93,21 @@ function RenterPaymentsPanelContent({ tenantId, enabled }: { tenantId: string; e
   }, [successCount, keptCount]);
 
   /**
-   * يصحّح الصفحة الخارجة عن النطاق إلى آخر صفحة صالحة، ويسجّل لحظة الاستجابة التي كشفت التقليص قبل نقل الصفحة حتى لا تعرض النسخة المخبّأة القديمة صفوفها.
+   * يحذف صفحات مدفوعات المستأجر المخبّأة قبل نقل الصفحة إلى آخر صفحة صالحة،
+   * حتى يُعاد طلب الصفحة المصحّحة دون اعتماد على ساعة الجهاز وحتى عند إغلاق التبويب وإعادة فتحه قبل وصول الرد.
    */
   useEffect(() => {
     if (pageOutOfRange && lastValidPage !== null) {
-      setRequiredAfter(dataUpdatedAt || null);
+      queryClient.removeQueries({
+        queryKey: ["payments"],
+        predicate: (query) => isRenterPaymentsPageKey(query.queryKey, tenantId),
+      });
       setPage(lastValidPage);
     }
-  }, [pageOutOfRange, lastValidPage, dataUpdatedAt]);
+  }, [pageOutOfRange, lastValidPage, queryClient, tenantId]);
 
-  /**
-   * يطلب قراءة جديدة للصفحة المصحّحة، لأن النسخة المخبّأة التي ما زالت طازجة لا تبدأ طلباً بمفردها.
-   * ويطلبه فقط حين لا يكون هناك طلب جارٍ: الطلب الجاري لا يُلغى ويعاد، والقراءة المعلّقة مؤقتاً تستأنف وحدها عند عودة الاتصال.
-   */
-  useEffect(() => {
-    if (requiredAfter !== null && !responseFresh && fetchStatus === "idle") {
-      void refetch();
-    }
-  }, [requiredAfter, responseFresh, fetchStatus, refetch]);
-
-  const pageResponseReady = responseFresh && !pageOutOfRange;
-  const rows = pageResponseReady ? (payments.data?.items ?? []) : [];
+  const loading = pageOutOfRange || Boolean(payments.isPending || payments.isLoading);
+  const rows = !loading && !payments.isError ? (payments.data?.items ?? []) : [];
   const { sort, toggle, sorted: sortedPayments } = useTableSort(rows, tenantWidePaymentSortValue);
   // Display position, not server order: a page-local sort must keep page N
   // numbered from (N - 1) * 100 + 1 upwards.
@@ -113,29 +120,34 @@ function RenterPaymentsPanelContent({ tenantId, enabled }: { tenantId: string; e
    * يعيد تحميل صفحة المدفوعات الحالية بعد فشل قراءتها دون تعديل أي بيانات مالية.
    */
   function retryPayments() {
-    void refetch();
+    void payments.refetch();
+  }
+
+  /**
+   * يعيد العرض إلى الصفحة الأولى من مدفوعات المستأجر بعد فشل تحميل صفحة لاحقة.
+   */
+  function returnToFirstPage() {
+    setPage(1);
   }
 
   if (!enabled) return null;
 
-  const loading = !pageResponseReady || payments.isPending;
   const activeCount = successCount ?? keptCount;
   const pagerCount =
-    pageResponseReady &&
+    !loading &&
     activeCount !== null &&
     activeCount > 0 &&
     page <= Math.max(1, Math.ceil(activeCount / PAGE_SIZE))
       ? activeCount
       : null;
-  const showBackToFirstPage =
-    pageResponseReady && payments.isError && page > 1 && pagerCount === null;
+  const showBackToFirstPage = !loading && payments.isError && page > 1;
 
   return (
     <div className="space-y-3">
       <div className="overflow-hidden rounded-xl border bg-card">
         <TableState
           loading={loading}
-          error={pageResponseReady && payments.isError}
+          error={!loading && payments.isError}
           empty={!loading && !payments.isError && numberedRows.length === 0}
           onRetry={retryPayments}
         >
@@ -187,7 +199,7 @@ function RenterPaymentsPanelContent({ tenantId, enabled }: { tenantId: string; e
         <Pager page={page} pageSize={PAGE_SIZE} count={pagerCount} setPage={setPage} />
       )}
       {showBackToFirstPage && (
-        <Button variant="outline" size="sm" onClick={() => setPage(1)}>
+        <Button variant="outline" size="sm" onClick={returnToFirstPage}>
           {t("common.backToFirstPage")}
         </Button>
       )}

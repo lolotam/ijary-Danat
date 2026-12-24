@@ -125,6 +125,13 @@ const { RenterPaymentsPanel } =
 
 const RENTER_A = "aaaa1111-1111-4111-8111-111111111111";
 
+/** يطابق إعدادات `QueryClient` الافتراضية في `src/router.tsx` لاختبار الذاكرة الطازجة. */
+const APP_QUERY_DEFAULTS = {
+  staleTime: 30_000,
+  refetchOnWindowFocus: false,
+  retry: false,
+} as const;
+
 /** يبني قائمة دفعات متسلسلة لتمييز أرقام الصفوف عبر الصفحتين. */
 function buildPayments(count: number): PaymentFixture[] {
   return Array.from({ length: count }, (_, idx) => ({
@@ -302,5 +309,118 @@ describe("RenterPaymentsPanel fresh read after count shrink (FR-B3, FR-X3)", () 
 
     expect(container.textContent).toContain("2 / 2");
     expect(rowNumbers()).toEqual(Array.from({ length: 20 }, (_, idx) => 101 + idx));
+  });
+
+  it("fetches offset 0 afresh and hides cached rows when Date.now returns equal timestamps", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    queryClient.clear();
+    queryClient = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    mocks.fixture = buildPayments(150);
+    await openSecondPage();
+
+    const offsetsBeforeShrink = mocks.offsets.length;
+    mocks.fixture = buildPayments(80);
+    mocks.holdOffsetZero = true;
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["payments"], type: "active" });
+    });
+    await flushQueries();
+
+    expect(mocks.offsets.slice(offsetsBeforeShrink)).toContain(0);
+    expect(mocks.pendingOffsetZero).not.toBeNull();
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
+    expect(container.textContent).not.toContain("1 / 2");
+    expect(container.textContent).not.toContain("1 / 1");
+
+    await act(async () => {
+      mocks.pendingOffsetZero!.resolve({
+        data: mocks.fixture.slice(0, 100),
+        error: null,
+        count: 80,
+      });
+    });
+    await flushQueries();
+
+    expect(rowNumbers()).toEqual(Array.from({ length: 80 }, (_, idx) => idx + 1));
+    expect(container.textContent).toContain("1 / 1");
+  });
+
+  it("fetches offset 0 afresh and hides cached rows when the clock steps backward before shrink detection", async () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_020_000);
+    queryClient.clear();
+    queryClient = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    mocks.fixture = buildPayments(150);
+    await openSecondPage();
+
+    nowSpy.mockReturnValue(1_700_000_010_000);
+    const offsetsBeforeShrink = mocks.offsets.length;
+    mocks.fixture = buildPayments(80);
+    mocks.holdOffsetZero = true;
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["payments"], type: "active" });
+    });
+    await flushQueries();
+
+    expect(mocks.offsets.slice(offsetsBeforeShrink)).toContain(0);
+    expect(mocks.pendingOffsetZero).not.toBeNull();
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
+    expect(container.textContent).not.toContain("1 / 2");
+    expect(container.textContent).not.toContain("1 / 1");
+
+    await act(async () => {
+      mocks.pendingOffsetZero!.resolve({
+        data: mocks.fixture.slice(0, 100),
+        error: null,
+        count: 80,
+      });
+    });
+    await flushQueries();
+
+    expect(rowNumbers()).toEqual(Array.from({ length: 80 }, (_, idx) => idx + 1));
+    expect(container.textContent).toContain("1 / 1");
+  });
+
+  it("keeps cached rows hidden across unmount and remount until corrected page 1 settles", async () => {
+    queryClient.clear();
+    queryClient = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    mocks.fixture = buildPayments(150);
+    await openSecondPage();
+
+    const offsetsBeforeShrink = mocks.offsets.length;
+    mocks.fixture = buildPayments(80);
+    mocks.holdOffsetZero = true;
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["payments"], type: "active" });
+    });
+    await flushQueries();
+
+    expect(mocks.offsets.slice(offsetsBeforeShrink)).toContain(0);
+    expect(mocks.pendingOffsetZero).not.toBeNull();
+
+    // إعادة التركيب بنفس `QueryClient` قبل حسم إزاحة 0 لا يجب أن تُظهر الصفوف القديمة المخبّأة.
+    act(() => root.unmount());
+    container.remove();
+    await renderPanel();
+    await flushQueries();
+
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
+    expect(container.textContent).not.toContain("PAY-0100");
+    expect(container.textContent).not.toContain("1 / 2");
+    expect(container.textContent).not.toContain("1 / 1");
+
+    await act(async () => {
+      mocks.pendingOffsetZero!.resolve({
+        data: mocks.fixture.slice(0, 100),
+        error: null,
+        count: 80,
+      });
+    });
+    await flushQueries();
+
+    expect(rowNumbers()).toEqual(Array.from({ length: 80 }, (_, idx) => idx + 1));
+    expect(container.textContent).toContain("1 / 1");
   });
 });

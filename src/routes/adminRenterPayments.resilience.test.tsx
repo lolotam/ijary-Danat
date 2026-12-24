@@ -425,7 +425,11 @@ describe("Renter detail summary resilience and isolation (FR-B2, FR-X1, FR-X2)",
   });
 
   it("never calls payment hooks with any ID other than the route's foreign Renter ID", async () => {
+    mocks.tenantById.set(RENTER_FOREIGN, makeTenant(RENTER_FOREIGN, "Foreign Renter"));
     await mountPage(RENTER_FOREIGN);
+    await openTab(dictionaries.en["tenants.allPayments"] ?? "All payments");
+    expect(mocks.usePaymentsSummary).toHaveBeenCalled();
+    expect(mocks.usePayments).toHaveBeenCalled();
     for (const call of mocks.usePaymentsSummary.mock.calls) {
       expect(call[0]).toEqual({ tenantId: RENTER_FOREIGN });
     }

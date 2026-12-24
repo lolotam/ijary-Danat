@@ -43,7 +43,7 @@ import { contractStateTone, paymentStatusTone } from "@/lib/statusTone";
  * يعرض تفاصيل عقد واحد: بيانات إيجاره وفواتيره ومدفوعاته وسجله ومستنداته.
  *
  * Everything here is scoped to this contract, which is the whole point — the
- * tenant-wide totals live on the Current Lease tab beside it. Payment rows stay
+ * tenant-wide totals live in the summary cards on the Renter detail page. Payment rows stay
  * hidden unless the caller still grants payment read access, because the query
  * cache can hold rows from an earlier authorized view.
  */

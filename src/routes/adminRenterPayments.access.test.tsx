@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
     isStaff: true,
     allowed: new Set<string>(["tenants.read", "payments.read"]),
     isLoading: false,
+    isPending: false,
     error: null as Error | null,
   },
   usePaymentsSummary: vi.fn(),
@@ -99,7 +100,7 @@ vi.mock("@/hooks/usePermissions", () => ({
     canAny: (codes: readonly string[]) =>
       codes.some((code) => mocks.permissionsState.allowed.has(code)),
     isLoading: mocks.permissionsState.isLoading,
-    isPending: mocks.permissionsState.isLoading,
+    isPending: mocks.permissionsState.isPending,
     error: mocks.permissionsState.error,
     retry: mocks.permissionsRetry,
   }),
@@ -258,6 +259,7 @@ beforeEach(() => {
     isStaff: true,
     allowed: new Set([PERMISSIONS.TENANTS_READ, PERMISSIONS.PAYMENTS_READ]),
     isLoading: false,
+    isPending: false,
     error: null,
   };
   // نحاكي وجود بيانات مخبّأة من جلسة سابقة مصرّح بها حتى نتحقّق أن الصفحة لا تعرضها عند فقدان الصلاحية.
@@ -404,10 +406,31 @@ describe("Renter detail permission lookup failure and loading (scenario 5)", () 
 
   it("hides money and disables payment reads while permissions are loading", async () => {
     mocks.permissionsState.isLoading = true;
+    mocks.permissionsState.isPending = true;
     mocks.permissionsState.error = null;
 
     await mountPage();
 
+    expect(container.textContent).not.toContain(formatKwd(0, "en"));
+    expect(container.textContent).not.toContain(formatKwd(750, "en"));
+    for (const call of mocks.usePaymentsSummary.mock.calls) {
+      expect(call[1]).toBe(false);
+    }
+    for (const call of mocks.usePayments.mock.calls) {
+      expect(call[1]).toBe(false);
+    }
+  });
+
+  it("shows loading and disables payment reads when initial permission lookup is pending offline", async () => {
+    mocks.permissionsState.isLoading = false;
+    mocks.permissionsState.isPending = true;
+    mocks.permissionsState.allowed = new Set();
+    mocks.permissionsState.error = null;
+
+    await mountPage();
+
+    expect(container.textContent).toContain(dictionaries.en["common.loading"]);
+    expect(container.textContent).not.toContain(dictionaries.en["common.notAuthorized"]);
     expect(container.textContent).not.toContain(formatKwd(0, "en"));
     expect(container.textContent).not.toContain(formatKwd(750, "en"));
     for (const call of mocks.usePaymentsSummary.mock.calls) {

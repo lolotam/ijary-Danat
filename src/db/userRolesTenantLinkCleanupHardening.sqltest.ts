@@ -34,10 +34,11 @@ const DEL_TENANT = `delete from public.user_roles where company_id = $1 and user
 const INS_LINK = `insert into public.user_tenants (company_id, user_id, tenant_id) values ($1, $2, $3)`;
 const INS_ROLE = `insert into public.user_roles (company_id, user_id, role) values ($1, $2, $3::public.app_role)`;
 const CLEARED = { portalTenantId: null, linkCount: 0 };
+const ZERO = { audit: 0, co: 0, users: 0 };
 const UPD_ROLE = `update public.user_roles set`;
 const WHERE_TENANT = `where company_id = $2 and user_id = $3 and role = 'tenant'::public.app_role`;
 const DEL_AUDIT_SQL = `delete from public.platform_audit_log where company_id = $1`;
-const CNT_AUDIT_SQL = `select count(*)::int as n from public.platform_audit_log where company_id = $1`;
+const CNT_LEFT_SQL = `select (select count(*)::int from public.platform_audit_log where company_id = $1) as audit, (select count(*)::int from public.companies where id = $1) as co, (select count(*)::int from auth.users where id = any($2::uuid[])) as users`;
 const DEL_USER_RPC = `select public.platform_delete_company_user($1, $2, $3)`;
 const SET_OWNER_RPC = `select public.platform_set_company_owner($1, $2, $3, false)`;
 
@@ -68,11 +69,8 @@ async function safeRollback(c: PoolClient): Promise<unknown> {
 /** يقرأ رابط البوابة وعدد صفوف `user_tenants` لمستخدم داخل شركة. */
 async function readLinks(c: PoolClient, cid: string, uid: string) {
   await actAsSuperuser(c);
-  const { rows } = await c.query<{ t: string | null; n: number }>(
-    `select (select tenant_id from public.profiles where id = $1 and company_id = $2) as t,
-            (select count(*)::int from public.user_tenants where user_id = $1 and company_id = $2) as n`,
-    [uid, cid],
-  );
+  const sql = `select (select tenant_id from public.profiles where id = $1 and company_id = $2) as t, (select count(*)::int from public.user_tenants where user_id = $1 and company_id = $2) as n`;
+  const { rows } = await c.query<{ t: string | null; n: number }>(sql, [uid, cid]);
   return { portalTenantId: rows[0]?.t ?? null, linkCount: rows[0]?.n ?? 0 };
 }
 
@@ -135,7 +133,7 @@ async function attemptGucBypass(
   }
   if (mode === "nonApi") {
     await c.query(
-      `create role __test_non_api_359 nologin; grant usage on schema public to __test_non_api_359; grant select, delete on public.user_roles to __test_non_api_359; create policy __t_del on public.user_roles for delete to __test_non_api_359 using (true); create policy __t_sel on public.user_roles for select to __test_non_api_359 using (true);`,
+      `create role __test_non_api_359 nologin; grant __test_non_api_359 to current_user; grant usage on schema public to __test_non_api_359; grant select, delete on public.user_roles to __test_non_api_359; create policy __t_del on public.user_roles for delete to __test_non_api_359 using (true); create policy __t_sel on public.user_roles for select to __test_non_api_359 using (true);`,
     );
     await setGuc(c, "request.jwt.claims", "");
     await setGuc(c, guc, gucVal);
@@ -191,10 +189,12 @@ async function withCommittedFixture(
         `co-c359-${tag}.ijary.app`,
       ])
     ).rows[0].id;
-    const ownerId = await insertStaff(c1, cid, "admin");
-    await c1.query(`update public.profiles set is_company_owner = true where id = $1`, [ownerId]);
-    const [secondAdminId, candidateId, tenantId, platformAdminId] = [
+    const [ownerId, secondAdminId] = [
       await insertStaff(c1, cid, "admin"),
+      await insertStaff(c1, cid, "admin"),
+    ];
+    await c1.query(`update public.profiles set is_company_owner = true where id = $1`, [ownerId]);
+    const [candidateId, tenantId, platformAdminId] = [
       await insertStaff(c1, cid, "admin", ["tenant"]),
       await insertTenant(c1, cid, "seed"),
       await seedPlatformAdmin(c1),
@@ -211,30 +211,45 @@ async function withCommittedFixture(
   } catch (err) {
     errors.push(err);
   } finally {
-    const [rb1, rb2] = [await safeRollback(c1), await safeRollback(c2)];
+    const [rb1, rb2] = await Promise.all([safeRollback(c1), safeRollback(c2)]);
     if (rb1 !== null) errors.push((c1Err = rb1));
     if (rb2 !== null) errors.push((c2Err = rb2));
-    if (fx && c1Err === null) {
+    if (fx) {
+      let [fresh, freshErr, cl]: [PoolClient | null, unknown, PoolClient | null] = [
+        null,
+        null,
+        null,
+      ];
       try {
-        await c1.query("begin");
-        await actAsSuperuser(c1);
-        await setGuc(c1, "ijary.deleting_company", fx.companyId);
-        await c1.query(`set local session_replication_role = replica`);
-        await c1.query(DEL_AUDIT_SQL, [fx.companyId]);
-        await c1.query(`set local session_replication_role = origin`);
-        for (const t of ["user_tenants", "user_roles", "profiles", "tenants", "company_domains"])
-          await c1.query(`delete from public.${t} where company_id = $1`, [fx.companyId]);
-        await c1.query(`delete from public.platform_admins where user_id = $1`, [
+        cl = c1Err === null ? c1 : c2Err === null ? c2 : (fresh = await getPool().connect());
+        const cid = fx.companyId;
+        await cl.query("begin");
+        await actAsSuperuser(cl);
+        await setGuc(cl, "ijary.deleting_company", cid);
+        await cl.query(`set local session_replication_role = replica`);
+        await cl.query(DEL_AUDIT_SQL, [cid]);
+        await cl.query(`set local session_replication_role = origin`);
+        const tbls = ["user_tenants", "user_roles", "profiles", "tenants", "company_domains"];
+        for (const t of tbls)
+          await cl.query(`delete from public.${t} where company_id = $1`, [cid]);
+        await cl.query(`delete from public.platform_admins where user_id = $1`, [
           fx.platformAdminId,
         ]);
-        await c1.query(`delete from auth.users where id = any($1::uuid[])`, [userIds]);
-        await c1.query(`delete from public.companies where id = $1`, [fx.companyId]);
-        expect((await c1.query<{ n: number }>(CNT_AUDIT_SQL, [fx.companyId])).rows[0].n).toBe(0);
-        await c1.query("commit");
+        await cl.query(`delete from auth.users where id = any($1::uuid[])`, [userIds]);
+        await cl.query(`delete from public.companies where id = $1`, [cid]);
+        expect((await cl.query(CNT_LEFT_SQL, [cid, userIds])).rows[0]).toEqual(ZERO);
+        await cl.query("commit");
       } catch (err) {
         errors.push(err);
-        const cleanupRb = await safeRollback(c1);
-        if (cleanupRb !== null) errors.push((c1Err = cleanupRb));
+        const rb = cl ? await safeRollback(cl) : null;
+        if (rb !== null) {
+          errors.push(rb);
+          if (cl === c1) c1Err = rb;
+          else if (cl === c2) c2Err = rb;
+          else freshErr = rb;
+        }
+      } finally {
+        if (fresh) fresh.release(freshErr !== null ? (freshErr as Error) : undefined);
       }
     }
     c1.release(c1Err !== null ? (c1Err as Error) : undefined);
@@ -247,17 +262,16 @@ async function withCommittedFixture(
 describe("359 hardening: security, markers & claims (Threads #1–#4)", () => {
   test("trigger function is security definer owned by postgres with EXECUTE revoked from app roles", async () => {
     await withRollback(async (c) => {
-      const { rows } = await c.query(
-        `select p.prosecdef, pg_get_userbyid(p.proowner) as owner from pg_proc p where p.oid = $1::regprocedure`,
-        [TRIGGER_FN],
-      );
-      expect(rows).toEqual([{ prosecdef: true, owner: "postgres" }]);
+      const meta = `select p.prosecdef, pg_get_userbyid(p.proowner) as owner from pg_proc p where p.oid = $1::regprocedure`;
+      expect((await c.query(meta, [TRIGGER_FN])).rows).toEqual([
+        { prosecdef: true, owner: "postgres" },
+      ]);
       for (const role of APP_ROLES) {
-        const r = await c.query<{ ok: boolean }>(
-          `select has_function_privilege($1, $2::regprocedure, 'EXECUTE') as ok`,
-          [role, TRIGGER_FN],
-        );
-        expect(r.rows[0].ok, `${role} must not execute ${TRIGGER_FN}`).toBe(false);
+        const q = `select has_function_privilege($1, $2::regprocedure, 'EXECUTE') as ok`;
+        expect(
+          (await c.query<{ ok: boolean }>(q, [role, TRIGGER_FN])).rows[0].ok,
+          `${role} exec`,
+        ).toBe(false);
       }
     });
   });
@@ -303,10 +317,11 @@ describe("359 hardening: security, markers & claims (Threads #1–#4)", () => {
     await withRollback(async (c) => {
       const { A } = await seedTwoCompanies(c);
       await actAsSuperuser(c);
-      await setGuc(c, "ijary.deleting_user", A.users.tenant.id);
-      await setGuc(c, "request.jwt.claims", "{not-json");
-      const err = await captureRaiseError(c, () => delTenant(c, A.id, A.users.tenant.id));
-      expect(err).not.toBeNull();
+      const q = `select set_config('ijary.deleting_user', $1, true), set_config('request.jwt.claims', '{not-json', true)`;
+      await c.query(q, [A.users.tenant.id]);
+      expect(
+        await captureRaiseError(c, () => delTenant(c, A.id, A.users.tenant.id)),
+      ).not.toBeNull();
     });
   });
 
@@ -415,39 +430,32 @@ describe("359 hardening: two-connection concurrency (Threads #5 & #6)", () => {
       await c1.query("begin");
       await actAsSuperuser(c1);
       await c1.query(`select 1 from public.profiles where id = $1 for update`, [fx.candidateId]);
-      const err = await runNoWaitProbe(
-        c2,
-        () => actAsCompanyUser(c2, fx.secondAdminId),
-        () => delTenant(c2, fx.companyId, fx.candidateId),
-      );
-      expect(err?.code).toBe("55P03");
+      const setup = () => actAsCompanyUser(c2, fx.secondAdminId);
+      const del = () => delTenant(c2, fx.companyId, fx.candidateId);
+      expect((await runNoWaitProbe(c2, setup, del))?.code).toBe("55P03");
       await actAs(c1, "service_role");
-      const fn = `select public.platform_delete_company_user($1, $2, $3)`;
-      await c1.query(fn, [fx.companyId, fx.candidateId, fx.platformAdminId]);
+      await c1.query(DEL_USER_RPC, [fx.companyId, fx.candidateId, fx.platformAdminId]);
       await c1.query("commit");
     });
   });
 
   test("Thread #5b: open tenant DELETE blocks platform_delete_company_user (proven via pg_blocking_pids) then both finish", async () => {
     await withCommittedFixture(async (fx, c1, c2) => {
-      const [c1Pid, c2Pid] = [
-        (await c1.query<{ pid: number }>(`select pg_backend_pid() as pid`)).rows[0].pid,
-        (await c2.query<{ pid: number }>(`select pg_backend_pid() as pid`)).rows[0].pid,
+      const getPid = (c: PoolClient) => c.query<{ pid: number }>(`select pg_backend_pid() as pid`);
+      const [c1Pid, c2Pid, obs] = [
+        (await getPid(c1)).rows[0].pid,
+        (await getPid(c2)).rows[0].pid,
+        await getPool().connect(),
       ];
-      const obs = await getPool().connect();
       let [c1Err, obsErr]: [unknown, unknown] = [null, null];
       try {
         await c2.query("begin");
         await actAsCompanyUser(c2, fx.secondAdminId);
         expect(await delTenant(c2, fx.companyId, fx.candidateId)).toBe(1);
-        const [t, vals] = [
-          [fx.companyId, fx.candidateId, fx.platformAdminId],
-          `select public.platform_delete_company_user($1, $2, $3)`,
-        ];
         const c1Promise = (async () => {
           await c1.query("begin; set local statement_timeout = '5s';");
           await actAs(c1, "service_role");
-          await c1.query(vals, t);
+          await c1.query(DEL_USER_RPC, [fx.companyId, fx.candidateId, fx.platformAdminId]);
         })().catch((err) => (c1Err = err));
         await waitUntilBlockedBy(obs, c1Pid, c2Pid);
         expect(c1Err).toBeNull();
@@ -481,15 +489,10 @@ describe("359 hardening: two-connection concurrency (Threads #5 & #6)", () => {
       expect(after?.code).toBe("42501");
       expect(after?.message).toContain("COMPANY_OWNER_PROTECTED");
       await actAsSuperuser(c1);
-      expect(await readLinks(c1, fx.companyId, fx.candidateId)).toEqual({
-        portalTenantId: fx.tenantId,
-        linkCount: 1,
-      });
-      const [sql, params] = [
-        `select 1 from public.user_roles where company_id = $1 and user_id = $2 and role = 'tenant'::public.app_role`,
-        [fx.companyId, fx.candidateId],
-      ];
-      expect((await c1.query(sql, params)).rowCount).toBe(1);
+      const exp = { portalTenantId: fx.tenantId, linkCount: 1 };
+      expect(await readLinks(c1, fx.companyId, fx.candidateId)).toEqual(exp);
+      const q = `select 1 from public.user_roles where company_id = $1 and user_id = $2 and role = 'tenant'::public.app_role`;
+      expect((await c1.query(q, [fx.companyId, fx.candidateId])).rowCount).toBe(1);
     });
   });
 });

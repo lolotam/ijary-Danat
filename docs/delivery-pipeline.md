@@ -1,4 +1,4 @@
-# Unified delivery pipeline v1.0
+# Unified delivery pipeline v1.1
 
 The project manager classifies and starts each new task automatically. Record the tier, reason, scope, acceptance checks and exceptions in the brief and PR. Reclassify when risk changes. Ask the owner in Arabic about unresolved business choices, exceptions or reserved actions. Keep work already reviewed and carry forward the review count.
 
@@ -21,10 +21,12 @@ Use the first available approved option for each role. Check provider access, ex
 | Responsibility | Order and boundaries |
 | --- | --- |
 | Orchestration | Gemini Neon Orchestrator → Astra 6.3 High → GLM 5.4 High → MiniMax M4 High. The manager coordinates scope, acceptance criteria, ownership, CI and delivery. |
-| Specification and plan | Astra 6.3 High first, Fable 5.2 Medium second. For Heavy, the other model challenges the plan once. Resolve objections before implementation. |
-| Application implementation | GLM 5.3 Flash → MiniMax 3.1 Flash → DeepSeek 4.1 via MiniMax → DeepSeek 4.1 via OpenCode. Request High where supported. Route difficult work or two unsuccessful ordinary fixes to GLM 5.4 High. |
+| Specification and plan | Use the `speckit-specify` and `speckit-plan` skills. Astra 6.3 High first, Neon High second, GLM 5.4 High third. For Heavy, the next option from another model family challenges the plan once. Resolve objections before implementation. |
+| Application implementation | Use the `speckit-implement` skill. DeepSeek 4.1 Flash via MiniMax → DeepSeek 4.1 Flash via OpenCode → GLM 5.3 Flash → MiniMax 3.1 Flash → Gemini Helium → Sol 6.2, at High except Sol 6.2 at Medium. The implementer also fixes every reviewer and Codex Bot finding, in this same order. Route difficult work or two unsuccessful ordinary fixes to GLM 5.4 High. |
 | All Medium and Heavy tests | Gemini Helium Medium → GLM 5.3 Flash → MiniMax 3.1 Flash → DeepSeek 4.1 via the implementation providers in order. Use the same fallback effort as implementation. Exclude every model that implemented this task, even under a different provider. Keep a separate session. |
-| Review | Neon High independently reviews the diff. Codex Bot reviews the PR. The manager verifies evidence and coordinates corrections. |
+| Review | Sol 6.2 High → Neon High → GLM 5.4 High → Astra 6.3 Medium. The first available option from another model family than the implementer reviews the diff independently. Codex Bot reviews the PR. The manager verifies evidence and coordinates corrections. |
+
+Take the options in each row in order. Move to the next when a quota runs out, a provider fails, or a model family must stay independent from the one that wrote the work. Apply the order to each new assignment, review round and finding fix. Never interrupt a running subtask to apply it.
 
 ## Project constitution
 
@@ -61,7 +63,7 @@ separation on escalation.
 ## Review and merge
 
 1. Run the relevant code, documentation and test guards and project checks. Open a scoped PR and record the actual commands, failures and omissions.
-2. For Medium and Heavy, collect Neon High and Codex Bot findings on the same revision. Combine them in **one round**. Verify evidence, deduplicate and send fixes together to the respective authors. Repeat only when needed. Never count CI reruns as reviews or reset the counter on a push, rebase or handoff.
+2. For Medium and Heavy, collect the reviewer's and the Codex Bot's findings on the same revision. Combine them in **one round**. Verify evidence, deduplicate and send fixes together to the respective authors. Repeat only when needed. Never count CI reruns as reviews or reset the counter on a push, rebase or handoff.
 3. Allow at most **three shared rounds**. Ask the owner by decision card before each additional round. Stop early when clear and project minimums are met. P0/P1 and failed mandatory checks block merge at any round. File a linked GitHub issue for each safely deferred P2/P3 with impact and acceptance criteria. Escalate unresolved blockers. A missing required review is not a pass.
 4. Verify the latest PR head, current base, mergeability and required results immediately before merging. Record the tested merge revision when CI uses one. Rerun affected checks on changes. Missing, pending, failed, cancelled or unexpectedly skipped checks are not green. Respect documented path filters.
 5. The manager may merge **all tiers** once all applicable gates pass, including for money, migrations and permissions. IJARY also requires explicit owner approval at release time because merging to `main` deploys immediately. An explicit hold, branch restriction or unmet release prerequisite blocks the affected action.
@@ -81,3 +83,10 @@ separation on escalation.
 - After a merge, report the active plan under «ما تم», «الباقي» and «التوصية».
   End reports with «المطلوب منك», «الخطوة الجاية اللي أنصح بيها» and «ملاحظة».
   Use «مفيش» for empty sections.
+
+## Changes
+
+- **v1.1, 2026-12-23.** The owner reordered the specification, implementation and review
+  options, tied the Spec Kit skills to those three roles, and made the implementer the role
+  that fixes review findings. Tiers, review rounds, tests and release rules are unchanged.
+- **v1.0, 2026-12-22.** First version.

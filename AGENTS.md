@@ -3,7 +3,7 @@
 > never rewrite published git history: no force pushing, and no rebasing,
 > amending or squashing of commits already pushed to a shared branch.
 
-## Unified delivery pipeline v1.0
+## Unified delivery pipeline v1.1
 
 At task start and handoff, every manager, implementer, test author and reviewer reads the
 [IJARY constitution](.specify/memory/constitution.md) and the [delivery policy](docs/delivery-pipeline.md).
@@ -12,7 +12,8 @@ in Arabic throughout, including progress, questions, decision cards and reports.
 English only for technical terms and exact names or identifiers.
 
 The manager selects and starts Light, Medium or Heavy automatically. Medium and Heavy
-require independent tests and at most three joint Neon High and Codex Bot review rounds.
+require independent tests and at most three joint rounds of the policy's reviewer and the
+Codex Bot.
 Get approval before any extra round. Failed checks and P0/P1 block merge. Record deferred
 findings in GitHub. Preserve IJARY release approval, company isolation and all holds.
 

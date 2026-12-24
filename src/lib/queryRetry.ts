@@ -54,6 +54,38 @@ const RETRYABLE_POSTGREST_CODES = new Set([
   "PGRST301",
 ]);
 
+/**
+ * أخطاء وُسمت صراحةً كنهائية من مسارات الاسترداد.
+ *
+ * A WeakSet rather than a property on the error: SDK error objects may be
+ * frozen, and a WeakSet does not keep them alive.
+ */
+const nonRetryableQueryErrors = new WeakSet<object>();
+
+/**
+ * يوسم الخطأ كنهائي حتى يتوقف `shouldRetryQuery` عن تكراره.
+ *
+ * - كائن: يُضاف كما هو ويُعاد المرجع نفسه دون نسخ أو تعديل (آمن لأخطاء SDK المجمّدة).
+ * - قيمة أولية أو فارغة (نص، رقم، `null`، `undefined`…): تُغلَّف في `Error`
+ *   جديد يُوسم ويُعاد، لأن `WeakSet` لا يقبل إلا الكائنات.
+ *
+ * Used after a recovery path (e.g. the payments range-miss fallback) has
+ * already spent its own extra requests; letting React Query retry on top would
+ * multiply them. PostgREST can surface a bare JSON string as `error`, which
+ * cannot be tracked in a WeakSet, hence the wrapper — an object passes through
+ * untouched, anything else becomes an `Error` carrying its text. The ordinary
+ * transient-failure path keeps its retries.
+ */
+export function markNonRetryableQueryError(error: unknown): object {
+  if (typeof error === "object" && error !== null) {
+    nonRetryableQueryErrors.add(error);
+    return error;
+  }
+  const wrapped = new Error(typeof error === "string" && error.length > 0 ? error : String(error));
+  nonRetryableQueryErrors.add(wrapped);
+  return wrapped;
+}
+
 /** يستخرج رمز حالة HTTP من خطأ إن حمله. */
 function httpStatusOf(error: unknown): number | null {
   if (typeof error !== "object" || error === null) return null;
@@ -78,6 +110,9 @@ function errorCodeOf(error: unknown): string | null {
  * is a JWT that expired mid-flight, which a refreshed session does fix.
  */
 export function isPermanentQueryError(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && nonRetryableQueryErrors.has(error)) {
+    return true;
+  }
   const status = httpStatusOf(error);
   if (status !== null && status >= 400 && status < 500) {
     return !RETRYABLE_HTTP_STATUS.has(status);

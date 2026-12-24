@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { isPermanentQueryError, MAX_QUERY_RETRIES, shouldRetryQuery } from "./queryRetry";
+import {
+  isPermanentQueryError,
+  markNonRetryableQueryError,
+  MAX_QUERY_RETRIES,
+  shouldRetryQuery,
+} from "./queryRetry";
 
 describe("shouldRetryQuery", () => {
   /**
@@ -70,5 +75,39 @@ describe("shouldRetryQuery", () => {
   it("treats a null error as transient rather than crashing on it", () => {
     expect(isPermanentQueryError(null)).toBe(false);
     expect(isPermanentQueryError(undefined)).toBe(false);
+  });
+});
+
+describe("markNonRetryableQueryError", () => {
+  // PR #36 Round 2 P1 #1: object errors keep identity and become non-retryable.
+  it.each([
+    ["an Error instance", new Error("boom")],
+    ["a plain 500 error object", { code: "500" }],
+  ])("marks %s in place as permanent without cloning", (_scenario, error) => {
+    const marked = markNonRetryableQueryError(error);
+
+    expect(marked).toBe(error);
+    expect(isPermanentQueryError(marked)).toBe(true);
+    expect(shouldRetryQuery(0, marked)).toBe(false);
+  });
+
+  // PR #36 Round 2 P1 #1: primitive/nullish errors cannot live in a WeakSet unless wrapped.
+  it.each([
+    ["a JSON string error", "Internal server error"],
+    ["an empty string", ""],
+    ["a numeric error", 500],
+    ["null", null],
+    ["undefined", undefined],
+  ])("wraps %s in an Error marked non-retryable", (_scenario, error) => {
+    const marked = markNonRetryableQueryError(error);
+
+    expect(marked).toBeInstanceOf(Error);
+    expect(isPermanentQueryError(marked)).toBe(true);
+    expect(shouldRetryQuery(0, marked)).toBe(false);
+  });
+
+  it("keeps unmarked transient errors retryable", () => {
+    expect(shouldRetryQuery(0, { status: 500 })).toBe(true);
+    expect(shouldRetryQuery(0, "Internal server error")).toBe(true);
   });
 });

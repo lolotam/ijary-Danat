@@ -183,6 +183,8 @@ export const admin: Record<string, string> = {
   "common.notAuthorized": "You do not have permission to access this page.",
   "common.notFound": "Not found",
   "common.previous": "Previous",
+  "common.retry": "Retry",
+  "common.backToFirstPage": "Back to first page",
   "common.perPage": "per page",
   "payments.filters": "Filters",
   "payments.dateFrom": "Date from",

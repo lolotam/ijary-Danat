@@ -1,0 +1,279 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * اختبارات استرداد خطأ النطاق `PGRST103` (HTTP 416) في خطّاف `usePayments` (PR B · FR-B3 وFR-X3).
+ *
+ * تتحقّق أن فشل طلب صفحة بعد الأولى بخطأ `PGRST103` يُصدر استعلام `head: true, count: "exact"`
+ * بنفس عوامل التصفية لاستعادة العدد الدقيق، وأن الأخطاء الأخرى أو خطأ الاستعلام اللاحق أو خطأ الصفحة الأولى
+ * تُرفَض كما هي.
+ */
+import { act } from "react";
+import { QueryClient, QueryClientProvider, type UseQueryResult } from "@tanstack/react-query";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { PaymentListParams, PaymentWithTenant } from "@/hooks/usePayments";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type RecordedFilter = {
+  method: "eq" | "gte" | "lte" | "or" | "in" | "limit";
+  args: unknown[];
+};
+
+type RecordedPaymentCall = {
+  selectColumns: string | null;
+  selectOptions: Record<string, unknown> | undefined;
+  rangeArgs: [number, number] | null;
+  filters: RecordedFilter[];
+};
+
+type SupabaseError = {
+  code: string;
+  message: string;
+};
+
+type SupabaseQueryResult<T = unknown> = {
+  data: T;
+  error: SupabaseError | null;
+  count: number | null;
+};
+
+const mocks = vi.hoisted(() => ({
+  paymentCalls: [] as RecordedPaymentCall[],
+  respondPayment: null as
+    | ((call: RecordedPaymentCall) => SupabaseQueryResult<Record<string, unknown>[] | null>)
+    | null,
+}));
+
+/** يبني مُنشئ استعلام متسلسل لجدول `payments` يسجّل التحديد والنطاق وعوامل التصفية. */
+function createPaymentsBuilder() {
+  const call: RecordedPaymentCall = {
+    selectColumns: null,
+    selectOptions: undefined,
+    rangeArgs: null,
+    filters: [],
+  };
+  mocks.paymentCalls.push(call);
+
+  const builder: Record<string, unknown> = {};
+  builder.select = (columns: string, options?: Record<string, unknown>) => {
+    call.selectColumns = columns;
+    call.selectOptions = options;
+    return builder;
+  };
+  builder.order = () => builder;
+  builder.range = (from: number, to: number) => {
+    call.rangeArgs = [from, to];
+    return builder;
+  };
+  for (const method of ["eq", "gte", "lte", "or", "in", "limit"] as const) {
+    builder[method] = (...args: unknown[]) => {
+      call.filters.push({ method, args });
+      return builder;
+    };
+  }
+  builder.then = (
+    onFulfilled?: (value: SupabaseQueryResult<Record<string, unknown>[] | null>) => unknown,
+    onRejected?: (reason: unknown) => unknown,
+  ) => {
+    const result = mocks.respondPayment
+      ? mocks.respondPayment(call)
+      : { data: [], error: null, count: 0 };
+    return Promise.resolve(result).then(onFulfilled, onRejected);
+  };
+  return builder;
+}
+
+/** يبني مُنشئ استعلام لجدول `tenants` يُرجع قائمة فارغة حتى لا يضيف شروط بحث خارجية. */
+function createTenantsBuilder() {
+  const builder: Record<string, unknown> = {};
+  for (const method of ["select", "order", "eq", "in", "or", "limit"]) {
+    builder[method] = () => builder;
+  }
+  builder.then = (
+    onFulfilled?: (value: SupabaseQueryResult<[]>) => unknown,
+    onRejected?: (reason: unknown) => unknown,
+  ) => Promise.resolve({ data: [] as [], error: null, count: 0 }).then(onFulfilled, onRejected);
+  return builder;
+}
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    from: (table: string) =>
+      table === "payments" ? createPaymentsBuilder() : createTenantsBuilder(),
+  },
+}));
+
+const { usePayments } = await import("@/hooks/usePayments");
+
+const RENTER_A = "aaaa1111-1111-4111-8111-111111111111";
+
+type PaymentsResult = UseQueryResult<{ items: PaymentWithTenant[]; count: number }>;
+
+let container: HTMLDivElement;
+let root: Root;
+let queryClient: QueryClient;
+
+/** يركّب الخطّاف `usePayments` داخل `QueryClient` حقيقي وينتظر استقرار حالته. */
+async function runUsePayments(params: PaymentListParams): Promise<PaymentsResult> {
+  let latest!: PaymentsResult;
+
+  /** مكوّن اختبار بسيط يلتقط آخر نتيجة يُعيدها الخطّاف. */
+  function Probe() {
+    latest = usePayments(params, true);
+    return null;
+  }
+
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  return latest;
+}
+
+/** يتحقّق أن استعلام `head: true` يحمل نفس عوامل التصفية المطلوبة في البحث الأساسي. */
+function isHeadQuery(call: RecordedPaymentCall): boolean {
+  return call.selectOptions?.head === true;
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mocks.paymentCalls = [];
+  mocks.respondPayment = null;
+});
+
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  queryClient.clear();
+  container?.remove();
+  container = undefined as unknown as HTMLDivElement;
+  document.body.replaceChildren();
+  mocks.paymentCalls = [];
+  mocks.respondPayment = null;
+});
+
+describe("usePayments PGRST103 range error handling (FR-B3, FR-X3)", () => {
+  it("recovers exact count via head query with identical filters on page > 1", async () => {
+    mocks.respondPayment = (call) => {
+      if (isHeadQuery(call)) {
+        return { data: null, error: null, count: 80 };
+      }
+      return {
+        data: null,
+        error: { code: "PGRST103", message: "Requested range not satisfiable" },
+        count: null,
+      };
+    };
+
+    const result = await runUsePayments({
+      tenantId: RENTER_A,
+      page: 2,
+      pageSize: 100,
+      status: "confirmed",
+      amountMin: 0,
+      search: "PAY",
+    });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [], count: 80 });
+
+    const rangeCall = mocks.paymentCalls.find((call) => !isHeadQuery(call));
+    const headCall = mocks.paymentCalls.find(isHeadQuery);
+    expect(rangeCall?.rangeArgs).toEqual([100, 199]);
+    expect(headCall).toBeDefined();
+    expect(headCall?.selectColumns).toBe("*");
+    expect(headCall?.selectOptions).toEqual({ count: "exact", head: true });
+    expect(headCall?.filters).toEqual(
+      expect.arrayContaining([
+        { method: "eq", args: ["tenant_id", RENTER_A] },
+        { method: "eq", args: ["status", "confirmed"] },
+        { method: "gte", args: ["amount", 0] },
+        { method: "or", args: ["code.ilike.%PAY%,reference.ilike.%PAY%"] },
+      ]),
+    );
+  });
+
+  it("resolves empty items and count 0 when follow-up head query reports zero rows", async () => {
+    mocks.respondPayment = (call) => {
+      if (isHeadQuery(call)) {
+        return { data: null, error: null, count: 0 };
+      }
+      return {
+        data: null,
+        error: { code: "PGRST103", message: "Requested range not satisfiable" },
+        count: null,
+      };
+    };
+
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [], count: 0 });
+  });
+
+  it("rejects non-PGRST103 errors without issuing a head-count query", async () => {
+    mocks.respondPayment = () => ({
+      data: null,
+      error: { code: "500", message: "db error" },
+      count: null,
+    });
+
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+
+    expect(result.isError).toBe(true);
+    expect(result.error).toMatchObject({ code: "500", message: "db error" });
+    expect(mocks.paymentCalls.some(isHeadQuery)).toBe(false);
+  });
+
+  it("rejects with the follow-up head-count error instead of the original PGRST103", async () => {
+    mocks.respondPayment = (call) => {
+      if (isHeadQuery(call)) {
+        return {
+          data: null,
+          error: { code: "42501", message: "permission denied" },
+          count: null,
+        };
+      }
+      return {
+        data: null,
+        error: { code: "PGRST103", message: "Requested range not satisfiable" },
+        count: null,
+      };
+    };
+
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+
+    expect(result.isError).toBe(true);
+    expect(result.error).toMatchObject({ code: "42501", message: "permission denied" });
+  });
+
+  it("rejects PGRST103 on page 1 (offset 0) without issuing a head-count query", async () => {
+    mocks.respondPayment = () => ({
+      data: null,
+      error: { code: "PGRST103", message: "Requested range not satisfiable" },
+      count: null,
+    });
+
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 1, pageSize: 100 });
+
+    expect(result.isError).toBe(true);
+    expect(result.error).toMatchObject({
+      code: "PGRST103",
+      message: "Requested range not satisfiable",
+    });
+    expect(mocks.paymentCalls.some(isHeadQuery)).toBe(false);
+  });
+});

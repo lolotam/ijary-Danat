@@ -63,16 +63,27 @@ const RETRYABLE_POSTGREST_CODES = new Set([
 const nonRetryableQueryErrors = new WeakSet<object>();
 
 /**
- * يوسم الخطأ كنهائي حتى يتوقف `shouldRetryQuery` عن تكراره، ويعيده كما هو.
+ * يوسم الخطأ كنهائي حتى يتوقف `shouldRetryQuery` عن تكراره.
+ *
+ * - كائن: يُضاف كما هو ويُعاد المرجع نفسه دون نسخ أو تعديل (آمن لأخطاء SDK المجمّدة).
+ * - قيمة أولية أو فارغة (نص، رقم، `null`، `undefined`…): تُغلَّف في `Error`
+ *   جديد يُوسم ويُعاد، لأن `WeakSet` لا يقبل إلا الكائنات.
  *
  * Used after a recovery path (e.g. the payments range-miss fallback) has
  * already spent its own extra requests; letting React Query retry on top would
- * multiply them. It never mutates the error, so frozen SDK errors are safe, and
- * the ordinary transient-failure path keeps its retries.
+ * multiply them. PostgREST can surface a bare JSON string as `error`, which
+ * cannot be tracked in a WeakSet, hence the wrapper — an object passes through
+ * untouched, anything else becomes an `Error` carrying its text. The ordinary
+ * transient-failure path keeps its retries.
  */
-export function markNonRetryableQueryError<T>(error: T): T {
-  if (typeof error === "object" && error !== null) nonRetryableQueryErrors.add(error);
-  return error;
+export function markNonRetryableQueryError(error: unknown): object {
+  if (typeof error === "object" && error !== null) {
+    nonRetryableQueryErrors.add(error);
+    return error;
+  }
+  const wrapped = new Error(typeof error === "string" && error.length > 0 ? error : String(error));
+  nonRetryableQueryErrors.add(wrapped);
+  return wrapped;
 }
 
 /** يستخرج رمز حالة HTTP من خطأ إن حمله. */

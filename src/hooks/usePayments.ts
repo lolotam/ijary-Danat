@@ -111,6 +111,17 @@ const isValidExactCount = (value: number | null | undefined): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 /**
+ * يعطّل إعادة المحاولة الداخلية في SDK (`503`/`520`) لاستعلام واحد إن كانت مدعومة.
+ *
+ * Recovery requests must be bounded: the SDK's own retry would multiply them
+ * on top of React Query's. The `typeof` check avoids a cast and keeps
+ * hand-rolled test doubles without `retry` working.
+ */
+function withoutSdkRetry<T extends { retry?: (enabled: boolean) => T }>(query: T): T {
+  return typeof query.retry === "function" ? query.retry(false) : query;
+}
+
+/**
  * يقرأ صفحات المدفوعات مع استعادة العدد الدقيق عند خطأ النطاق بعد الصفحة الأولى.
  *
  * عند طلب نطاق يبدأ بعد آخر صف، يعيد PostgREST الخطأ `PGRST103` (HTTP 416).
@@ -125,10 +136,13 @@ const isValidExactCount = (value: number | null | undefined): value is number =>
  * - `exactCount > from`: يُعاد `GET` النطاقي مرة واحدة فقط، ويُرفض الطلب إن
  *   فشلت المحاولة، أو لم تُرجع مصفوفة، أو ناقض العدّ `from + retry.data.length`،
  *   أو عادت فارغة بينما `resolvedCount > from`.
- * - كل أخطاء الاسترداد موسومة بـ `markNonRetryableQueryError` كي لا يضاعف
- *   `shouldRetryQuery` الطلبات بعد استنفاد مسار الاسترداد.
- * - خارج هذا المسار: يُرمى الخطأ كما هو (فتبقى إعادة المحاولة العابرة)، وتُرفض
- *   استجابة `GET` غير المصفوفة (`204` أو `null`) في المسارين.
+ * - استعلام `HEAD` و`GET` المعاد وجلب `tenants` بعد الاسترداد تُنفَّذ بـ
+ *   `.retry(false)` (عند توفرها) كي لا تتضاعف الطلبات.
+ * - كل أخطاء الاسترداد (ومنها أخطاء جلب `tenants` بعده) موسومة بـ
+ *   `markNonRetryableQueryError`، الذي يغلّف القيم غير الكائنية في `Error`،
+ *   كي لا يضاعف `shouldRetryQuery` الطلبات بعد استنفاد مسار الاسترداد.
+ * - خارج هذا المسار: يُرمى الخطأ كما هو (فتبقى إعادة المحاولة العابرة، بما فيها
+ *   أخطاء `tenants`)، وتُرفض استجابة `GET` غير المصفوفة (`204` أو `null`).
  *
  * `@supabase/postgrest-js` returns `{ error, status }` without throwing and
  * only parses `Content-Range` into `count` when the response is OK. A
@@ -207,7 +221,10 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
           filters,
         );
       const { data, error, count, status: httpStatus } = await buildRangeQuery();
-      const isRangeMiss = page > 1 && (httpStatus === 416 || error?.code === "PGRST103");
+      const isRangeMiss =
+        page > 1 &&
+        (httpStatus === 416 ||
+          (typeof error === "object" && error !== null && error.code === "PGRST103"));
       let paymentRows: typeof data;
       let totalCount: number | null;
       if (isRangeMiss) {
@@ -217,16 +234,18 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
             code: "PGRST103",
             status: httpStatus,
           });
-        const countQuery = applyPaymentListFilters(
-          supabase.from("payments").select("*", { count: "exact", head: true }),
-          filters,
+        const countQuery = withoutSdkRetry(
+          applyPaymentListFilters(
+            supabase.from("payments").select("*", { count: "exact", head: true }),
+            filters,
+          ),
         );
         const { error: countError, count: exactCount } = await countQuery;
-        if (countError) throw markNonRetryableQueryError(countError);
+        if (countError != null) throw markNonRetryableQueryError(countError);
         if (!isValidExactCount(exactCount)) throw markNonRetryableQueryError(rangeError);
         if (from >= exactCount) return { items: [] as PaymentWithTenant[], count: exactCount };
-        const retry = await buildRangeQuery();
-        if (retry.error) throw markNonRetryableQueryError(retry.error);
+        const retry = await withoutSdkRetry(buildRangeQuery());
+        if (retry.error != null) throw markNonRetryableQueryError(retry.error);
         if (!Array.isArray(retry.data)) {
           throw markNonRetryableQueryError(
             new Error("Unexpected empty payments response on range retry"),
@@ -241,16 +260,26 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         paymentRows = retry.data;
         totalCount = resolvedCount;
       } else {
-        if (error) throw error;
+        if (error != null) throw error;
         if (!Array.isArray(data)) throw new Error("Unexpected empty payments response");
         paymentRows = data;
         totalCount = count;
       }
       const tenantIds = [...new Set(paymentRows.map((payment) => payment.tenant_id))];
+      const fetchTenants = () => {
+        const tenantQuery = supabase.from("tenants").select("*").in("id", tenantIds);
+        return isRangeMiss ? withoutSdkRetry(tenantQuery) : tenantQuery;
+      };
       const tenantResult = tenantIds.length
-        ? await supabase.from("tenants").select("*").in("id", tenantIds)
+        ? await fetchTenants()
         : { data: [] as Tables<"tenants">[], error: null };
-      if (tenantResult.error) throw tenantResult.error;
+      if (tenantResult.error != null) {
+        throw isRangeMiss ? markNonRetryableQueryError(tenantResult.error) : tenantResult.error;
+      }
+      if (!Array.isArray(tenantResult.data)) {
+        const invalidTenantsError = new Error("Unexpected empty tenants response");
+        throw isRangeMiss ? markNonRetryableQueryError(invalidTenantsError) : invalidTenantsError;
+      }
       const tenants = new Map(tenantResult.data.map((tenant) => [tenant.id, tenant]));
       return {
         items: paymentRows.map((payment) => ({

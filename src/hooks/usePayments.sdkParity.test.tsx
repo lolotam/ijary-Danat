@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PaymentListParams, PaymentWithTenant } from "@/hooks/usePayments";
+import { shouldRetryQuery } from "@/lib/queryRetry";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -80,8 +81,24 @@ function extractFilterParams(url: URL): Array<[string, string]> {
     .sort(([aKey, aVal], [bKey, bVal]) => aKey.localeCompare(bKey) || aVal.localeCompare(bVal));
 }
 
-/** يركّب الخطّاف `usePayments` داخل `QueryClient` حقيقي وينتظر استقرار حالته. */
-async function runUsePayments(params: PaymentListParams): Promise<PaymentsResult> {
+/** ينشئ `QueryClient` مضبوطاً بسياسة إعادة المحاولة الفعلية للتطبيق دون تأخير. */
+function createAppRetryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: shouldRetryQuery, retryDelay: 0 } },
+  });
+}
+
+/** يحسب عدد طلبات المسار وطريقة HTTP المسجّلة فعلياً على السلك. */
+function countRequests(pathname: string, method: string): number {
+  return mocks.requests.filter((req) => req.url.pathname === pathname && req.method === method)
+    .length;
+}
+
+/** يركّب الخطّاف `usePayments` داخل `QueryClient` حقيقي وينتظر استقرار حالته مع مهلة محدودة. */
+async function runUsePayments(
+  params: PaymentListParams,
+  client: QueryClient = queryClient,
+): Promise<PaymentsResult> {
   let latest!: PaymentsResult;
 
   /** مكوّن اختبار يلتقط آخر نتيجة يُعيدها الخطّاف. */
@@ -95,14 +112,15 @@ async function runUsePayments(params: PaymentListParams): Promise<PaymentsResult
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={client}>
         <Probe />
       </QueryClientProvider>,
     );
   });
-  for (let i = 0; i < 4; i += 1) {
+  const deadline = Date.now() + 12_000;
+  while ((latest.isPending || latest.isFetching) && Date.now() < deadline) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 10));
     });
   }
   return latest;
@@ -317,4 +335,96 @@ describe("usePayments real Supabase SDK wire parity (Issues #29, #31)", () => {
     expect(result.data).toBeUndefined();
     expect(result.error).not.toBeInstanceOf(TypeError);
   });
+
+  // PR #36 Round 2 P1 #1a: JSON string 500 body on retry GET must still stay non-retryable.
+  it("stops after 2 GET and 1 HEAD when recovery retry 500 returns a JSON string body", async () => {
+    const appClient = createAppRetryClient();
+    let paymentGetCount = 0;
+    mocks.handler = (req) => {
+      if (req.method === "HEAD") return jsonResponse(null, 200, { "content-range": "*/101" });
+      paymentGetCount += 1;
+      return paymentGetCount === 1
+        ? jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416)
+        : jsonResponse("Internal server error", 500);
+    };
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 }, appClient);
+    expect(result.isError).toBe(true);
+    expect(countRequests("/rest/v1/payments", "GET")).toBe(2);
+    expect(countRequests("/rest/v1/payments", "HEAD")).toBe(1);
+    appClient.clear();
+  });
+
+  // PR #36 Round 2 P1 #1b: JSON string 416 body followed by HEAD missing Content-Range must not retry.
+  it("stops after 1 GET and 1 HEAD when 416 JSON string body is followed by null HEAD count", async () => {
+    const appClient = createAppRetryClient();
+    mocks.handler = (req) =>
+      req.method === "HEAD" ? jsonResponse(null, 200) : jsonResponse("range miss", 416);
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 }, appClient);
+    expect(result.isError).toBe(true);
+    expect(countRequests("/rest/v1/payments", "GET")).toBe(1);
+    expect(countRequests("/rest/v1/payments", "HEAD")).toBe(1);
+    appClient.clear();
+  });
+
+  // PR #36 Round 2 P2 #2a: persistent 503 on recovery retry GET must not trigger SDK or RQ retries.
+  it("stops after 2 GET and 1 HEAD on persistent 503 during recovery retry GET", async () => {
+    const appClient = createAppRetryClient();
+    let paymentGetCount = 0;
+    mocks.handler = (req) => {
+      if (req.method === "HEAD") return jsonResponse(null, 200, { "content-range": "*/101" });
+      paymentGetCount += 1;
+      return paymentGetCount === 1
+        ? jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416)
+        : jsonResponse({ message: "Service Unavailable" }, 503);
+    };
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 }, appClient);
+    expect(result.isError).toBe(true);
+    expect(countRequests("/rest/v1/payments", "GET")).toBe(2);
+    expect(countRequests("/rest/v1/payments", "HEAD")).toBe(1);
+    appClient.clear();
+  }, 15_000);
+
+  // PR #36 Round 2 P2 #2b: persistent 503 on recovery HEAD must not trigger SDK or RQ retries.
+  it("stops after 1 GET and 1 HEAD on persistent 503 during recovery HEAD", async () => {
+    const appClient = createAppRetryClient();
+    mocks.handler = (req) =>
+      req.method === "HEAD"
+        ? jsonResponse({ message: "Service Unavailable" }, 503)
+        : jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416);
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 }, appClient);
+    expect(result.isError).toBe(true);
+    expect(countRequests("/rest/v1/payments", "GET")).toBe(1);
+    expect(countRequests("/rest/v1/payments", "HEAD")).toBe(1);
+    appClient.clear();
+  }, 15_000);
+
+  // PR #36 Round 2 P2 #3: post-recovery tenant hydration failure must not replay recovery or retry.
+  it.each([500, 503])(
+    "stops after 2 payment GET, 1 HEAD, and 1 tenant GET when tenant lookup returns %i",
+    async (tenantStatus) => {
+      const appClient = createAppRetryClient();
+      const paymentRow = makePaymentRow();
+      let paymentGetCount = 0;
+      mocks.handler = (req) => {
+        if (req.url.pathname === "/rest/v1/tenants") {
+          return jsonResponse({ message: "Tenant lookup failed" }, tenantStatus);
+        }
+        if (req.method === "HEAD") return jsonResponse(null, 200, { "content-range": "*/101" });
+        paymentGetCount += 1;
+        return paymentGetCount === 1
+          ? jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416)
+          : jsonResponse([paymentRow], 200, { "content-range": "100-100/101" });
+      };
+      const result = await runUsePayments(
+        { tenantId: TENANT_A, page: 2, pageSize: 100 },
+        appClient,
+      );
+      expect(result.isError).toBe(true);
+      expect(countRequests("/rest/v1/payments", "GET")).toBe(2);
+      expect(countRequests("/rest/v1/payments", "HEAD")).toBe(1);
+      expect(countRequests("/rest/v1/tenants", "GET")).toBe(1);
+      appClient.clear();
+    },
+    15_000,
+  );
 });

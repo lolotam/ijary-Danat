@@ -41,6 +41,7 @@ type SupabaseQueryResult<T = unknown> = {
 
 const mocks = vi.hoisted(() => ({
   paymentCalls: [] as RecordedPaymentCall[],
+  tenantRows: [] as Record<string, unknown>[],
   respondPayment: null as
     | ((call: RecordedPaymentCall) => SupabaseQueryResult<Record<string, unknown>[] | null>)
     | null,
@@ -85,16 +86,20 @@ function createPaymentsBuilder() {
   return builder;
 }
 
-/** يبني مُنشئ استعلام لجدول `tenants` يُرجع قائمة فارغة حتى لا يضيف شروط بحث خارجية. */
+/** يبني مُنشئ استعلام لجدول `tenants` يُرجع الصفوف المُعدّة للاختبار أو قائمة فارغة. */
 function createTenantsBuilder() {
   const builder: Record<string, unknown> = {};
   for (const method of ["select", "order", "eq", "in", "or", "limit"]) {
     builder[method] = () => builder;
   }
   builder.then = (
-    onFulfilled?: (value: SupabaseQueryResult<[]>) => unknown,
+    onFulfilled?: (value: SupabaseQueryResult<Record<string, unknown>[]>) => unknown,
     onRejected?: (reason: unknown) => unknown,
-  ) => Promise.resolve({ data: [] as [], error: null, count: 0 }).then(onFulfilled, onRejected);
+  ) =>
+    Promise.resolve({ data: mocks.tenantRows, error: null, count: mocks.tenantRows.length }).then(
+      onFulfilled,
+      onRejected,
+    );
   return builder;
 }
 
@@ -149,9 +154,49 @@ function isHeadQuery(call: RecordedPaymentCall): boolean {
   return call.selectOptions?.head === true;
 }
 
+/** يبني صف دفعة صالحاً لاختبارات استرداد النطاق (Issue #29). */
+function buildPaymentRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    code: "PAY-101",
+    tenant_id: RENTER_A,
+    amount: 250,
+    method: "knet",
+    status: "confirmed",
+    payment_date: "2026-12-01",
+    reference: "REF-101",
+    currency: "KWD",
+    account_type: null,
+    attachment_path: null,
+    company_id: null,
+    created_at: "2026-12-01T10:00:00.000Z",
+    created_by: null,
+    note: null,
+    payment_request_id: null,
+    reversed_by_payment_id: null,
+    source_deposit_id: null,
+    source_partial_payment_id: null,
+    unit_id: null,
+    updated_at: "2026-12-01T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+/** يبني صف مستأجر صالحاً لاختبار ربط المستأجر بعد إعادة المحاولة (Issue #29). */
+function buildTenantRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: RENTER_A,
+    code: "TEN-001",
+    name: "شركة النور",
+    name_en: "Al Noor Co",
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   mocks.paymentCalls = [];
+  mocks.tenantRows = [];
   mocks.respondPayment = null;
 });
 
@@ -162,6 +207,7 @@ afterEach(() => {
   container = undefined as unknown as HTMLDivElement;
   document.body.replaceChildren();
   mocks.paymentCalls = [];
+  mocks.tenantRows = [];
   mocks.respondPayment = null;
 });
 
@@ -275,5 +321,133 @@ describe("usePayments PGRST103 range error handling (FR-B3, FR-X3)", () => {
       message: "Requested range not satisfiable",
     });
     expect(mocks.paymentCalls.some(isHeadQuery)).toBe(false);
+  });
+
+  // Issue #29: count=null from HEAD must reject instead of fabricating { items: [], count: 0 }.
+  it("rejects when follow-up head query returns count null after PGRST103", async () => {
+    mocks.respondPayment = (call) => {
+      if (isHeadQuery(call)) {
+        return { data: null, error: null, count: null };
+      }
+      return {
+        data: null,
+        error: { code: "PGRST103", message: "Requested range not satisfiable" },
+        count: null,
+      };
+    };
+
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+
+    expect(result.isError).toBe(true);
+    expect(result.data).toBeUndefined();
+  });
+
+  // Issue #29: concurrent insert pushing exactCount > from must retry ranged GET once and hydrate rows.
+  it("retries ranged GET once and returns hydrated rows when head count exceeds from", async () => {
+    const paymentRow = buildPaymentRow();
+    const tenantRow = buildTenantRow();
+    mocks.tenantRows = [tenantRow];
+    let nonHeadAttempt = 0;
+
+    mocks.respondPayment = (call) => {
+      if (isHeadQuery(call)) {
+        return { data: null, error: null, count: 101 };
+      }
+      nonHeadAttempt += 1;
+      if (nonHeadAttempt === 1) {
+        return {
+          data: null,
+          error: { code: "PGRST103", message: "Requested range not satisfiable" },
+          count: null,
+        };
+      }
+      return { data: [paymentRow], error: null, count: 101 };
+    };
+
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({
+      items: [{ ...paymentRow, tenant: tenantRow }],
+      count: 101,
+    });
+
+    const nonHeadCalls = mocks.paymentCalls.filter((call) => !isHeadQuery(call));
+    const headCalls = mocks.paymentCalls.filter(isHeadQuery);
+    expect(headCalls).toHaveLength(1);
+    expect(nonHeadCalls).toHaveLength(2);
+    expect(nonHeadCalls[1]?.rangeArgs).toEqual([100, 199]);
+  });
+
+  // Issue #29: failed, still-416, or empty retry GET when count=101 must reject after at most one retry.
+  it.each([
+    {
+      label: "retry returns server error",
+      retryResult: {
+        data: null,
+        error: { code: "500", message: "retry failed" },
+        count: null,
+      },
+    },
+    {
+      label: "retry still returns PGRST103",
+      retryResult: {
+        data: null,
+        error: { code: "PGRST103", message: "Requested range not satisfiable" },
+        count: null,
+      },
+    },
+    {
+      label: "retry returns empty data while count is 101",
+      retryResult: { data: [], error: null, count: 101 },
+    },
+  ])(
+    "rejects without extra retries when head count exceeds from and $label",
+    async ({ retryResult }) => {
+      let nonHeadAttempt = 0;
+
+      mocks.respondPayment = (call) => {
+        if (isHeadQuery(call)) {
+          return { data: null, error: null, count: 101 };
+        }
+        nonHeadAttempt += 1;
+        if (nonHeadAttempt === 1) {
+          return {
+            data: null,
+            error: { code: "PGRST103", message: "Requested range not satisfiable" },
+            count: null,
+          };
+        }
+        return retryResult;
+      };
+
+      const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+
+      expect(result.isError).toBe(true);
+      expect(result.data).toBeUndefined();
+      expect(mocks.paymentCalls.filter(isHeadQuery)).toHaveLength(1);
+      expect(mocks.paymentCalls.filter((call) => !isHeadQuery(call))).toHaveLength(2);
+    },
+  );
+
+  // Issue #29: exactCount === from means the page is genuinely past the end; no retry GET needed.
+  it("resolves empty items with exactCount without retrying when exactCount equals from", async () => {
+    mocks.respondPayment = (call) => {
+      if (isHeadQuery(call)) {
+        return { data: null, error: null, count: 100 };
+      }
+      return {
+        data: null,
+        error: { code: "PGRST103", message: "Requested range not satisfiable" },
+        count: null,
+      };
+    };
+
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [], count: 100 });
+    expect(mocks.paymentCalls.filter(isHeadQuery)).toHaveLength(1);
+    expect(mocks.paymentCalls.filter((call) => !isHeadQuery(call))).toHaveLength(1);
   });
 });

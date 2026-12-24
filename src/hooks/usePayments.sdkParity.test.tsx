@@ -1,0 +1,257 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * اختبارات تطابق معاملات الاستعلام الفعلية عبر عميل Supabase الحقيقي (Issues #29 و#31).
+ *
+ * تستعمل `createClient` الفعلي مع `fetch` مزيّف عند حد الشبكة للتحقّق من صيغة طلبات
+ * PostgREST على السلك بين `GET` و`HEAD` ومعالجة استجابة HTTP 416.
+ */
+import { act } from "react";
+import { createClient } from "@supabase/supabase-js";
+import { QueryClient, QueryClientProvider, type UseQueryResult } from "@tanstack/react-query";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { PaymentListParams, PaymentWithTenant } from "@/hooks/usePayments";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type RecordedRequest = {
+  method: string;
+  url: URL;
+  prefer: string | null;
+};
+
+type StubHandler = (req: RecordedRequest) => Response;
+
+const mocks = vi.hoisted(() => ({
+  requests: [] as RecordedRequest[],
+  handler: null as StubHandler | null,
+}));
+
+/** ينفّذ `fetch` عند حد الشبكة ويسجّل الطلب الفعلي الصادر من SDK. */
+const stubFetch: typeof fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input.toString());
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined),
+  );
+  const req: RecordedRequest = { method, url, prefer: headers.get("prefer") };
+  mocks.requests.push(req);
+  if (!mocks.handler) {
+    throw new Error(`No stub fetch handler for ${method} ${url.pathname}`);
+  }
+  return mocks.handler(req);
+};
+
+const testSupabase = createClient("https://example.supabase.co", "test-anon-key", {
+  global: { fetch: stubFetch },
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: testSupabase,
+}));
+
+const { usePayments } = await import("@/hooks/usePayments");
+
+const TENANT_A = "aaaa1111-1111-4111-8111-111111111111";
+const TENANT_B = "bbbb2222-2222-4222-8222-222222222222";
+const PAGING_PARAMS = new Set(["select", "order", "offset", "limit"]);
+
+type PaymentsResult = UseQueryResult<{ items: PaymentWithTenant[]; count: number }>;
+
+let container: HTMLDivElement;
+let root: Root;
+let queryClient: QueryClient;
+
+/** يبني استجابة JSON صالحة مع رؤوس مخصّصة لطلبات PostgREST. */
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(body === null ? null : JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+/** يستخرج معاملات التصفية فقط مرتّبةً للمقارنة الكاملة بين `GET` و`HEAD`. */
+function extractFilterParams(url: URL): Array<[string, string]> {
+  return [...url.searchParams.entries()]
+    .filter(([key]) => !PAGING_PARAMS.has(key))
+    .sort(([aKey, aVal], [bKey, bVal]) => aKey.localeCompare(bKey) || aVal.localeCompare(bVal));
+}
+
+/** يركّب الخطّاف `usePayments` داخل `QueryClient` حقيقي وينتظر استقرار حالته. */
+async function runUsePayments(params: PaymentListParams): Promise<PaymentsResult> {
+  let latest!: PaymentsResult;
+
+  /** مكوّن اختبار يلتقط آخر نتيجة يُعيدها الخطّاف. */
+  function Probe() {
+    latest = usePayments(params, true);
+    return null;
+  }
+
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+  });
+  for (let i = 0; i < 4; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+  return latest;
+}
+
+/** يبني صف دفعة صالحاً لاختبارات سلك SDK الحقيقي. */
+function makePaymentRow(): Record<string, unknown> {
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    code: "PAY-101",
+    tenant_id: TENANT_A,
+    amount: 250,
+    method: "knet",
+    status: "confirmed",
+    payment_date: "2026-12-01",
+    reference: "REF-101",
+    currency: "KWD",
+    account_type: null,
+    attachment_path: null,
+    company_id: null,
+    created_at: "2026-12-01T10:00:00.000Z",
+    created_by: null,
+    note: null,
+    payment_request_id: null,
+    reversed_by_payment_id: null,
+    source_deposit_id: null,
+    source_partial_payment_id: null,
+    unit_id: null,
+    updated_at: "2026-12-01T10:00:00.000Z",
+  };
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mocks.requests = [];
+  mocks.handler = null;
+});
+
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  queryClient.clear();
+  container?.remove();
+  container = undefined as unknown as HTMLDivElement;
+  document.body.replaceChildren();
+  mocks.requests = [];
+  mocks.handler = null;
+});
+
+describe("usePayments real Supabase SDK wire parity (Issues #29, #31)", () => {
+  // Issue #31: verifies GET and follow-up HEAD emit identical filter params via real PostgREST SDK.
+  it("preserves full query filter parity between GET and HEAD on PGRST103", async () => {
+    mocks.handler = (req) => {
+      if (req.url.pathname === "/rest/v1/tenants") {
+        return jsonResponse([{ id: TENANT_A }, { id: TENANT_B }]);
+      }
+      if (req.method === "HEAD") {
+        return jsonResponse(null, 200, { "content-range": "*/80" });
+      }
+      return jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416);
+    };
+
+    const result = await runUsePayments({
+      tenantId: TENANT_A,
+      status: "confirmed",
+      method: "knet",
+      dateFrom: "2026-01-01",
+      dateTo: "2026-12-31",
+      amountMin: 0,
+      amountMax: 0,
+      search: "PAY",
+      page: 2,
+      pageSize: 100,
+    });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [], count: 80 });
+
+    const paymentGet = mocks.requests.find(
+      (req) => req.url.pathname === "/rest/v1/payments" && req.method === "GET",
+    );
+    const paymentHead = mocks.requests.find(
+      (req) => req.url.pathname === "/rest/v1/payments" && req.method === "HEAD",
+    );
+    expect(paymentGet).toBeDefined();
+    expect(paymentHead).toBeDefined();
+    expect(extractFilterParams(paymentHead!.url)).toEqual(extractFilterParams(paymentGet!.url));
+    expect(paymentHead!.url.searchParams.getAll("amount")).toEqual(["gte.0", "lte.0"]);
+    expect(paymentHead!.url.searchParams.get("or")).toContain(
+      `tenant_id.in.(${TENANT_A},${TENANT_B})`,
+    );
+    expect(paymentHead!.prefer).toContain("count=exact");
+  });
+
+  // Issue #31: HTTP 416 without PGRST103 code must still recover count via httpStatus === 416.
+  it("recovers exact count when HTTP 416 omits PGRST103 error code", async () => {
+    mocks.handler = (req) => {
+      if (req.method === "HEAD") {
+        return jsonResponse(null, 200, { "content-range": "*/80" });
+      }
+      return jsonResponse({ message: "Range Not Satisfiable" }, 416);
+    };
+
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [], count: 80 });
+  });
+
+  // Issue #29: real SDK retry path when HEAD reports Content-Range: */101 on page 2.
+  it("retries ranged GET and hydrates tenant when real SDK HEAD reports count 101", async () => {
+    const paymentRow = makePaymentRow();
+    const tenantRow = { id: TENANT_A, code: "TEN-001", name: "شركة النور" };
+    let paymentGetCount = 0;
+
+    mocks.handler = (req) => {
+      if (req.url.pathname === "/rest/v1/tenants") {
+        return jsonResponse([tenantRow]);
+      }
+      if (req.method === "HEAD") {
+        return jsonResponse(null, 200, { "content-range": "*/101" });
+      }
+      paymentGetCount += 1;
+      if (paymentGetCount === 1) {
+        return jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416);
+      }
+      return jsonResponse([paymentRow], 200, { "content-range": "100-100/101" });
+    };
+
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({
+      items: [{ ...paymentRow, tenant: tenantRow }],
+      count: 101,
+    });
+  });
+
+  // Issue #29: missing Content-Range header on HEAD yields count: null and must reject.
+  it("rejects when real SDK HEAD response omits Content-Range header", async () => {
+    mocks.handler = (req) => {
+      if (req.method === "HEAD") {
+        return jsonResponse(null, 200);
+      }
+      return jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416);
+    };
+
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 });
+
+    expect(result.isError).toBe(true);
+    expect(result.data).toBeUndefined();
+  });
+});

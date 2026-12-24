@@ -101,14 +101,24 @@ function applyPaymentListFilters(
 }
 
 /**
- * يقرأ صفحات المدفوعات مع استعادة العدد الدقيق عند خطأ النطاق `PGRST103` بعد الصفحة الأولى.
+ * يقرأ صفحات المدفوعات مع استعادة العدد الدقيق عند خطأ النطاق بعد الصفحة الأولى.
  *
- * `@supabase/postgrest-js` raises `PGRST103` (HTTP 416) when the requested
- * range starts past the last row, and on that non-OK response it omits
- * `Content-Range`, leaving `count` null. Page 1 and every other error still
- * reject normally; only a page > 1 range miss falls back to a `head` count
- * with the same filters, resolving to an empty page so the caller can move
- * back to the now-last page and evict stale cached rows.
+ * عند طلب نطاق يبدأ بعد آخر صف، يعيد PostgREST الخطأ `PGRST103` (HTTP 416).
+ * الحزمة `@supabase/postgrest-js` تُرجع `{ error, status }` ولا ترمي استثناءً،
+ * ولا تقرأ `count` من `Content-Range` إلا في الاستجابات الناجحة (`res.ok`)،
+ * فيبقى `count` فارغًا في هذه الحالة (`processResponse` in PostgrestBuilder.ts).
+ * يُعالَج الخطأ عند `page > 1` سواء جاء `error.code === "PGRST103"` أو
+ * `status === 416` بدون الرمز. بعدها يُجرى استعلام `head` بنفس المرشحات:
+ * - إن كان `exactCount` غير صالح أو مفقودًا: يُرفض الطلب بالخطأ الأصلي.
+ * - إن كان `from >= exactCount`: يُرجع `{ items: [], count: exactCount }`.
+ * - إن كان `exactCount > from`: يُعاد `GET` النطاقي مرة واحدة فقط، ويُرفض
+ *   الطلب إن فشلت المحاولة أو عادت فارغة بينما `resolvedCount > from`.
+ *
+ * `@supabase/postgrest-js` returns `{ error, status }` without throwing and
+ * only parses `Content-Range` into `count` when the response is OK. A
+ * non-OK 416 therefore leaves `count` null; we never coerce that to 0, since
+ * an empty page with a wrong count would hide real rows. Page 1 and every
+ * other error reject normally.
  */
 export function usePayments(params: PaymentListParams = {}, enabled = true) {
   const {
@@ -158,45 +168,64 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         status,
         tenantId,
       };
-      const query = applyPaymentListFilters(
-        selectPayments()
-          // Order by entry time, not accounting date. `set_invoice_paid` backdates
-          // payment_date into the invoice's own period (migration 23), so a payment
-          // recorded today can carry a months-old date and never surface on page 1 —
-          // which reads as "marking the invoice paid created nothing".
-          // The id tiebreaker keeps LIMIT/OFFSET paging stable: without a unique
-          // second key, rows sharing a timestamp may be ordered differently per
-          // request and a row can land on no page at all.
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(from, from + pageSize - 1),
-        filters,
-      );
-      const { data, error, count, status: httpStatus } = await query;
+      /**
+       * يبني استعلام الصفحة النطاقي بالمرشحات والترتيب نفسها.
+       *
+       * Shared by the first `GET` and the single recovery retry so the
+       * filter/order/range chain is never duplicated.
+       */
+      const buildRangeQuery = () =>
+        applyPaymentListFilters(
+          selectPayments()
+            // Order by entry time, not accounting date. `set_invoice_paid` backdates
+            // payment_date into the invoice's own period (migration 23), so a payment
+            // recorded today can carry a months-old date and never surface on page 1 —
+            // which reads as "marking the invoice paid created nothing".
+            // The id tiebreaker keeps LIMIT/OFFSET paging stable: without a unique
+            // second key, rows sharing a timestamp may be ordered differently per
+            // request and a row can land on no page at all.
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .range(from, from + pageSize - 1),
+          filters,
+        );
+      const { data, error, count, status: httpStatus } = await buildRangeQuery();
+      let paymentRows = data ?? [];
+      let totalCount = count;
       if (error) {
-        if (page > 1 && (error.code === "PGRST103" || httpStatus === 416)) {
-          const countQuery = applyPaymentListFilters(
-            supabase.from("payments").select("*", { count: "exact", head: true }),
-            filters,
-          );
-          const { error: countError, count: exactCount } = await countQuery;
-          if (countError) throw countError;
-          return { items: [] as PaymentWithTenant[], count: exactCount ?? 0 };
+        if (!(page > 1 && (error.code === "PGRST103" || httpStatus === 416))) throw error;
+        const countQuery = applyPaymentListFilters(
+          supabase.from("payments").select("*", { count: "exact", head: true }),
+          filters,
+        );
+        const { error: countError, count: exactCount } = await countQuery;
+        if (countError) throw countError;
+        if (typeof exactCount !== "number" || !Number.isInteger(exactCount) || exactCount < 0) {
+          throw error;
         }
-        throw error;
+        if (from >= exactCount) return { items: [] as PaymentWithTenant[], count: exactCount };
+        const retry = await buildRangeQuery();
+        if (retry.error) throw retry.error;
+        const resolvedCount =
+          typeof retry.count === "number" && Number.isInteger(retry.count) && retry.count >= 0
+            ? retry.count
+            : exactCount;
+        if (retry.data.length === 0 && resolvedCount > from) throw error;
+        paymentRows = retry.data;
+        totalCount = resolvedCount;
       }
-      const tenantIds = [...new Set(data.map((payment) => payment.tenant_id))];
+      const tenantIds = [...new Set(paymentRows.map((payment) => payment.tenant_id))];
       const tenantResult = tenantIds.length
         ? await supabase.from("tenants").select("*").in("id", tenantIds)
         : { data: [] as Tables<"tenants">[], error: null };
       if (tenantResult.error) throw tenantResult.error;
       const tenants = new Map(tenantResult.data.map((tenant) => [tenant.id, tenant]));
       return {
-        items: data.map((payment) => ({
+        items: paymentRows.map((payment) => ({
           ...payment,
           tenant: tenants.get(payment.tenant_id) ?? null,
         })) as PaymentWithTenant[],
-        count: count ?? 0,
+        count: totalCount ?? 0,
       };
     },
   });

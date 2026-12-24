@@ -218,7 +218,7 @@ function PropertiesPage() {
     navigate({ to: "/admin/properties/$id", params: { id: property.id } });
   }
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.PROPERTIES_READ))
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   const statusOptions = ["active", "inactive", "archived"].map((value) => ({

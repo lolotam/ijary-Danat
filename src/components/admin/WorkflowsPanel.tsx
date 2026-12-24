@@ -52,7 +52,7 @@ export function WorkflowsPanel({
     if (templatesByCode) return templatesByCode;
     return new Map((ownTemplates.data ?? []).map((row) => [row.code, row]));
   }, [ownTemplates.data, templatesByCode]);
-  const jobs = useCronJobs(!permissions.isLoading && canManage);
+  const jobs = useCronJobs(!permissions.isPending && canManage);
   const setActive = useSetCronJobActive();
   const [filter, setFilter] = useState<WorkflowFilter>("all");
   const [addOpen, setAddOpen] = useState(false);
@@ -97,7 +97,7 @@ export function WorkflowsPanel({
     return scheduled.length > 0 && scheduled.every((job) => !job.last_run_at);
   }, [rows]);
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!canManage) {
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   }

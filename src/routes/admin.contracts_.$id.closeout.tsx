@@ -246,7 +246,7 @@ function CloseoutWizard() {
     [t],
   );
 
-  if (permissions.isLoading) {
+  if (permissions.isPending) {
     return <p className="p-6 text-sm text-muted-foreground">{t("common.loading")}</p>;
   }
   if (!canCloseOut) {

@@ -64,7 +64,7 @@ function countsLine(t: (key: string) => string, counts: JobNoticeCounts): string
 export function NoticesBell() {
   const { t, locale } = useI18n();
   const permissions = usePermissions();
-  const enabled = !permissions.isLoading && permissions.isStaff;
+  const enabled = !permissions.isPending && permissions.isStaff;
   const noticesQuery = useNotices(enabled);
   const markRead = useMarkNoticeRead();
 

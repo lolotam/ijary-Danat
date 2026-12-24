@@ -227,7 +227,7 @@ function AuditLogPage() {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filters, setFilters] = useState<AuditLogFilters>({ result: "all" });
-  const auditQuery = useAuditLogs(page, pageSize, filters, !permissions.isLoading && canRead);
+  const auditQuery = useAuditLogs(page, pageSize, filters, !permissions.isPending && canRead);
 
   function updateFilter<Key extends keyof AuditLogFilters>(key: Key, value: AuditLogFilters[Key]) {
     setPage(1);
@@ -239,9 +239,9 @@ function AuditLogPage() {
     setFilters({ result: "all" });
   }
 
-  if (permissions.isLoading)
-    return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   if (permissions.error) return <p className="text-sm text-destructive">{t("common.error")}</p>;
+  if (permissions.isPending)
+    return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   if (!canRead) return <p className="text-sm text-destructive">{t("common.notAuthorized")}</p>;
 
   const rows = auditQuery.data?.rows ?? [];

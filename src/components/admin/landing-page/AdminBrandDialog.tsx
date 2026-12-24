@@ -86,7 +86,7 @@ export function AdminShopsSection() {
   const { t } = useI18n();
   const permissions = usePermissions();
   const canView =
-    !permissions.isLoading &&
+    !permissions.isPending &&
     permissions.canAny([PERMISSIONS.LANDING_PAGE_READ, PERMISSIONS.LANDING_PAGE_UPDATE]);
   const canUploadLandingImages = permissions.can(PERMISSIONS.LANDING_PAGE_UPDATE);
   const landingUploadHint = canUploadLandingImages

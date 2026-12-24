@@ -23,7 +23,7 @@ function BackupSettingsPage() {
   const permissions = usePermissions();
   const backupList = useBackupList();
 
-  if (permissions.isLoading)
+  if (permissions.isPending)
     return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.SETTINGS_BACKUP))
     return <p className="text-sm text-destructive">{t("common.notAuthorized")}</p>;

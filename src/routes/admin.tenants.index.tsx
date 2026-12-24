@@ -273,7 +273,7 @@ function TenantsPage() {
           .replace("{total}", String(tenants.data?.count ?? 0))
       : null;
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.TENANTS_READ))
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
 

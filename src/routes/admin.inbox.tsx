@@ -108,7 +108,7 @@ function InboxPage() {
     });
   };
   const inboxPageSize = 20;
-  const staffEnabled = !permissions.isLoading && permissions.isStaff;
+  const staffEnabled = !permissions.isPending && permissions.isStaff;
   const canReadLeads = staffEnabled && permissions.can(PERMISSIONS.LANDING_PAGE_LEASING_READ);
   const canManageLeads = permissions.can(PERMISSIONS.LANDING_PAGE_LEASING_UPDATE);
   const canDeleteGmail = permissions.can(PERMISSIONS.INBOX_MANAGE);
@@ -178,7 +178,7 @@ function InboxPage() {
     return ids.length > 0 && ids.every((id) => selectedInquiryIds.has(id));
   }, [inquiries.data?.items, selectedInquiryIds]);
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.isStaff) return <p className="text-destructive">{t("common.notAuthorized")}</p>;
 
   async function openAttachment(path: string) {

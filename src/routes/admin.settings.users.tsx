@@ -93,11 +93,11 @@ function UsersPage() {
   // tenant-scope user once (below) and filters locally — see useAllTenantUsers.
   const usersQuery = useUsersWithRoles(
     { page, pageSize, search: debouncedSearch, scope: "managerial" },
-    !permissions.isLoading && canRead && tab === "managerial",
+    !permissions.isPending && canRead && tab === "managerial",
   );
   // Only on its own tab: it pages through every tenant account.
   const tenantUsersQuery = useAllTenantUsers(
-    !permissions.isLoading && canRead && tab === "tenants",
+    !permissions.isPending && canRead && tab === "tenants",
   );
   const grantRole = useGrantRole();
   const revokeRole = useRevokeRole();
@@ -106,7 +106,7 @@ function UsersPage() {
   // Every tenant, not just those with an active contract: this list resolves
   // names for users already linked, including tenants whose contract has ended.
   const allTenantsQuery = useTenants({ pageSize: 1000 }, canRead);
-  const userTenantsQuery = useUserTenants(!permissions.isLoading && canRead);
+  const userTenantsQuery = useUserTenants(!permissions.isPending && canRead);
   const tenantNames = useMemo(
     () =>
       new Map(
@@ -297,9 +297,9 @@ function UsersPage() {
     }
   }
 
-  if (permissions.isLoading)
-    return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   if (permissions.error) return <p className="text-sm text-destructive">{t("common.error")}</p>;
+  if (permissions.isPending)
+    return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   if (!canRead) return <p className="text-sm text-destructive">{t("common.notAuthorized")}</p>;
 
   return (

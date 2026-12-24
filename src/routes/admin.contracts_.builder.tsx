@@ -49,7 +49,7 @@ function ContractBuilderPage() {
   const permissions = usePermissions();
   const { t } = useI18n();
   const { contract } = Route.useSearch();
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.CONTRACTS_READ))
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   return <ContractBuilderEditor key={contract ?? "blank"} contractId={contract ?? null} />;

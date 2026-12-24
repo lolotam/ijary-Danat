@@ -27,7 +27,7 @@ export function CardsControlPage() {
   const { isCardVisible, error } = useCardVisibility();
   const setVisibility = useSetCardVisibility();
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.COMPANY_UPDATE)) {
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   }

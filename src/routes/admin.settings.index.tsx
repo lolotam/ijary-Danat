@@ -34,7 +34,7 @@ function CompanySettingsPage() {
   const { t, locale } = useI18n();
   const permissions = usePermissions();
   const canUpdate = permissions.can(PERMISSIONS.COMPANY_UPDATE);
-  const companyQuery = useCompany(!permissions.isLoading && canUpdate);
+  const companyQuery = useCompany(!permissions.isPending && canUpdate);
   const updateCompany = useUpdateCompany();
   const [exportingPdf, setExportingPdf] = useState(false);
 
@@ -60,9 +60,9 @@ function CompanySettingsPage() {
     form.reset(companyFormValues(company));
   }, [companyQuery.data, form]);
 
-  if (permissions.isLoading)
-    return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   if (permissions.error) return <p className="text-sm text-destructive">{t("common.error")}</p>;
+  if (permissions.isPending)
+    return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   if (!canUpdate) return <p className="text-sm text-destructive">{t("common.notAuthorized")}</p>;
   if (companyQuery.isLoading)
     return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;

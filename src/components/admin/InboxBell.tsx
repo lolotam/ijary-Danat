@@ -46,7 +46,7 @@ interface UnreadEntry {
 export function InboxBell() {
   const { t, locale } = useI18n();
   const permissions = usePermissions();
-  const enabled = !permissions.isLoading && permissions.isStaff;
+  const enabled = !permissions.isPending && permissions.isStaff;
   const messages = useTenantMessages({ page: 1, pageSize: DROPDOWN_LIMIT, status: "new" }, enabled);
   const inquiries = useContactInquiries(
     { page: 1, pageSize: DROPDOWN_LIMIT, status: "new" },

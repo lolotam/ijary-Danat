@@ -53,7 +53,7 @@ export function IntegrationsPage() {
   const showWhatsapp =
     visibility.isVisible("whatsapp_evolution") || visibility.isVisible("whatsapp_cloud_api");
 
-  const connection = useGmailConnection(!permissions.isLoading && canManage && showGmail);
+  const connection = useGmailConnection(!permissions.isPending && canManage && showGmail);
   const connect = useConnectGmail();
   const disconnect = useDisconnectGmail();
   const runGmailSync = useRunGmailSync();
@@ -66,7 +66,7 @@ export function IntegrationsPage() {
     navigate({ search: {}, replace: true });
   }, [callbackStatus, navigate, t]);
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!canManage) {
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   }
@@ -202,7 +202,7 @@ export function IntegrationsPage() {
 
       {showPayments ? <PaymentGatewayCard /> : null}
       {showWhatsapp ? (
-        <WhatsAppCard enabled={!permissions.isLoading && canManage} dateFormatter={dateFormatter} />
+        <WhatsAppCard enabled={!permissions.isPending && canManage} dateFormatter={dateFormatter} />
       ) : null}
     </div>
   );

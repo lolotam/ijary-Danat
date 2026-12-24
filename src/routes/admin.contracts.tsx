@@ -293,7 +293,7 @@ function ContractsPage() {
           .replace("{total}", String(contracts.data?.count ?? 0))
       : null;
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.CONTRACTS_READ))
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
 

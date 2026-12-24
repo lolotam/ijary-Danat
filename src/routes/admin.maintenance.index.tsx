@@ -214,7 +214,7 @@ function MaintenancePage() {
       showError(t("phase2.deleteError"), error);
     }
   }
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.MAINTENANCE_READ))
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   const propertyName = new Map(

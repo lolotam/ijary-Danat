@@ -42,7 +42,7 @@ function AdminLandingPageSettings() {
   // what the landing tables AND the landing bucket check (migration 230), so
   // saving and uploading share one grant.
   const canView =
-    !permissions.isLoading &&
+    !permissions.isPending &&
     permissions.canAny([PERMISSIONS.LANDING_PAGE_READ, PERMISSIONS.LANDING_PAGE_UPDATE]);
   const canEdit = permissions.can(PERMISSIONS.LANDING_PAGE_UPDATE);
   const canUploadLandingImages = canEdit;
@@ -60,7 +60,7 @@ function AdminLandingPageSettings() {
   const company = useCompany(canView);
   const updateCompany = useUpdateCompany();
 
-  if (permissions.isLoading) {
+  if (permissions.isPending) {
     return <div className="text-sm text-muted-foreground p-6">{t("common.loading")}</div>;
   }
   if (!canView) {

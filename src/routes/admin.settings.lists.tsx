@@ -27,7 +27,7 @@ function ListsPage() {
     : lists.data?.filter((list) => list.code !== "expense_categories");
   const selectedList = visibleLists?.find((list) => list.id === selectedListId) ?? null;
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.SETTINGS_LISTS)) {
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   }

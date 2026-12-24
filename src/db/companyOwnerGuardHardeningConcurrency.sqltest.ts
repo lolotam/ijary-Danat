@@ -473,7 +473,8 @@ describe("358_company_owner_guard_hardening: PG 17 two-connection concurrency (P
     });
   });
 
-  test("5c: platform_delete_company_user lock order makes concurrent user_roles tenant DELETE fail fast with 55P03 (no 40P01 deadlock)", async () => {
+  // Full `platform_delete_company_user` interleaving is covered by test `5d` in `companyOwnerGuardHardeningOracles.sqltest.ts`.
+  test("5c: mid-window profiles FOR UPDATE lock before auth.users cascade makes concurrent user_roles tenant DELETE fail fast with 55P03 (no 40P01 deadlock)", async () => {
     await withCommittedFixture(async (fx, c1, c2) => {
       await c1.query("begin");
       await actAsSuperuser(c1);

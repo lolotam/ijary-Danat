@@ -3,10 +3,11 @@
 --
 -- What this migration does (safe to apply on top of already-applied migration 357):
 -- 1. Replaces `public.tg_user_tenants_protect_company_owner()` with a
---    `security definer` version that resolves the caller exactly like
---    `public.current_company_id()` (migration 342): the `role` GUC wins,
---    then the JWT `role` claim, then `session_user` — never `current_user`,
---    which is the owner inside a definer and would make the check dead.
+--    `security definer` version that uses the same role-GUC-then-JWT-role
+--    precedence as `public.current_company_id()` (migration 342), falling
+--    back to `session_user` (where 342 falls back to `auth.role()`) — never
+--    `current_user`, which is the owner inside a definer and would make the
+--    check dead.
 --    OR-ing the GUC with the claim (an earlier draft) misclassified
 --    maintenance sessions carrying a leftover `company_service` claim as
 --    API callers while `current_company_id()` still saw `postgres`, and
@@ -28,9 +29,13 @@
 --    the RLS policies check — `users.assign_tenants` for `user_tenants`,
 --    and for `user_roles` the full `user_roles_insert_permitted` shape
 --    (`users.update`, plus `has_role(..., 'admin')` when the new row grants
---    `'admin'`): a `BEFORE INSERT` trigger runs before RLS `WITH CHECK`, so
---    callers without the grant return `new` and take the RLS denial instead
---    of an owner oracle.
+--    `'admin'`). The gate itself introduces no owner or existence oracle:
+--    unpermitted inserts `return new` and fall through to RLS
+--    `WITH CHECK`. The pre-existing `company_staff_limit_user_role` trigger
+--    (migration 323) fires earlier alphabetically on `user_roles` and can
+--    still raise `LIMIT_STAFF` before RLS when a company is at
+--    `max_staff_users` (tracked in
+--    https://github.com/lolotam/ijary-Danat/issues/33).
 -- 3. Adds `public.tg_user_roles_protect_owner_tenant_role()` with the
 --    same definer shape, guarding grant/change/revoke of the `tenant` role
 --    for the primary owner, and serializing every `tenant`-role removal
@@ -86,8 +91,10 @@ set local lock_timeout = '5s';
 -- `security definer` so the `profiles` lookup cannot be blinded by caller
 -- RLS (the 357 fail-open: `users.assign_tenants` without `users.read` sees
 -- no owner row through `profiles_select_own_or_admin`). Caller resolution
--- mirrors `public.current_company_id()` (`role` GUC, then JWT `role`, then
--- `session_user`) so the guard and the company context can never disagree.
+-- uses the same role-GUC-then-JWT-role precedence as
+-- `public.current_company_id()` (migration 342), falling back to
+-- `session_user` (where 342 falls back to `auth.role()`), so the guard and
+-- the company context can never disagree.
 -- The affected profile rows are locked `FOR NO KEY UPDATE NOWAIT` before
 -- the flag is re-read, so a concurrent `platform_set_company_owner` either
 -- commits first (write is then refused) or the write fails fast with
@@ -101,10 +108,11 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  -- Resolve the effective role exactly like `public.current_company_id()`
-  -- (migration 342): the `role` GUC wins, then the JWT `role` claim, then
-  -- `session_user` — never `current_user`, which inside `security definer`
-  -- is always the function owner and would make the check dead. OR-ing the
+  -- Use the same role-GUC-then-JWT-role precedence as
+  -- `public.current_company_id()` (migration 342), falling back to
+  -- `session_user` (where 342 falls back to `auth.role()`) — never
+  -- `current_user`, which inside `security definer` is always the function
+  -- owner and would make the check dead. OR-ing the
   -- GUC with the claim (an earlier draft) misclassified a maintenance
   -- session carrying only a leftover `company_service` claim as an API
   -- caller while `current_company_id()` still saw `postgres` and returned
@@ -212,14 +220,24 @@ begin
         end if;
       end loop;
     end if;
-  elsif v_eff_role = 'company_service' and tg_op in ('DELETE', 'UPDATE') then
-    -- Server functions enforce their own owner guards; lock the profile so
-    -- this delete/update cannot race an in-flight ownership transfer.
-    perform 1
-      from public.profiles p
-     where p.company_id = v_company_id
-       and p.id = old.user_id
-       for no key update nowait;
+  elsif v_eff_role = 'company_service' then
+    -- Server functions enforce their own owner guards; lock every affected
+    -- profile in deterministic `order by p.id` so inserts, deletes, and
+    -- reassignments cannot race an in-flight ownership transfer.
+    if tg_op in ('INSERT', 'UPDATE') then
+      v_lock_ids := array_append(v_lock_ids, new.user_id);
+    end if;
+    if tg_op in ('DELETE', 'UPDATE') then
+      v_lock_ids := array_append(v_lock_ids, old.user_id);
+    end if;
+    if cardinality(v_lock_ids) > 0 then
+      perform 1
+        from public.profiles p
+       where p.company_id = v_company_id
+         and p.id = any(v_lock_ids)
+       order by p.id
+         for no key update nowait;
+    end if;
   end if;
 
   return case when tg_op = 'DELETE' then old else new end;
@@ -249,9 +267,10 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  -- Same `v_eff_role` resolution as the `user_tenants` guard and as
-  -- `public.current_company_id()`: the `role` GUC wins, then the JWT `role`
-  -- claim, then `session_user`; malformed token JSON raises here.
+  -- Same `v_eff_role` resolution as the `user_tenants` guard: the same
+  -- role-GUC-then-JWT-role precedence as `public.current_company_id()`
+  -- (migration 342), falling back to `session_user`; malformed token JSON
+  -- raises here.
   v_jwt_role text := coalesce(
     nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role',
     ''
@@ -303,11 +322,15 @@ begin
   if v_eff_role = 'authenticated' then
     v_uid := (select auth.uid());
 
-    -- Same owner-oracle gate as `user_tenants`, mirroring the full
+    -- Same gate shape as `user_tenants`, mirroring the full
     -- `user_roles_insert_permitted` RLS policy: `users.update`, plus the
     -- admin-only rule for granting `'admin'`. It must precede the parent
     -- check below so every shape the policy rejects yields the same RLS
-    -- denial (no exists/not-exists probe oracle).
+    -- denial — this gate itself introduces no owner or existence oracle.
+    -- The pre-existing `company_staff_limit_user_role` trigger (migration
+    -- 323) fires earlier alphabetically and can still raise `LIMIT_STAFF`
+    -- at `max_staff_users` (tracked in
+    -- https://github.com/lolotam/ijary-Danat/issues/33).
     if tg_op = 'INSERT'
        and (
          not public.has_permission(v_uid, 'users.update')

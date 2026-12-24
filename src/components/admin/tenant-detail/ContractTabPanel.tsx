@@ -40,20 +40,23 @@ import { contractPaymentSortValue } from "@/lib/adminTableSortValues";
 import { contractStateTone, paymentStatusTone } from "@/lib/statusTone";
 
 /**
- * One contract: its lease facts, then its own invoices, payments, record and
- * documents.
+ * يعرض تفاصيل عقد واحد: بيانات إيجاره وفواتيره ومدفوعاته وسجله ومستنداته.
  *
  * Everything here is scoped to this contract, which is the whole point — the
- * tenant-wide totals live on the Current Lease tab beside it.
+ * tenant-wide totals live on the Current Lease tab beside it. Payment rows stay
+ * hidden unless the caller still grants payment read access, because the query
+ * cache can hold rows from an earlier authorized view.
  */
 export function ContractTabPanel({
   contract,
   tenant,
   companyId,
+  canReadPayments,
 }: {
   contract: Contract;
   tenant: Tenant;
   companyId: string | null;
+  canReadPayments: boolean;
 }) {
   const { t, locale } = useI18n();
   const permissions = usePermissions();
@@ -73,7 +76,8 @@ export function ContractTabPanel({
     { contractId: contract.id, fetchAll: true },
     permissions.can(PERMISSIONS.INVOICES_READ),
   );
-  const payments = useContractPayments(contract.id, permissions.can(PERMISSIONS.PAYMENTS_READ));
+  const payments = useContractPayments(contract.id, canReadPayments);
+  const visiblePayments = canReadPayments ? (payments.data ?? []) : [];
 
   // The contract payments tab is intentionally not paginated (see
   // useContractPayments): every allocation must stay in view so a derived
@@ -82,7 +86,7 @@ export function ContractTabPanel({
     sort,
     toggle,
     sorted: sortedPayments,
-  } = useTableSort(payments.data ?? [], contractPaymentSortValue);
+  } = useTableSort(visiblePayments, contractPaymentSortValue);
 
   return (
     <div className="space-y-4">
@@ -176,9 +180,9 @@ export function ContractTabPanel({
         <TabsContent value="payments">
           <div className="overflow-hidden rounded-xl border bg-card">
             <TableState
-              loading={payments.isLoading}
-              error={Boolean(payments.error)}
-              empty={!payments.data?.length}
+              loading={canReadPayments && payments.isLoading}
+              error={canReadPayments && Boolean(payments.error)}
+              empty={!visiblePayments.length}
             >
               <Table>
                 <TableHeader>

@@ -21,6 +21,13 @@ export function RenterPaidTotalCard({
 }) {
   const { t, locale } = useI18n();
 
+  /**
+   * يعيد تحميل ملخص مدفوعات المستأجر بعد فشل قراءته؛ إعادة القراءة لا تغيّر أي بيانات مالية.
+   */
+  function retrySummary() {
+    void summary.refetch();
+  }
+
   if (!canReadPayments) {
     return <p className="text-2xl font-semibold">{formatKwd(0, locale)}</p>;
   }
@@ -28,13 +35,7 @@ export function RenterPaidTotalCard({
     return (
       <div className="space-y-2">
         <p className="text-base text-destructive">{t("common.error")}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            void summary.refetch();
-          }}
-        >
+        <Button variant="outline" size="sm" onClick={retrySummary}>
           {t("common.retry")}
         </Button>
       </div>

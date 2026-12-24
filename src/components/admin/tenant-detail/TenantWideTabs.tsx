@@ -48,15 +48,13 @@ export interface TenantDetailTabsProps {
 }
 
 /**
- * يعرض الوضع الكامل للمستأجر في مكان واحد: الفواتير والدفعات والعقود والمستندات.
+ * يعرض الوضع الكامل للمستأجر في مكان واحد: الفواتير والدفعات المقسّمة إلى صفحات والعقود والمستندات.
  *
- * The tenant's whole position in one place — every invoice, payment, contract
- * and document across all of their contracts combined.
- *
- * This is what the page showed before contracts got their own tabs, kept
- * intact: the per-contract tabs answer "what happened on this lease", and this
- * one answers "what does this tenant owe us in total", which no single contract
- * tab can.
+ * The tenant's combined view — invoices, paged payments, contracts and documents
+ * across all of their contracts. The per-contract tabs answer "what happened on
+ * this lease", and this one answers "what does this tenant owe us in total",
+ * which no single contract tab can. Payments are split into pages of 100 here
+ * because the tenant-wide ledger can run far longer than one contract's.
  */
 export function TenantWideTabs({
   tenantId,

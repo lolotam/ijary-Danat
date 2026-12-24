@@ -159,7 +159,12 @@ export function TenantContractTabs({
 
       {orderedContracts.map((contract) => (
         <TabsContent key={contract.id} value={contract.id}>
-          <ContractTabPanel contract={contract} tenant={tenant} companyId={companyId} />
+          <ContractTabPanel
+            contract={contract}
+            tenant={tenant}
+            companyId={companyId}
+            canReadPayments={canReadPayments}
+          />
         </TabsContent>
       ))}
       <TabsContent value={ALL_PAYMENTS_TAB}>

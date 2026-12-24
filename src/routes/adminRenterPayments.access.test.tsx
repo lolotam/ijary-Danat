@@ -32,6 +32,10 @@ const mocks = vi.hoisted(() => ({
   },
   usePaymentsSummary: vi.fn(),
   usePayments: vi.fn(),
+  useRealPaymentHooks: false,
+  supabaseFrom: vi.fn(),
+  supabaseRpc: vi.fn(),
+  contracts: [] as Record<string, unknown>[],
   cachedSummary: {
     full: { count: 2, total: 750 },
     partial: { count: 0, total: 0 },
@@ -95,6 +99,7 @@ vi.mock("@/hooks/usePermissions", () => ({
     canAny: (codes: readonly string[]) =>
       codes.some((code) => mocks.permissionsState.allowed.has(code)),
     isLoading: mocks.permissionsState.isLoading,
+    isPending: mocks.permissionsState.isLoading,
     error: mocks.permissionsState.error,
     retry: mocks.permissionsRetry,
   }),
@@ -133,7 +138,7 @@ vi.mock("@/hooks/useLinkedBrand", () => ({
   brandForSelectedContract: () => null,
 }));
 vi.mock("@/hooks/useContracts", () => ({
-  useContracts: () => okQuery({ items: [], count: 0 }),
+  useContracts: () => okQuery({ items: mocks.contracts, count: mocks.contracts.length }),
   useContractUnits: () => okQuery([]),
   useConcessions: () => okQuery([]),
 }));
@@ -142,13 +147,36 @@ vi.mock("@/hooks/useInvoices", () => ({ useInvoices: () => okQuery({ items: [], 
 vi.mock("@/hooks/useInvoiceDiscounts", () => ({
   useInvoiceDiscounts: () => okQuery(new Map()),
 }));
-vi.mock("@/hooks/usePaymentsSummary", () => ({
-  usePaymentsSummary: (...args: unknown[]) => mocks.usePaymentsSummary(...args),
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    from: (table: string) => mocks.supabaseFrom(table),
+    rpc: (...args: unknown[]) => mocks.supabaseRpc(...args),
+  },
 }));
-vi.mock("@/hooks/usePayments", () => ({
-  usePayments: (...args: unknown[]) => mocks.usePayments(...args),
-  useCreateManualPayment: () => ({ mutate: vi.fn(), isPending: false }),
-}));
+vi.mock("@/hooks/usePaymentsSummary", async () => {
+  const actual = await vi.importActual<typeof import("@/hooks/usePaymentsSummary")>(
+    "@/hooks/usePaymentsSummary",
+  );
+  return {
+    usePaymentsSummary: (
+      params?: { method?: string; search?: string; status?: string; tenantId?: string },
+      enabled?: boolean,
+    ) =>
+      mocks.useRealPaymentHooks
+        ? actual.usePaymentsSummary(params, enabled)
+        : mocks.usePaymentsSummary(params, enabled),
+  };
+});
+vi.mock("@/hooks/usePayments", async () => {
+  const actual = await vi.importActual<typeof import("@/hooks/usePayments")>("@/hooks/usePayments");
+  return {
+    usePayments: (params?: Record<string, unknown>, enabled?: boolean) =>
+      mocks.useRealPaymentHooks
+        ? actual.usePayments(params, enabled)
+        : mocks.usePayments(params, enabled),
+    useCreateManualPayment: () => ({ mutate: vi.fn(), isPending: false }),
+  };
+});
 vi.mock("@/components/admin/SendManualMessageDialog", () => ({
   SendManualMessageDialog: () => null,
 }));
@@ -197,6 +225,17 @@ async function mountPage(): Promise<void> {
   });
 }
 
+/** ينشّط تبويب Radix باستخدام `mousedown` مطابقاً لسلوك المتصفح. */
+async function openTab(label: string): Promise<void> {
+  const trigger = [...container.querySelectorAll('[role="tab"]')].find(
+    (node) => node.textContent?.trim() === label,
+  );
+  if (!trigger) throw new Error(`Tab "${label}" not found`);
+  await act(async () => {
+    trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  });
+}
+
 /** يضغط زر إعادة المحاولة بالاعتماد على نص المفتاح `common.retry`. */
 function findRetryButton(): HTMLButtonElement | null {
   const label = dictionaries.en["common.retry"] ?? "Retry";
@@ -209,6 +248,10 @@ function findRetryButton(): HTMLButtonElement | null {
 
 beforeEach(() => {
   mocks.permissionsRetry.mockReset();
+  mocks.useRealPaymentHooks = false;
+  mocks.supabaseFrom.mockReset();
+  mocks.supabaseRpc.mockReset();
+  mocks.contracts = [];
   mocks.permissionsState = {
     roles: ["accountant"],
     isAdmin: false,
@@ -245,14 +288,19 @@ afterEach(() => {
 });
 
 describe("Renter detail access control (scenario 4)", () => {
+  const allPaymentsLabel = dictionaries.en["tenants.allPayments"] ?? "All payments";
+
   it("keeps zero fallback and disables both payment queries with cached data when payments.read is missing", async () => {
     mocks.permissionsState.allowed = new Set([PERMISSIONS.TENANTS_READ]);
 
     await mountPage();
+    await openTab(allPaymentsLabel);
 
     expect(container.textContent).toContain(formatKwd(0, "en"));
     expect(container.textContent).not.toContain(formatKwd(750, "en"));
     expect(container.textContent).not.toContain("PAY-CACHED");
+    expect(mocks.usePaymentsSummary).toHaveBeenCalled();
+    expect(mocks.usePayments).toHaveBeenCalled();
     for (const call of mocks.usePaymentsSummary.mock.calls) {
       expect(call[1]).toBe(false);
     }
@@ -268,9 +316,38 @@ describe("Renter detail access control (scenario 4)", () => {
 
     expect(container.textContent).toContain(dictionaries.en["common.notAuthorized"]);
     expect(container.textContent).not.toContain(formatKwd(750, "en"));
+    expect(container.textContent).not.toContain("PAY-CACHED");
+    expect(mocks.usePaymentsSummary).toHaveBeenCalled();
     for (const call of mocks.usePaymentsSummary.mock.calls) {
       expect(call[1]).toBe(false);
     }
+  });
+
+  it("sends no payments table or get_payments_summary request without payments.read in either host", async () => {
+    mocks.useRealPaymentHooks = true;
+    mocks.permissionsState.allowed = new Set([PERMISSIONS.TENANTS_READ]);
+
+    // المضيف الواسع (بلا عقود).
+    await mountPage();
+    await openTab(allPaymentsLabel);
+    expect(mocks.supabaseFrom).not.toHaveBeenCalledWith("payments");
+    expect(mocks.supabaseRpc).not.toHaveBeenCalledWith("get_payments_summary", expect.anything());
+
+    // شريط العقود (مع وجود عقد مرئي).
+    mocks.contracts = [
+      {
+        id: "c-1",
+        code: "CNT-1",
+        state: "active",
+        start_date: "2024-01-01",
+        end_date: "2025-01-01",
+        monthly_amount: 100,
+      },
+    ];
+    await mountPage();
+    await openTab(allPaymentsLabel);
+    expect(mocks.supabaseFrom).not.toHaveBeenCalledWith("payments");
+    expect(mocks.supabaseRpc).not.toHaveBeenCalledWith("get_payments_summary", expect.anything());
   });
 });
 

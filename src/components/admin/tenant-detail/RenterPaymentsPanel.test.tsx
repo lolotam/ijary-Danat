@@ -226,12 +226,13 @@ describe("RenterPaymentsPanel paging and numbering (FR-B3)", () => {
     await clickButton(dictionaries.en["common.next"]);
     expect(rowNumbers()[0]).toBe(101);
 
-    // الفرز المحلّي بعمود المبلغ يعكس الترتيب لكن أرقام الصفوف تظل مرتبطة بمواقعها (101..120).
+    // الفرز المحلّي بعمود المبلغ يعيد ترتيب الصفوف لكن أرقام الصفوف تظل 101..120 حسب ترتيب العرض.
+    const expectedOrder = Array.from({ length: 20 }, (_, idx) => 101 + idx);
     await clickButton(dictionaries.en["payments.amount"]);
-    const sortedNumbers = rowNumbers();
-    expect(sortedNumbers).toHaveLength(20);
-    expect(Math.min(...sortedNumbers)).toBe(101);
-    expect(Math.max(...sortedNumbers)).toBe(120);
+    expect(rowNumbers()).toEqual(expectedOrder);
+
+    await clickButton(dictionaries.en["payments.amount"]);
+    expect(rowNumbers()).toEqual(expectedOrder);
   });
 
   it("does not query payments when enabled is false and resets to page 1 on Renter switch", async () => {

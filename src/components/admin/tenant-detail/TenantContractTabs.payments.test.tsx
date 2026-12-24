@@ -119,7 +119,15 @@ function makeContract(id: string, code: string, startDate: string): Contract {
 }
 
 /** غلاف يحاكي حالة العقد المختار لدى الأب للتحقّق من عدم تمرير قيمة تبويب المدفوعات. */
-function Harness({ tenantId, tenantContracts }: { tenantId: string; tenantContracts: Contract[] }) {
+function Harness({
+  tenantId,
+  tenantContracts,
+  canReadPayments = true,
+}: {
+  tenantId: string;
+  tenantContracts: Contract[];
+  canReadPayments?: boolean;
+}) {
   const [selectedContractId, setSelectedContractId] = useState<string | null>(null);
   const invoices = { data: { items: [], count: 0 }, isLoading: false, error: null };
   return (
@@ -132,6 +140,7 @@ function Harness({ tenantId, tenantContracts }: { tenantId: string; tenantContra
         contracts={{ isLoading: false, error: null }}
         tenantContracts={tenantContracts}
         invoices={invoices as never}
+        canReadPayments={canReadPayments}
         selectedContractId={selectedContractId}
         onSelectedContractIdChange={(id) => {
           mocks.onSelectedContractIdChange(id);
@@ -157,7 +166,11 @@ let container: HTMLDivElement;
 let root: Root;
 
 /** يركّب الغلاف بالإنجليزية ويترك المؤثرات تستقر. */
-async function mountHarness(tenantId: string, tenantContracts: Contract[]): Promise<void> {
+async function mountHarness(
+  tenantId: string,
+  tenantContracts: Contract[],
+  canReadPayments = true,
+): Promise<void> {
   localStorage.setItem(LOCALE_STORAGE_KEY, "en");
   if (!container) {
     container = document.createElement("div");
@@ -169,7 +182,11 @@ async function mountHarness(tenantId: string, tenantContracts: Contract[]): Prom
     root.render(
       <QueryClientProvider client={queryClient}>
         <I18nProvider>
-          <Harness tenantId={tenantId} tenantContracts={tenantContracts} />
+          <Harness
+            tenantId={tenantId}
+            tenantContracts={tenantContracts}
+            canReadPayments={canReadPayments}
+          />
         </I18nProvider>
       </QueryClientProvider>,
     );
@@ -178,24 +195,31 @@ async function mountHarness(tenantId: string, tenantContracts: Contract[]): Prom
 
 beforeEach(() => {
   mocks.onSelectedContractIdChange.mockReset();
-  mocks.usePayments.mockReset().mockReturnValue({
-    data: {
-      items: Array.from({ length: 100 }, (_, i) => ({
-        id: `p-${i + 1}`,
-        code: `PAY-${i + 1}`,
-        amount: 10,
-        currency: "KWD",
-        method: "cash",
-        payment_date: "2026-06-01",
-        status: "confirmed",
-      })),
-      count: 140,
-    },
-    isLoading: false,
-    isError: false,
-    isSuccess: true,
-    error: null,
-    refetch: vi.fn(),
+  mocks.usePayments.mockReset().mockImplementation((params?: { page?: number }) => {
+    const page = params?.page ?? 1;
+    const size = 100;
+    const start = (page - 1) * size;
+    const length = page === 1 ? 100 : 40;
+    return {
+      data: {
+        items: Array.from({ length }, (_, i) => ({
+          id: `p-${start + i + 1}`,
+          code: `PAY-${start + i + 1}`,
+          amount: 10,
+          currency: "KWD",
+          method: "cash",
+          payment_date: "2026-06-01",
+          status: "confirmed",
+        })),
+        count: 140,
+      },
+      isLoading: false,
+      isFetching: false,
+      isError: false,
+      isSuccess: true,
+      error: null,
+      refetch: vi.fn(),
+    };
   });
   mocks.useContractPayments.mockReset().mockReturnValue({
     data: [
@@ -254,11 +278,15 @@ describe("TenantContractTabs payments hosts (scenario 6)", () => {
     const next = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
       (btn) => btn.textContent?.trim() === dictionaries.en["common.next"],
     );
-    if (next) await act(async () => next.click());
+    if (!next) throw new Error(`Button "${dictionaries.en["common.next"]}" not found`);
+    await act(async () => next.click());
+
+    expect(mocks.usePayments.mock.calls.at(-1)?.[0]).toMatchObject({ page: 2 });
+    expect(container.textContent).toContain("PAY-101");
 
     // إعادة التصيير لا تغلق تبويب كل المدفوعات.
     await mountHarness("tenant-a", contractsA);
-    expect(container.textContent).toContain("PAY-1");
+    expect(container.textContent).toContain("PAY-101");
     expect(container.querySelector('[data-testid="parent-selected"]')?.textContent).toBe("c-2");
   });
 
@@ -269,6 +297,20 @@ describe("TenantContractTabs payments hosts (scenario 6)", () => {
     await openTab(container, dictionaries.en["contracts.monthlyPayments"]);
     expect(container.textContent).toContain("CPAY-1");
     expect(container.textContent).toContain("175");
+  });
+
+  it("hides cached contract payment rows and disables useContractPayments when canReadPayments is false", async () => {
+    const contractsA = [makeContract("c-1", "CNT-1", "2024-01-01")];
+    await mountHarness("tenant-a", contractsA, false);
+
+    await openTab(container, dictionaries.en["contracts.monthlyPayments"]);
+    expect(mocks.useContractPayments).toHaveBeenCalled();
+    for (const call of mocks.useContractPayments.mock.calls) {
+      expect(call[1]).toBe(false);
+    }
+    expect(container.textContent).not.toContain("CPAY-1");
+    expect(container.textContent).not.toContain("500");
+    expect(container.textContent).not.toContain("175");
   });
 
   it("resets to the new Renter's first oldest-first contract or wide view on Renter switch", async () => {

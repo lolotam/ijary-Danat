@@ -37,6 +37,8 @@ const mocks = vi.hoisted(() => ({
   createPaymentMutate: vi.fn(),
   usePaymentsSummary: vi.fn(),
   usePayments: vi.fn(),
+  useRealSummary: false,
+  rpc: vi.fn(),
   summaryState: {
     data: undefined as SummaryShape | undefined,
     isLoading: false,
@@ -134,9 +136,25 @@ vi.mock("@/hooks/useContracts", () => ({
 vi.mock("@/hooks/useContractPayments", () => ({ useContractPayments: () => okQuery([]) }));
 vi.mock("@/hooks/useInvoices", () => ({ useInvoices: () => okQuery({ items: [], count: 0 }) }));
 vi.mock("@/hooks/useInvoiceDiscounts", () => ({ useInvoiceDiscounts: () => okQuery(new Map()) }));
-vi.mock("@/hooks/usePaymentsSummary", () => ({
-  usePaymentsSummary: (...args: unknown[]) => mocks.usePaymentsSummary(...args),
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    rpc: (...args: unknown[]) => mocks.rpc(...args),
+  },
 }));
+vi.mock("@/hooks/usePaymentsSummary", async () => {
+  const actual = await vi.importActual<typeof import("@/hooks/usePaymentsSummary")>(
+    "@/hooks/usePaymentsSummary",
+  );
+  return {
+    usePaymentsSummary: (
+      params?: { method?: string; search?: string; status?: string; tenantId?: string },
+      enabled?: boolean,
+    ) =>
+      mocks.useRealSummary
+        ? actual.usePaymentsSummary(params, enabled)
+        : mocks.usePaymentsSummary(params, enabled),
+  };
+});
 vi.mock("@/hooks/usePayments", () => ({
   usePayments: (...args: unknown[]) => mocks.usePayments(...args),
   useCreateManualPayment: () => ({ mutate: mocks.createPaymentMutate, isPending: false }),
@@ -162,6 +180,16 @@ const TenantDetailPage = (Route as unknown as { component: ComponentType }).comp
 
 let container: HTMLDivElement;
 let root: Root;
+let queryClient: QueryClient;
+
+/** ينشئ وعداً مؤجّلاً للتحكّم في توقيت وصول استجابة ملخّص المدفوعات المتأخرة. */
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 /** يركّب صفحة المستأجر بالمعرّف المطلوب. */
 async function mountPage(tenantId: string): Promise<void> {
@@ -172,7 +200,6 @@ async function mountPage(tenantId: string): Promise<void> {
     document.body.appendChild(container);
     root = createRoot(container);
   }
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => {
     root.render(
       <QueryClientProvider client={queryClient}>
@@ -218,6 +245,9 @@ async function openTab(label: string): Promise<void> {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mocks.useRealSummary = false;
+  mocks.rpc.mockReset();
   mocks.summaryRefetch.mockReset().mockResolvedValue(undefined);
   mocks.paymentsRefetch.mockReset().mockResolvedValue(undefined);
   mocks.setBlockedMutate.mockReset();
@@ -260,6 +290,7 @@ beforeEach(() => {
 
 afterEach(() => {
   if (root) act(() => root.unmount());
+  queryClient.clear();
   container?.remove();
   container = undefined as unknown as HTMLDivElement;
   document.body.replaceChildren();
@@ -403,37 +434,48 @@ describe("Renter detail summary resilience and isolation (FR-B2, FR-X1, FR-X2)",
     }
   });
 
-  it("does not display a previous Renter's summary after the route changes", async () => {
-    mocks.usePaymentsSummary.mockImplementation((params: { tenantId?: string }) =>
-      params.tenantId === RENTER_A
-        ? {
+  it("does not display a previous Renter's late summary response after the route changes", async () => {
+    mocks.useRealSummary = true;
+    const lateSummary = createDeferred<{ data: SummaryShape; error: null }>();
+    mocks.rpc.mockImplementation((_fn: string, args: { p_tenant_id?: string }) =>
+      args.p_tenant_id === RENTER_A
+        ? lateSummary.promise
+        : Promise.resolve({
             data: {
-              full: { count: 1, total: 999 },
+              full: { count: 1, total: 444 },
               partial: { count: 0, total: 0 },
               insurance: { count: 0, total: 0 },
               refunds: { count: 0, total: 0 },
-              net: 999,
+              net: 444,
             },
-            isLoading: false,
-            isError: false,
-            isSuccess: true,
             error: null,
-            refetch: mocks.summaryRefetch,
-          }
-        : {
-            data: undefined,
-            isLoading: true,
-            isError: false,
-            isSuccess: false,
-            error: null,
-            refetch: mocks.summaryRefetch,
-          },
+          }),
     );
 
     await mountPage(RENTER_A);
-    expect(findPaidTotalCard().textContent).toContain(formatKwd(999, "en"));
+    expect(findPaidTotalCard().textContent).not.toContain(formatKwd(999, "en"));
 
     await mountPage(RENTER_B);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(findPaidTotalCard().textContent).toContain(formatKwd(444, "en"));
+
+    await act(async () => {
+      lateSummary.resolve({
+        data: {
+          full: { count: 1, total: 999 },
+          partial: { count: 0, total: 0 },
+          insurance: { count: 0, total: 0 },
+          refunds: { count: 0, total: 0 },
+          net: 999,
+        },
+        error: null,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
     expect(findPaidTotalCard().textContent).not.toContain(formatKwd(999, "en"));
+    expect(findPaidTotalCard().textContent).toContain(formatKwd(444, "en"));
   });
 });

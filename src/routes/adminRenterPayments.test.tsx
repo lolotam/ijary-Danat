@@ -122,6 +122,7 @@ vi.mock("@/hooks/usePermissions", () => ({
     can: () => true,
     canAny: () => true,
     isLoading: false,
+    isPending: false,
     error: null,
     retry: vi.fn(),
   }),

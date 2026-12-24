@@ -71,7 +71,7 @@ function TenantDetailPage() {
   // Only an error-free permission lookup that grants both reads may fetch the
   // summary; a pending or failed lookup never substitutes zero or cached money.
   const canReadPayments =
-    !permissions.isLoading &&
+    !permissions.isPending &&
     !permissions.error &&
     permissions.can(PERMISSIONS.TENANTS_READ) &&
     permissions.can(PERMISSIONS.PAYMENTS_READ);
@@ -92,18 +92,19 @@ function TenantDetailPage() {
       : (orderedContractIds[0] ?? null);
   const linkedBrand = brandForSelectedContract(brands.data, selectedTabContractId);
 
-  if (permissions.isLoading) return <p>{t("common.loading")}</p>;
+  /**
+   * يعيد تحميل محاولة قراءة الصلاحيات الفاشلة قبل حسم صلاحية قراءة المدفوعات أو رفض الصفحة.
+   */
+  function retryPermissions() {
+    void permissions.retry();
+  }
+
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (permissions.error) {
     return (
       <div className="space-y-3">
         <p className="text-destructive">{t("common.error")}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            void permissions.retry();
-          }}
-        >
+        <Button variant="outline" size="sm" onClick={retryPermissions}>
           {t("common.retry")}
         </Button>
       </div>

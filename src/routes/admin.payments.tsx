@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { guardModuleRoute } from "@/company/requireModule";
@@ -90,6 +90,9 @@ function matchesPaymentsFilterTuple(
 }
 
 /**
+ * يعرض شاشة المدفوعات الكاملة: القائمة المرقّمة والفلاتر والبحث، ويفتح حوارات التسوية والإيصال والعكس.
+ * رقم الصفحة مرتبط بمجموعة الفلاتر النشطة، فأي تغيير في البحث أو الفلاتر أو حجم الصفحة يعيده إلى 1.
+ *
  * Full payments — the original screen, now one section of Payment and Refund.
  *
  * Kept intact rather than merged into the new panels: this is the only surface
@@ -104,7 +107,6 @@ function matchesPaymentsFilterTuple(
 function FullPaymentsPanel() {
   const { locale, t } = useI18n();
   const permissions = usePermissions();
-  const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search);
   const [createOpen, setCreateOpen] = useState(false);
@@ -124,6 +126,19 @@ function FullPaymentsPanel() {
     [filters, pageSize, debouncedSearch],
   );
   const filterKey = JSON.stringify(activeFilterTuple);
+  // The page belongs to the filter tuple it was chosen under: when the debounced
+  // search lands after the user clicked Next, the key changes and page reads 1,
+  // so a new search can never start on page 2.
+  const [pageState, setPageState] = useState<{ key: string; page: number }>({
+    key: "",
+    page: 1,
+  });
+  const page = pageState.key === filterKey ? pageState.page : 1;
+  /** يحدّث رقم الصفحة مربوطاً بمجموعة الفلاتر الفعلية النشطة حالياً. */
+  const setPage = useCallback(
+    (nextPage: number) => setPageState({ key: filterKey, page: nextPage }),
+    [filterKey],
+  );
   const payments = usePayments({ page, ...activeFilterTuple }, canRead);
 
   const successCount = canRead && payments.isSuccess ? payments.data.count : null;
@@ -153,7 +168,17 @@ function FullPaymentsPanel() {
       predicate: (query) => matchesPaymentsFilterTuple(query.queryKey, activeFilterTuple),
     });
     setPage(lastValidPage);
-  }, [pageOutOfRange, lastValidPage, queryClient, activeFilterTuple]);
+  }, [pageOutOfRange, lastValidPage, queryClient, activeFilterTuple, setPage]);
+
+  /** يعيد تحميل صفحة المدفوعات الحالية بعد فشل قراءتها دون تعديل أي بيانات. */
+  function retryPayments() {
+    void payments.refetch();
+  }
+
+  /** يعيد العرض إلى الصفحة الأولى بعد فشل تحميل صفحة لاحقة. */
+  function returnToFirstPage() {
+    setPage(1);
+  }
 
   const loading = pageOutOfRange || Boolean(payments.isPending || payments.isLoading);
   const visibleItems = !loading && !payments.isError ? (payments.data?.items ?? []) : [];
@@ -165,6 +190,7 @@ function FullPaymentsPanel() {
     (activeCount === 0 || page <= Math.max(1, Math.ceil(activeCount / pageSize)))
       ? activeCount
       : null;
+  const showBackToFirstPage = !loading && payments.isError && page > 1;
   const {
     sort,
     toggle,
@@ -238,6 +264,7 @@ function FullPaymentsPanel() {
             loading={loading}
             error={!loading && payments.isError}
             empty={!loading && !payments.isError && visibleItems.length === 0}
+            onRetry={retryPayments}
           >
             <PaymentsTable
               items={visibleItems}
@@ -252,6 +279,13 @@ function FullPaymentsPanel() {
               onReverse={setReverseTarget}
             />
           </TableState>
+          {showBackToFirstPage && (
+            <div className="px-6 pb-4">
+              <Button variant="outline" size="sm" onClick={returnToFirstPage}>
+                {t("common.backToFirstPage")}
+              </Button>
+            </div>
+          )}
           {pagerCount !== null && (
             <Pager
               page={page}

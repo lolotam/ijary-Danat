@@ -21,6 +21,7 @@ interface RecordedPaymentsRequest {
   from: number | null;
   to: number | null;
   head: boolean;
+  orClause: string | null;
 }
 
 interface MockQueryResult {
@@ -31,7 +32,7 @@ interface MockQueryResult {
 }
 
 const supabaseMocks = vi.hoisted(() => ({
-  handlePayments: (_req: RecordedPaymentsRequest): MockQueryResult => ({
+  handlePayments: (_req: RecordedPaymentsRequest): MockQueryResult | Promise<MockQueryResult> => ({
     data: [],
     error: null,
     count: 0,
@@ -40,17 +41,21 @@ const supabaseMocks = vi.hoisted(() => ({
   requests: [] as RecordedPaymentsRequest[],
 }));
 
-/** ينشئ مُنشئ استعلام PostgREST مبسّطاً يسجّل النطاق ووضع `head`. */
+/** ينشئ مُنشئ استعلام PostgREST مبسّطاً يسجّل النطاق ووضع `head` وعبارة البحث `or`. */
 function createPaymentsBuilder() {
-  const req: RecordedPaymentsRequest = { from: null, to: null, head: false };
+  const req: RecordedPaymentsRequest = { from: null, to: null, head: false, orClause: null };
   const builder: Record<string, unknown> = {};
   builder.select = (_cols?: string, opts?: { head?: boolean }) => {
     req.head = Boolean(opts?.head);
     return builder;
   };
-  for (const method of ["eq", "gte", "lte", "or", "order"]) {
+  for (const method of ["eq", "gte", "lte", "order"]) {
     builder[method] = () => builder;
   }
+  builder.or = (clause: string) => {
+    req.orClause = clause;
+    return builder;
+  };
   builder.range = (from: number, to: number) => {
     req.from = from;
     req.to = to;
@@ -123,7 +128,21 @@ vi.mock("@/components/admin/PaymentSidePanels", () => ({
   RefundsPanel: () => null,
 }));
 vi.mock("@/components/admin/PaymentDocumentPrint", () => ({ PaymentDocumentPrint: () => null }));
-vi.mock("@/components/admin/PaymentFiltersBar", () => ({ PaymentFiltersBar: () => null }));
+vi.mock("@/components/admin/PaymentFiltersBar", () => ({
+  PaymentFiltersBar: ({
+    search,
+    onSearchChange,
+  }: {
+    search: string;
+    onSearchChange: (next: string) => void;
+  }) => (
+    <input
+      aria-label="search-payments"
+      value={search}
+      onChange={(event) => onSearchChange(event.target.value)}
+    />
+  ),
+}));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
 const { Route } = await import("@/routes/admin.payments");
@@ -221,6 +240,22 @@ function pageOneFetchCount(): number {
   return supabaseMocks.requests.filter((req) => !req.head && req.from === 0).length;
 }
 
+/** يعدّ طلبات الصفحة الثانية غير الرأسية (`head: false`, `from: 10`). */
+function pageTwoFetchCount(): number {
+  return supabaseMocks.requests.filter((req) => !req.head && req.from === 10).length;
+}
+
+/** يكتب نصاً في حقل البحث بطريقة يلتقطها React عبر مُعدِّل القيمة الأصلي. */
+async function typeSearch(value: string): Promise<void> {
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="search-payments"]');
+  if (!input) throw new Error("no search input");
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 beforeEach(() => {
   supabaseMocks.requests = [];
   queryClient = new QueryClient({
@@ -242,8 +277,13 @@ afterEach(() => {
 });
 
 describe("admin.payments paging shrink and error handling", () => {
-  it("clamps from page 2 to 1 on 11->10 shrink, evicts stale active cache, and keeps unrelated cache", async () => {
+  it("clamps from page 2 to 1 on 11->10 shrink without transient flash, evicts stale active cache, and keeps unrelated cache", async () => {
     let pageOneCalls = 0;
+    let resolveFreshPageOne!: (value: MockQueryResult) => void;
+    const freshPageOnePromise = new Promise<MockQueryResult>((resolve) => {
+      resolveFreshPageOne = resolve;
+    });
+
     supabaseMocks.handlePayments = (req) => {
       if (req.head) return { data: null, error: null, count: 10, status: 200 };
       if (req.from === 0) {
@@ -251,7 +291,7 @@ describe("admin.payments paging shrink and error handling", () => {
         if (pageOneCalls === 1) {
           return { data: initialPageOneRows(), error: null, count: 11, status: 200 };
         }
-        return { data: [makePayment(101, "PAY-FRESH-001")], error: null, count: 10, status: 200 };
+        return freshPageOnePromise;
       }
       return {
         data: null,
@@ -271,7 +311,34 @@ describe("admin.payments paging shrink and error handling", () => {
     expect(container.textContent).toContain("PAY-001");
     expect(container.textContent).toContain("1 / 2");
 
-    await clickButton(en["common.next"]);
+    const snapshots: string[] = [];
+    const observer = new MutationObserver(() => {
+      snapshots.push(container.textContent ?? "");
+    });
+    observer.observe(container, { childList: true, subtree: true, characterData: true });
+
+    try {
+      await clickButton(en["common.next"]);
+
+      // Fresh page 1 is still pending here; neither empty/stale rows nor 2/1 or 1/1 may appear.
+      expect(pageOneFetchCount()).toBe(2);
+      expect(container.textContent).not.toContain(en["common.empty"]);
+      expect(container.textContent).not.toContain("2 / 1");
+      expect(container.textContent).not.toContain("PAY-001");
+      expect(container.textContent).not.toContain("1 / 1");
+
+      await act(async () => {
+        resolveFreshPageOne({
+          data: [makePayment(101, "PAY-FRESH-001")],
+          error: null,
+          count: 10,
+          status: 200,
+        });
+      });
+      await flush();
+    } finally {
+      observer.disconnect();
+    }
 
     expect(container.textContent).not.toContain(en["common.empty"]);
     expect(container.textContent).not.toContain("2 / 1");
@@ -280,6 +347,10 @@ describe("admin.payments paging shrink and error handling", () => {
     expect(container.textContent).toContain("1 / 1");
     expect(pageOneFetchCount()).toBe(2);
     expect(queryClient.getQueryData(UNRELATED_QUERY_KEY)).toEqual(unrelatedPayload);
+    for (const snapshot of snapshots) {
+      expect(snapshot).not.toContain(en["common.empty"]);
+      expect(snapshot).not.toContain("2 / 1");
+    }
   });
 
   it("shows error without 2/1 or stale page-1 rows when page 2 fails after page 1 succeeds", async () => {
@@ -340,5 +411,54 @@ describe("admin.payments paging shrink and error handling", () => {
     expect(container.textContent).toContain("1 / 1");
     expect(container.textContent).toContain(en["common.empty"]);
     expect(pageOneFetchCount()).toBe(2);
+  });
+
+  it("resets debounced search to page 1 even if user clicks next before debounce elapses", async () => {
+    supabaseMocks.handlePayments = (req) => {
+      if (req.orClause?.includes("PAY-999")) {
+        return { data: [makePayment(999, "PAY-999")], error: null, count: 1, status: 200 };
+      }
+      return { data: initialPageOneRows(), error: null, count: 11, status: 200 };
+    };
+
+    await mount();
+    expect(container.textContent).toContain("1 / 2");
+
+    await typeSearch("PAY-999");
+    await clickButton(en["common.next"]);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1150));
+    });
+    await flush();
+
+    const firstSearchReq = supabaseMocks.requests.find((req) => req.orClause?.includes("PAY-999"));
+    expect(firstSearchReq).toBeDefined();
+    expect(firstSearchReq?.from).toBe(0);
+  });
+
+  it("offers retry and back-to-first-page recovery when page 2 fails", async () => {
+    supabaseMocks.handlePayments = (req) => {
+      if (req.from === 0) {
+        return { data: initialPageOneRows(), error: null, count: 11, status: 200 };
+      }
+      return {
+        data: null,
+        error: { code: "500", message: "db error" },
+        count: null,
+        status: 500,
+      };
+    };
+
+    await mount();
+    await clickButton(en["common.next"]);
+
+    const initialPageTwoCalls = pageTwoFetchCount();
+    await clickButton(en["common.retry"]);
+    expect(pageTwoFetchCount()).toBe(initialPageTwoCalls + 1);
+
+    await clickButton(en["common.backToFirstPage"]);
+    expect(container.textContent).toContain("1 / 2");
+    expect(container.textContent).toContain("PAY-001");
   });
 });

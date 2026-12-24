@@ -121,11 +121,14 @@ function FullPaymentsPanel() {
   const queryClient = useQueryClient();
   const [keptCountState, setKeptCountState] = useState<{ key: string; count: number } | null>(null);
   const canRead = permissions.can(PERMISSIONS.PAYMENTS_READ);
+  const queryFilterParams = useMemo(() => toPaymentQueryParams(filters), [filters]);
   const activeFilterTuple = useMemo<PaymentsFilterTuple>(
-    () => ({ ...toPaymentQueryParams(filters), pageSize, search: debouncedSearch }),
-    [filters, pageSize, debouncedSearch],
+    () => ({ ...queryFilterParams, pageSize, search: debouncedSearch }),
+    [queryFilterParams, pageSize, debouncedSearch],
   );
   const filterKey = JSON.stringify(activeFilterTuple);
+  // Total matches depend on the filters and search only, never on pageSize.
+  const countFilterKey = JSON.stringify({ ...queryFilterParams, search: debouncedSearch });
   // The page belongs to the filter tuple it was chosen under: when the debounced
   // search lands after the user clicked Next, the key changes and page reads 1,
   // so a new search can never start on page 2.
@@ -147,16 +150,17 @@ function FullPaymentsPanel() {
   const pageOutOfRange = lastValidPage !== null && page > lastValidPage;
 
   /**
-   * يحتفظ بآخر عدد ناجح مرتبطاً بمجموعة الفلاتر الحالية فقط.
+   * يحتفظ بآخر عدد ناجح مرتبطاً بفلاتر البيانات والبحث فقط دون حجم الصفحة؛
+   * فإذا فشل طلب حجم صفحة جديد (مثل 10 ← 100) بقي الترقيم ومحدّد الحجم ظاهرَين ليعود المستخدم إلى 10.
    */
   useEffect(() => {
     if (successCount === null) return;
     setKeptCountState((current) =>
-      current?.key === filterKey && current.count === successCount
+      current?.key === countFilterKey && current.count === successCount
         ? current
-        : { key: filterKey, count: successCount },
+        : { key: countFilterKey, count: successCount },
     );
-  }, [successCount, filterKey]);
+  }, [successCount, countFilterKey]);
 
   /**
    * يحذف صفحات المدفوعات المخبّأة للفلاتر النشطة فقط ثم ينقل العرض إلى آخر صفحة صالحة.
@@ -182,7 +186,7 @@ function FullPaymentsPanel() {
 
   const loading = pageOutOfRange || Boolean(payments.isPending || payments.isLoading);
   const visibleItems = !loading && !payments.isError ? (payments.data?.items ?? []) : [];
-  const keptCount = keptCountState?.key === filterKey ? keptCountState.count : null;
+  const keptCount = keptCountState?.key === countFilterKey ? keptCountState.count : null;
   const activeCount = successCount ?? keptCount;
   const pagerCount =
     !loading &&

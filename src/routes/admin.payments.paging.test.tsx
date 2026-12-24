@@ -16,6 +16,9 @@ import { LOCALE_STORAGE_KEY, dictionaries } from "@/i18n/dictionary";
 import { I18nProvider } from "@/i18n/provider";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+if (!Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
 
 interface RecordedPaymentsRequest {
   from: number | null;
@@ -256,6 +259,20 @@ async function typeSearch(value: string): Promise<void> {
   });
 }
 
+/** يختار حجم صفحة جديداً من قائمة `common.perPage` عبر نقر Radix الفعلي. */
+async function selectPageSize(size: number): Promise<void> {
+  const trigger = document.querySelector<HTMLElement>(`[aria-label="${en["common.perPage"]}"]`);
+  if (!trigger) throw new Error("no page size selector");
+  await act(async () => trigger.click());
+  await flush();
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (node) => node.textContent?.trim() === String(size),
+  );
+  if (!option) throw new Error(`no page size option ${size}`);
+  await act(async () => option.click());
+  await flush();
+}
+
 beforeEach(() => {
   supabaseMocks.requests = [];
   queryClient = new QueryClient({
@@ -312,21 +329,20 @@ describe("admin.payments paging shrink and error handling", () => {
     expect(container.textContent).toContain("1 / 2");
 
     const snapshots: string[] = [];
-    const observer = new MutationObserver(() => {
-      snapshots.push(container.textContent ?? "");
-    });
+    const observer = new MutationObserver(() => snapshots.push(container.textContent ?? ""));
     observer.observe(container, { childList: true, subtree: true, characterData: true });
-
     try {
       await clickButton(en["common.next"]);
-
-      // Fresh page 1 is still pending here; neither empty/stale rows nor 2/1 or 1/1 may appear.
+      const transitionSnapshots = [...snapshots];
+      observer.disconnect();
+      // Fresh page 1 is still pending; verify neither empty/stale rows nor 2/1 or 1/1 flashed.
       expect(pageOneFetchCount()).toBe(2);
-      expect(container.textContent).not.toContain(en["common.empty"]);
-      expect(container.textContent).not.toContain("2 / 1");
-      expect(container.textContent).not.toContain("PAY-001");
-      expect(container.textContent).not.toContain("1 / 1");
-
+      expect(transitionSnapshots.length).toBeGreaterThan(0);
+      for (const text of [...transitionSnapshots, container.textContent ?? ""]) {
+        for (const forbidden of [en["common.empty"], "2 / 1", "PAY-001", "1 / 1"]) {
+          expect(text).not.toContain(forbidden);
+        }
+      }
       await act(async () => {
         resolveFreshPageOne({
           data: [makePayment(101, "PAY-FRESH-001")],
@@ -339,7 +355,6 @@ describe("admin.payments paging shrink and error handling", () => {
     } finally {
       observer.disconnect();
     }
-
     expect(container.textContent).not.toContain(en["common.empty"]);
     expect(container.textContent).not.toContain("2 / 1");
     expect(container.textContent).not.toContain("PAY-001");
@@ -347,10 +362,6 @@ describe("admin.payments paging shrink and error handling", () => {
     expect(container.textContent).toContain("1 / 1");
     expect(pageOneFetchCount()).toBe(2);
     expect(queryClient.getQueryData(UNRELATED_QUERY_KEY)).toEqual(unrelatedPayload);
-    for (const snapshot of snapshots) {
-      expect(snapshot).not.toContain(en["common.empty"]);
-      expect(snapshot).not.toContain("2 / 1");
-    }
   });
 
   it("shows error without 2/1 or stale page-1 rows when page 2 fails after page 1 succeeds", async () => {
@@ -460,5 +471,27 @@ describe("admin.payments paging shrink and error handling", () => {
     await clickButton(en["common.backToFirstPage"]);
     expect(container.textContent).toContain("1 / 2");
     expect(container.textContent).toContain("PAY-001");
+  });
+
+  it("keeps pageSize selector visible when pageSize change fails so user can drop back to 10", async () => {
+    supabaseMocks.handlePayments = (req) => {
+      if (req.to === 99) {
+        return {
+          data: null,
+          error: { code: "500", message: "db error" },
+          count: null,
+          status: 500,
+        };
+      }
+      return { data: initialPageOneRows(), error: null, count: 11, status: 200 };
+    };
+    await mount();
+    expect(container.textContent).toContain("1 / 2");
+    await selectPageSize(100);
+    expect(container.textContent).toContain(en["common.error"]);
+    expect(document.querySelector(`[aria-label="${en["common.perPage"]}"]`)).not.toBeNull();
+    await selectPageSize(10);
+    expect(container.textContent).toContain("PAY-001");
+    expect(container.textContent).toContain("1 / 2");
   });
 });

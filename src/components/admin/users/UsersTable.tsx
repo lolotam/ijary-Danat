@@ -154,24 +154,34 @@ export function UsersTable({
                   {profile.roles.map((role) => (
                     <Badge key={role} variant="secondary" className="gap-1">
                       {t(`roles.${role}`)}
-                      {canRevoke && !(profile.is_company_owner && role === "admin") && (
-                        <button
-                          type="button"
-                          className="rounded px-1 hover:bg-destructive/15 hover:text-destructive"
-                          title={`${t("users.revoke")} ${t(`roles.${role}`)}`}
-                          aria-label={`${t("users.revoke")} ${t(`roles.${role}`)}`}
-                          onClick={() =>
-                            requestRevoke({
-                              userId: profile.id,
-                              role,
-                              assignedCount: assignedTenants?.get(profile.id)?.length ?? 0,
-                              hasPortalLink: profile.tenant_id != null,
-                            })
-                          }
-                        >
-                          ×
-                        </button>
-                      )}
+                      {/* Hide the × where the server would refuse the revoke
+                          anyway (COMPANY_OWNER_PROTECTED): the owner's `admin`
+                          role from everyone, and the owner's `tenant` role
+                          from everyone but the owner themselves. */}
+                      {canRevoke &&
+                        !(profile.is_company_owner && role === "admin") &&
+                        !(
+                          profile.is_company_owner &&
+                          role === "tenant" &&
+                          signedInUserId !== profile.id
+                        ) && (
+                          <button
+                            type="button"
+                            className="rounded px-1 hover:bg-destructive/15 hover:text-destructive"
+                            title={`${t("users.revoke")} ${t(`roles.${role}`)}`}
+                            aria-label={`${t("users.revoke")} ${t(`roles.${role}`)}`}
+                            onClick={() =>
+                              requestRevoke({
+                                userId: profile.id,
+                                role,
+                                assignedCount: assignedTenants?.get(profile.id)?.length ?? 0,
+                                hasPortalLink: profile.tenant_id != null,
+                              })
+                            }
+                          >
+                            ×
+                          </button>
+                        )}
                     </Badge>
                   ))}
                 </div>

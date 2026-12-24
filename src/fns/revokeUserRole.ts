@@ -5,8 +5,16 @@ import { companyClient } from "@/company/companyClient.server";
 import { requireRequestCompany } from "@/company/requestCompany.server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { requirePermission } from "@/fns/requirePermission";
+import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
+
+const schema = z.object({
+  userId: z.string().uuid(),
+  role: z.enum(["admin", "accountant", "collector", "readonly", "tenant"]),
+});
 
 /**
+ * يسحب دوراً من مستخدم، ويزيل عند سحب دور المستأجر روابطه المرتبطة مع حماية المالك الأساسي للشركة.
+ *
  * Revoke a role, and — for the `tenant` role — the tenant links that role
  * exists to serve.
  *
@@ -32,12 +40,6 @@ import { requirePermission } from "@/fns/requirePermission";
  * Revoking a managerial role deliberately touches neither link — an accountant
  * who also holds `tenant` keeps their portal access.
  */
-
-const schema = z.object({
-  userId: z.string().uuid(),
-  role: z.enum(["admin", "accountant", "collector", "readonly", "tenant"]),
-});
-
 export const revokeUserRole = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) => schema.parse(data))
@@ -65,6 +67,18 @@ export const revokeUserRole = createServerFn({ method: "POST" })
       .maybeSingle();
     if (existing.error) throw new Error(existing.error.message);
     if (!existing.data) throw new Error("Role assignment was not found or cannot be revoked.");
+
+    if (data.role === "tenant") {
+      const targetProfile = await db
+        .from("profiles")
+        .select("is_company_owner")
+        .eq("id", data.userId)
+        .maybeSingle();
+      if (targetProfile.error) throw new Error(targetProfile.error.message);
+      if (targetProfile.data?.is_company_owner && context.userId !== data.userId) {
+        throw new Error(COMPANY_OWNER_PROTECTED);
+      }
+    }
 
     let clearedTenantLink = false;
     let removedAssignments = 0;

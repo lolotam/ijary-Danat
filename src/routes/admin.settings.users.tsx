@@ -141,12 +141,15 @@ function UsersPage() {
   const [deleteTarget, setDeleteTarget] = useState<UserWithRoles | null>(null);
   const [deletePending, setDeletePending] = useState(false);
 
-  // Any role may be granted to any account. A user holding both kinds of
-  // roles appears in both tabs (managerial + tenants) simultaneously.
+  // Any role may be granted to any account — except another admin cannot grant
+  // `tenant` to the primary company owner.
   const availableRoles = useMemo(() => {
     if (!grantUser) return [];
-    return APP_ROLES.filter((role) => !grantUser.roles.includes(role));
-  }, [grantUser]);
+    const blockOwnerTenantRole = grantUser.is_company_owner && signedInUser?.id !== grantUser.id;
+    return APP_ROLES.filter(
+      (role) => !grantUser.roles.includes(role) && !(blockOwnerTenantRole && role === "tenant"),
+    );
+  }, [grantUser, signedInUser?.id]);
 
   // Scope is applied server-side via `useUsersWithRoles({ scope })`.
   const pageUsers = usersQuery.data?.items ?? [];
@@ -203,8 +206,17 @@ function UsersPage() {
     setSelectedRole("");
     setGrantTenantId("");
   }
+  /** يمنح الدور المحدد للمستخدم مع منع منح دور المستأجر للمالك الأساسي من غيره. */
   async function grantSelectedRole() {
     if (!grantUser || !selectedRole) return;
+    if (
+      selectedRole === "tenant" &&
+      grantUser.is_company_owner &&
+      signedInUser?.id !== grantUser.id
+    ) {
+      toast.error(t("users.companyOwnerProtected"));
+      return;
+    }
     // The tenant role is meaningless without a linked tenant — the portal reads
     // profiles.tenant_id to decide whose data to show.
     if (selectedRole === "tenant" && !grantTenantId) {

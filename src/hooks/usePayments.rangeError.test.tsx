@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PaymentListParams, PaymentWithTenant } from "@/hooks/usePayments";
+import { shouldRetryQuery } from "@/lib/queryRetry";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -113,6 +114,8 @@ vi.mock("@/integrations/supabase/client", () => ({
 const { usePayments } = await import("@/hooks/usePayments");
 
 const RENTER_A = "aaaa1111-1111-4111-8111-111111111111";
+const RANGE_ERROR: SupabaseError = { code: "PGRST103", message: "Requested range not satisfiable" };
+const RANGE_MISS: SupabaseQueryResult<null> = { data: null, error: RANGE_ERROR, count: null };
 
 type PaymentsResult = UseQueryResult<{ items: PaymentWithTenant[]; count: number }>;
 
@@ -121,7 +124,10 @@ let root: Root;
 let queryClient: QueryClient;
 
 /** يركّب الخطّاف `usePayments` داخل `QueryClient` حقيقي وينتظر استقرار حالته. */
-async function runUsePayments(params: PaymentListParams): Promise<PaymentsResult> {
+async function runUsePayments(
+  params: PaymentListParams,
+  client: QueryClient = queryClient,
+): Promise<PaymentsResult> {
   let latest!: PaymentsResult;
 
   /** مكوّن اختبار بسيط يلتقط آخر نتيجة يُعيدها الخطّاف. */
@@ -135,23 +141,42 @@ async function runUsePayments(params: PaymentListParams): Promise<PaymentsResult
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={client}>
         <Probe />
       </QueryClientProvider>,
     );
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  for (let i = 0; i < 20 && (latest.isPending || latest.isFetching); i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
   return latest;
 }
 
 /** يتحقّق أن استعلام `head: true` يحمل نفس عوامل التصفية المطلوبة في البحث الأساسي. */
 function isHeadQuery(call: RecordedPaymentCall): boolean {
   return call.selectOptions?.head === true;
+}
+
+/** ينشئ `QueryClient` مضبوطاً بسياسة إعادة المحاولة الفعلية للتطبيق دون تأخير. */
+function createAppRetryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: shouldRetryQuery, retryDelay: 0 } },
+  });
+}
+
+/** يبني مستجيب استعلام يعيد `PGRST103` للطلب الأول ثم نتيجة إعادة المحاولة والعدد المحدّد لـ `HEAD`. */
+function stubRangeRecovery(
+  headResult: SupabaseQueryResult<null>,
+  retryResult?: SupabaseQueryResult<Record<string, unknown>[] | null>,
+) {
+  let nonHeadAttempt = 0;
+  mocks.respondPayment = (call) => {
+    if (isHeadQuery(call)) return headResult;
+    nonHeadAttempt += 1;
+    return nonHeadAttempt === 1 || !retryResult ? RANGE_MISS : retryResult;
+  };
 }
 
 /** يبني صف دفعة صالحاً لاختبارات استرداد النطاق (Issue #29). */
@@ -184,13 +209,7 @@ function buildPaymentRow(overrides: Record<string, unknown> = {}): Record<string
 
 /** يبني صف مستأجر صالحاً لاختبار ربط المستأجر بعد إعادة المحاولة (Issue #29). */
 function buildTenantRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    id: RENTER_A,
-    code: "TEN-001",
-    name: "شركة النور",
-    name_en: "Al Noor Co",
-    ...overrides,
-  };
+  return { id: RENTER_A, code: "TEN-001", name: "شركة النور", name_en: "Al Noor Co", ...overrides };
 }
 
 beforeEach(() => {
@@ -325,19 +344,8 @@ describe("usePayments PGRST103 range error handling (FR-B3, FR-X3)", () => {
 
   // Issue #29: count=null from HEAD must reject instead of fabricating { items: [], count: 0 }.
   it("rejects when follow-up head query returns count null after PGRST103", async () => {
-    mocks.respondPayment = (call) => {
-      if (isHeadQuery(call)) {
-        return { data: null, error: null, count: null };
-      }
-      return {
-        data: null,
-        error: { code: "PGRST103", message: "Requested range not satisfiable" },
-        count: null,
-      };
-    };
-
+    stubRangeRecovery({ data: null, error: null, count: null });
     const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
-
     expect(result.isError).toBe(true);
     expect(result.data).toBeUndefined();
   });
@@ -347,34 +355,15 @@ describe("usePayments PGRST103 range error handling (FR-B3, FR-X3)", () => {
     const paymentRow = buildPaymentRow();
     const tenantRow = buildTenantRow();
     mocks.tenantRows = [tenantRow];
-    let nonHeadAttempt = 0;
-
-    mocks.respondPayment = (call) => {
-      if (isHeadQuery(call)) {
-        return { data: null, error: null, count: 101 };
-      }
-      nonHeadAttempt += 1;
-      if (nonHeadAttempt === 1) {
-        return {
-          data: null,
-          error: { code: "PGRST103", message: "Requested range not satisfiable" },
-          count: null,
-        };
-      }
-      return { data: [paymentRow], error: null, count: 101 };
-    };
-
+    stubRangeRecovery(
+      { data: null, error: null, count: 101 },
+      { data: [paymentRow], error: null, count: 101 },
+    );
     const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
-
     expect(result.isSuccess).toBe(true);
-    expect(result.data).toEqual({
-      items: [{ ...paymentRow, tenant: tenantRow }],
-      count: 101,
-    });
-
+    expect(result.data).toEqual({ items: [{ ...paymentRow, tenant: tenantRow }], count: 101 });
     const nonHeadCalls = mocks.paymentCalls.filter((call) => !isHeadQuery(call));
-    const headCalls = mocks.paymentCalls.filter(isHeadQuery);
-    expect(headCalls).toHaveLength(1);
+    expect(mocks.paymentCalls.filter(isHeadQuery)).toHaveLength(1);
     expect(nonHeadCalls).toHaveLength(2);
     expect(nonHeadCalls[1]?.rangeArgs).toEqual([100, 199]);
   });
@@ -383,20 +372,9 @@ describe("usePayments PGRST103 range error handling (FR-B3, FR-X3)", () => {
   it.each([
     {
       label: "retry returns server error",
-      retryResult: {
-        data: null,
-        error: { code: "500", message: "retry failed" },
-        count: null,
-      },
+      retryResult: { data: null, error: { code: "500", message: "retry failed" }, count: null },
     },
-    {
-      label: "retry still returns PGRST103",
-      retryResult: {
-        data: null,
-        error: { code: "PGRST103", message: "Requested range not satisfiable" },
-        count: null,
-      },
-    },
+    { label: "retry still returns PGRST103", retryResult: RANGE_MISS },
     {
       label: "retry returns empty data while count is 101",
       retryResult: { data: [], error: null, count: 101 },
@@ -404,25 +382,8 @@ describe("usePayments PGRST103 range error handling (FR-B3, FR-X3)", () => {
   ])(
     "rejects without extra retries when head count exceeds from and $label",
     async ({ retryResult }) => {
-      let nonHeadAttempt = 0;
-
-      mocks.respondPayment = (call) => {
-        if (isHeadQuery(call)) {
-          return { data: null, error: null, count: 101 };
-        }
-        nonHeadAttempt += 1;
-        if (nonHeadAttempt === 1) {
-          return {
-            data: null,
-            error: { code: "PGRST103", message: "Requested range not satisfiable" },
-            count: null,
-          };
-        }
-        return retryResult;
-      };
-
+      stubRangeRecovery({ data: null, error: null, count: 101 }, retryResult);
       const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
-
       expect(result.isError).toBe(true);
       expect(result.data).toBeUndefined();
       expect(mocks.paymentCalls.filter(isHeadQuery)).toHaveLength(1);
@@ -432,22 +393,75 @@ describe("usePayments PGRST103 range error handling (FR-B3, FR-X3)", () => {
 
   // Issue #29: exactCount === from means the page is genuinely past the end; no retry GET needed.
   it("resolves empty items with exactCount without retrying when exactCount equals from", async () => {
-    mocks.respondPayment = (call) => {
-      if (isHeadQuery(call)) {
-        return { data: null, error: null, count: 100 };
-      }
-      return {
-        data: null,
-        error: { code: "PGRST103", message: "Requested range not satisfiable" },
-        count: null,
-      };
-    };
-
+    stubRangeRecovery({ data: null, error: null, count: 100 });
     const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
-
     expect(result.isSuccess).toBe(true);
     expect(result.data).toEqual({ items: [], count: 100 });
     expect(mocks.paymentCalls.filter(isHeadQuery)).toHaveLength(1);
     expect(mocks.paymentCalls.filter((call) => !isHeadQuery(call))).toHaveLength(1);
+  });
+
+  // PR #36 P1 #2a: shouldRetryQuery must not re-run queryFn after a transient 500 on recovery retry.
+  it("stops after 2 GET and 1 HEAD with shouldRetryQuery when recovery retry fails with 500", async () => {
+    const appClient = createAppRetryClient();
+    stubRangeRecovery(
+      { data: null, error: null, count: 101 },
+      { data: null, error: { code: "500", message: "retry failed" }, count: null },
+    );
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 }, appClient);
+    expect(result.isError).toBe(true);
+    expect(mocks.paymentCalls.filter(isHeadQuery)).toHaveLength(1);
+    expect(mocks.paymentCalls.filter((call) => !isHeadQuery(call))).toHaveLength(2);
+    appClient.clear();
+  });
+
+  // PR #36 P1 #2b: normal transient 500 without 416 still retries up to 3 total GETs.
+  it("keeps retrying transient 500 errors without 416 under shouldRetryQuery", async () => {
+    const appClient = createAppRetryClient();
+    const paymentRow = buildPaymentRow();
+    const tenantRow = buildTenantRow();
+    mocks.tenantRows = [tenantRow];
+    let attempt = 0;
+    mocks.respondPayment = () =>
+      (attempt += 1) < 3
+        ? { data: null, error: { code: "500", message: "transient" }, count: null }
+        : { data: [paymentRow], error: null, count: 1 };
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 1, pageSize: 100 }, appClient);
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [{ ...paymentRow, tenant: tenantRow }], count: 1 });
+    expect(mocks.paymentCalls.filter((call) => !isHeadQuery(call))).toHaveLength(3);
+    appClient.clear();
+  });
+
+  // PR #36 P2 #3a: missing Content-Range on retry falls back to HEAD count when row count is consistent.
+  it("falls back to HEAD count when retry GET returns consistent rows with count null", async () => {
+    const paymentRow = buildPaymentRow();
+    const tenantRow = buildTenantRow();
+    mocks.tenantRows = [tenantRow];
+    stubRangeRecovery(
+      { data: null, error: null, count: 101 },
+      { data: [paymentRow], error: null, count: null },
+    );
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 100 });
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [{ ...paymentRow, tenant: tenantRow }], count: 101 });
+  });
+
+  // PR #36 P2 #3b: minPossibleCount (from + rows = 20) > HEAD count (11) with count null must reject once.
+  it("rejects without extra retry when retry returns count null contradicting HEAD count", async () => {
+    const appClient = createAppRetryClient();
+    const rows = Array.from({ length: 10 }, (_, idx) =>
+      buildPaymentRow({ id: `11111111-1111-4111-8111-11111111110${idx}`, code: `PAY-${idx}` }),
+    );
+    stubRangeRecovery(
+      { data: null, error: null, count: 11 },
+      { data: rows, error: null, count: null },
+    );
+    const result = await runUsePayments({ tenantId: RENTER_A, page: 2, pageSize: 10 }, appClient);
+    expect(result.isError).toBe(true);
+    expect(result.data).toBeUndefined();
+    expect(mocks.paymentCalls.filter(isHeadQuery)).toHaveLength(1);
+    expect(mocks.paymentCalls.filter((call) => !isHeadQuery(call))).toHaveLength(2);
+    appClient.clear();
   });
 });

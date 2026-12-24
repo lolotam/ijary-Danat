@@ -6,6 +6,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { normalizePostgrestSearch } from "@/hooks/querySearch";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchInChunks } from "@/lib/idChunks";
+import { markNonRetryableQueryError } from "@/lib/queryRetry";
 import type {
   PaymentAccountType,
   PaymentMethod,
@@ -101,24 +102,40 @@ function applyPaymentListFilters(
 }
 
 /**
+ * يتحقق من أن العدد الدقيق رقم صحيح غير سالب.
+ *
+ * `null` and `undefined` must stay invalid: coercing a missing count to 0
+ * would turn a failed lookup into a convincing empty page.
+ */
+const isValidExactCount = (value: number | null | undefined): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/**
  * يقرأ صفحات المدفوعات مع استعادة العدد الدقيق عند خطأ النطاق بعد الصفحة الأولى.
  *
  * عند طلب نطاق يبدأ بعد آخر صف، يعيد PostgREST الخطأ `PGRST103` (HTTP 416).
  * الحزمة `@supabase/postgrest-js` تُرجع `{ error, status }` ولا ترمي استثناءً،
  * ولا تقرأ `count` من `Content-Range` إلا في الاستجابات الناجحة (`res.ok`)،
  * فيبقى `count` فارغًا في هذه الحالة (`processResponse` in PostgrestBuilder.ts).
- * يُعالَج الخطأ عند `page > 1` سواء جاء `error.code === "PGRST103"` أو
- * `status === 416` بدون الرمز. بعدها يُجرى استعلام `head` بنفس المرشحات:
- * - إن كان `exactCount` غير صالح أو مفقودًا: يُرفض الطلب بالخطأ الأصلي.
- * - إن كان `from >= exactCount`: يُرجع `{ items: [], count: exactCount }`.
- * - إن كان `exactCount > from`: يُعاد `GET` النطاقي مرة واحدة فقط، ويُرفض
- *   الطلب إن فشلت المحاولة أو عادت فارغة بينما `resolvedCount > from`.
+ * يُعالَج فشل النطاق عند `page > 1` إذا كان `status === 416` أو
+ * `error.code === "PGRST103"`، حتى لو غاب `error` تمامًا. بعدها يُجرى استعلام
+ * `head` بنفس المرشحات:
+ * - فشل استعلام العدّ، أو كون `exactCount` غير صالح: يُرفض الطلب.
+ * - `from >= exactCount`: يُرجع `{ items: [], count: exactCount }`.
+ * - `exactCount > from`: يُعاد `GET` النطاقي مرة واحدة فقط، ويُرفض الطلب إن
+ *   فشلت المحاولة، أو لم تُرجع مصفوفة، أو ناقض العدّ `from + retry.data.length`،
+ *   أو عادت فارغة بينما `resolvedCount > from`.
+ * - كل أخطاء الاسترداد موسومة بـ `markNonRetryableQueryError` كي لا يضاعف
+ *   `shouldRetryQuery` الطلبات بعد استنفاد مسار الاسترداد.
+ * - خارج هذا المسار: يُرمى الخطأ كما هو (فتبقى إعادة المحاولة العابرة)، وتُرفض
+ *   استجابة `GET` غير المصفوفة (`204` أو `null`) في المسارين.
  *
  * `@supabase/postgrest-js` returns `{ error, status }` without throwing and
  * only parses `Content-Range` into `count` when the response is OK. A
  * non-OK 416 therefore leaves `count` null; we never coerce that to 0, since
- * an empty page with a wrong count would hide real rows. Page 1 and every
- * other error reject normally.
+ * an empty page with a wrong count would hide real rows. Recovery errors are
+ * marked non-retryable (a WeakSet, so frozen SDK errors are untouched);
+ * ordinary failures are rethrown unmarked and keep their transient retries.
  */
 export function usePayments(params: PaymentListParams = {}, enabled = true) {
   const {
@@ -190,29 +207,44 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
           filters,
         );
       const { data, error, count, status: httpStatus } = await buildRangeQuery();
-      let paymentRows = data ?? [];
-      let totalCount = count;
-      if (error) {
-        if (!(page > 1 && (error.code === "PGRST103" || httpStatus === 416))) throw error;
+      const isRangeMiss = page > 1 && (httpStatus === 416 || error?.code === "PGRST103");
+      let paymentRows: typeof data;
+      let totalCount: number | null;
+      if (isRangeMiss) {
+        const rangeError =
+          error ??
+          Object.assign(new Error("Requested range not satisfiable"), {
+            code: "PGRST103",
+            status: httpStatus,
+          });
         const countQuery = applyPaymentListFilters(
           supabase.from("payments").select("*", { count: "exact", head: true }),
           filters,
         );
         const { error: countError, count: exactCount } = await countQuery;
-        if (countError) throw countError;
-        if (typeof exactCount !== "number" || !Number.isInteger(exactCount) || exactCount < 0) {
-          throw error;
-        }
+        if (countError) throw markNonRetryableQueryError(countError);
+        if (!isValidExactCount(exactCount)) throw markNonRetryableQueryError(rangeError);
         if (from >= exactCount) return { items: [] as PaymentWithTenant[], count: exactCount };
         const retry = await buildRangeQuery();
-        if (retry.error) throw retry.error;
-        const resolvedCount =
-          typeof retry.count === "number" && Number.isInteger(retry.count) && retry.count >= 0
-            ? retry.count
-            : exactCount;
-        if (retry.data.length === 0 && resolvedCount > from) throw error;
+        if (retry.error) throw markNonRetryableQueryError(retry.error);
+        if (!Array.isArray(retry.data)) {
+          throw markNonRetryableQueryError(
+            new Error("Unexpected empty payments response on range retry"),
+          );
+        }
+        const minPossibleCount = from + retry.data.length;
+        const resolvedCount = isValidExactCount(retry.count) ? retry.count : exactCount;
+        if (resolvedCount < minPossibleCount) throw markNonRetryableQueryError(rangeError);
+        if (retry.data.length === 0 && resolvedCount > from) {
+          throw markNonRetryableQueryError(rangeError);
+        }
         paymentRows = retry.data;
         totalCount = resolvedCount;
+      } else {
+        if (error) throw error;
+        if (!Array.isArray(data)) throw new Error("Unexpected empty payments response");
+        paymentRows = data;
+        totalCount = count;
       }
       const tenantIds = [...new Set(paymentRows.map((payment) => payment.tenant_id))];
       const tenantResult = tenantIds.length

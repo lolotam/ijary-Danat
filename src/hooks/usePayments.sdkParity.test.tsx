@@ -188,6 +188,15 @@ describe("usePayments real Supabase SDK wire parity (Issues #29, #31)", () => {
     );
     expect(paymentGet).toBeDefined();
     expect(paymentHead).toBeDefined();
+    // PR #36 P2 #4: verify select matches "*" and HEAD drops paging params that GET carries.
+    expect(paymentGet!.url.searchParams.get("select")).toBe("*");
+    expect(paymentHead!.url.searchParams.get("select")).toBe("*");
+    expect(paymentGet!.url.searchParams.get("order")).not.toBeNull();
+    expect(paymentGet!.url.searchParams.get("offset")).not.toBeNull();
+    expect(paymentGet!.url.searchParams.get("limit")).not.toBeNull();
+    expect(paymentHead!.url.searchParams.get("order")).toBeNull();
+    expect(paymentHead!.url.searchParams.get("offset")).toBeNull();
+    expect(paymentHead!.url.searchParams.get("limit")).toBeNull();
     expect(extractFilterParams(paymentHead!.url)).toEqual(extractFilterParams(paymentGet!.url));
     expect(paymentHead!.url.searchParams.getAll("amount")).toEqual(["gte.0", "lte.0"]);
     expect(paymentHead!.url.searchParams.get("or")).toContain(
@@ -253,5 +262,59 @@ describe("usePayments real Supabase SDK wire parity (Issues #29, #31)", () => {
 
     expect(result.isError).toBe(true);
     expect(result.data).toBeUndefined();
+  });
+
+  // PR #36 P1 #1a: HTTP 416 with JSON body `null` yields { data: null, error: null, status: 416 }.
+  it("recovers exact count via HEAD when HTTP 416 returns JSON null body", async () => {
+    mocks.handler = (req) => {
+      if (req.method === "HEAD") {
+        return jsonResponse(null, 200, { "content-range": "*/80" });
+      }
+      return new Response("null", {
+        status: 416,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 });
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.data).toEqual({ items: [], count: 80 });
+    expect(
+      mocks.requests.filter(
+        (req) => req.url.pathname === "/rest/v1/payments" && req.method === "HEAD",
+      ),
+    ).toHaveLength(1);
+  });
+
+  // PR #36 P1 #1b: HTTP 204 (data: null, error: null) on first GET must reject instead of returning empty.
+  it("rejects when initial GET returns HTTP 204 with empty body", async () => {
+    mocks.handler = () => new Response(null, { status: 204 });
+
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 });
+
+    expect(result.isError).toBe(true);
+    expect(result.data).toBeUndefined();
+  });
+
+  // PR #36 P1 #1b: HTTP 204 on recovery retry GET must reject with a clean error, not TypeError.
+  it("rejects cleanly without TypeError when recovery retry GET returns HTTP 204", async () => {
+    let paymentGetCount = 0;
+    mocks.handler = (req) => {
+      if (req.method === "HEAD") {
+        return jsonResponse(null, 200, { "content-range": "*/101" });
+      }
+      paymentGetCount += 1;
+      if (paymentGetCount === 1) {
+        return jsonResponse({ code: "PGRST103", message: "Requested range not satisfiable" }, 416);
+      }
+      return new Response(null, { status: 204 });
+    };
+
+    const result = await runUsePayments({ tenantId: TENANT_A, page: 2, pageSize: 100 });
+
+    expect(result.isError).toBe(true);
+    expect(result.data).toBeUndefined();
+    expect(result.error).not.toBeInstanceOf(TypeError);
   });
 });

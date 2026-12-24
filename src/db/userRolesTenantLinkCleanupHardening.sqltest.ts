@@ -133,7 +133,7 @@ async function attemptGucBypass(
   }
   if (mode === "nonApi") {
     await c.query(
-      `create role __test_non_api_359 nologin; grant __test_non_api_359 to current_user; grant usage on schema public to __test_non_api_359; grant select, delete on public.user_roles to __test_non_api_359; create policy __t_del on public.user_roles for delete to __test_non_api_359 using (true); create policy __t_sel on public.user_roles for select to __test_non_api_359 using (true);`,
+      `create role __test_non_api_359 nologin; do $$ begin execute format('grant __test_non_api_359 to %I', current_user); end $$; grant usage on schema public to __test_non_api_359; grant select, delete on public.user_roles to __test_non_api_359; create policy __t_del on public.user_roles for delete to __test_non_api_359 using (true); create policy __t_sel on public.user_roles for select to __test_non_api_359 using (true);`,
     );
     await setGuc(c, "request.jwt.claims", "");
     await setGuc(c, guc, gucVal);

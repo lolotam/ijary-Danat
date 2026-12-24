@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { guardModuleRoute } from "@/company/requireModule";
 import { FilePlus2, PieChart, ShieldCheck, TrendingUp, Undo2, Wallet } from "lucide-react";
@@ -55,6 +56,39 @@ export const Route = createFileRoute("/admin/payments")({
   component: PaymentsPage,
 });
 
+type PaymentsFilterTuple = ReturnType<typeof toPaymentQueryParams> & {
+  pageSize: number;
+  search: string;
+};
+
+/**
+ * يطابق مفتاح استعلام `["payments", params]` مع مجموعة الفلاتر النشطة تماماً (دون الصفحة).
+ *
+ * Only entries whose amount/date/method/status/tenant/pageSize/search equal the
+ * active tuple match, so unrelated cached views (e.g. `bank_transfer`) are
+ * never evicted. `undefined` equals an omitted property, which is exact here.
+ */
+function matchesPaymentsFilterTuple(
+  queryKey: readonly unknown[],
+  activeFilters: PaymentsFilterTuple,
+): boolean {
+  if (queryKey[0] !== "payments") return false;
+  const keyParams = queryKey[1];
+  if (typeof keyParams !== "object" || keyParams === null) return false;
+  const params = keyParams as Record<string, unknown>;
+  return (
+    params.amountMax === activeFilters.amountMax &&
+    params.amountMin === activeFilters.amountMin &&
+    params.dateFrom === activeFilters.dateFrom &&
+    params.dateTo === activeFilters.dateTo &&
+    params.method === activeFilters.method &&
+    params.pageSize === activeFilters.pageSize &&
+    (params.search === undefined ? "" : params.search) === activeFilters.search &&
+    params.status === activeFilters.status &&
+    params.tenantId === activeFilters.tenantId
+  );
+}
+
 /**
  * Full payments — the original screen, now one section of Payment and Refund.
  *
@@ -82,16 +116,60 @@ function FullPaymentsPanel() {
   const [receiptPayment, setReceiptPayment] = useState<PaymentWithTenant | null>(null);
   const [pageSize, setPageSize] = useState(10);
   const [filters, setFilters] = useState<PaymentFilters>(emptyPaymentFilters);
+  const queryClient = useQueryClient();
+  const [keptCountState, setKeptCountState] = useState<{ key: string; count: number } | null>(null);
   const canRead = permissions.can(PERMISSIONS.PAYMENTS_READ);
-  const payments = usePayments(
-    { page, pageSize, search: debouncedSearch, ...toPaymentQueryParams(filters) },
-    canRead,
+  const activeFilterTuple = useMemo<PaymentsFilterTuple>(
+    () => ({ ...toPaymentQueryParams(filters), pageSize, search: debouncedSearch }),
+    [filters, pageSize, debouncedSearch],
   );
+  const filterKey = JSON.stringify(activeFilterTuple);
+  const payments = usePayments({ page, ...activeFilterTuple }, canRead);
+
+  const successCount = canRead && payments.isSuccess ? payments.data.count : null;
+  const lastValidPage =
+    successCount === null ? null : Math.max(1, Math.ceil(successCount / pageSize));
+  const pageOutOfRange = lastValidPage !== null && page > lastValidPage;
+
+  /**
+   * يحتفظ بآخر عدد ناجح مرتبطاً بمجموعة الفلاتر الحالية فقط.
+   */
+  useEffect(() => {
+    if (successCount === null) return;
+    setKeptCountState((current) =>
+      current?.key === filterKey && current.count === successCount
+        ? current
+        : { key: filterKey, count: successCount },
+    );
+  }, [successCount, filterKey]);
+
+  /**
+   * يحذف صفحات المدفوعات المخبّأة للفلاتر النشطة فقط ثم ينقل العرض إلى آخر صفحة صالحة.
+   */
+  useEffect(() => {
+    if (!pageOutOfRange || lastValidPage === null) return;
+    queryClient.removeQueries({
+      queryKey: ["payments"],
+      predicate: (query) => matchesPaymentsFilterTuple(query.queryKey, activeFilterTuple),
+    });
+    setPage(lastValidPage);
+  }, [pageOutOfRange, lastValidPage, queryClient, activeFilterTuple]);
+
+  const loading = pageOutOfRange || Boolean(payments.isPending || payments.isLoading);
+  const visibleItems = !loading && !payments.isError ? (payments.data?.items ?? []) : [];
+  const keptCount = keptCountState?.key === filterKey ? keptCountState.count : null;
+  const activeCount = successCount ?? keptCount;
+  const pagerCount =
+    !loading &&
+    activeCount !== null &&
+    (activeCount === 0 || page <= Math.max(1, Math.ceil(activeCount / pageSize)))
+      ? activeCount
+      : null;
   const {
     sort,
     toggle,
     sorted: sortedPayments,
-  } = useTableSort(payments.data?.items ?? [], (payment, key) =>
+  } = useTableSort(visibleItems, (payment, key) =>
     key === "tenant"
       ? payment.tenant
         ? tenantDisplayName(payment.tenant, locale)
@@ -157,12 +235,12 @@ function FullPaymentsPanel() {
         </CardHeader>
         <CardContent className="p-0">
           <TableState
-            loading={payments.isLoading}
-            error={payments.isError}
-            empty={!payments.data?.items.length}
+            loading={loading}
+            error={!loading && payments.isError}
+            empty={!loading && !payments.isError && visibleItems.length === 0}
           >
             <PaymentsTable
-              items={payments.data?.items ?? []}
+              items={visibleItems}
               sortedItems={sortedPayments}
               sort={sort}
               toggle={toggle}
@@ -174,13 +252,15 @@ function FullPaymentsPanel() {
               onReverse={setReverseTarget}
             />
           </TableState>
-          <Pager
-            page={page}
-            pageSize={pageSize}
-            count={payments.data?.count ?? 0}
-            setPage={setPage}
-            setPageSize={setPageSize}
-          />
+          {pagerCount !== null && (
+            <Pager
+              page={page}
+              pageSize={pageSize}
+              count={pagerCount}
+              setPage={setPage}
+              setPageSize={setPageSize}
+            />
+          )}
         </CardContent>
       </Card>
 

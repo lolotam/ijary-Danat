@@ -12,6 +12,7 @@
  * which file ends up calling them.
  */
 import { act, type ComponentType } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -103,8 +104,9 @@ const en = dictionaries.en;
 
 let container: HTMLDivElement;
 let root: Root;
+let queryClient: QueryClient;
 
-/** يركّب صفحة الدفعات بالإنجليزية ويترك المؤثرات تستقر. */
+/** يركّب صفحة الدفعات بالإنجليزية ضمن QueryClient جديد ويترك المؤثرات تستقر. */
 async function mount(): Promise<void> {
   localStorage.setItem(LOCALE_STORAGE_KEY, "en");
   container = document.createElement("div");
@@ -112,9 +114,11 @@ async function mount(): Promise<void> {
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <I18nProvider>
-        <PaymentsPage />
-      </I18nProvider>,
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider>
+          <PaymentsPage />
+        </I18nProvider>
+      </QueryClientProvider>,
     );
   });
 }
@@ -154,12 +158,16 @@ async function typeInto(element: HTMLInputElement | HTMLTextAreaElement, value: 
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   mocks.reverse.mockReset().mockResolvedValue(undefined);
   mocks.allocate.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
   act(() => root.unmount());
+  queryClient.clear();
   container.remove();
   document.body.replaceChildren();
   localStorage.removeItem(LOCALE_STORAGE_KEY);

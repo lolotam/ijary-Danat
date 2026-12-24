@@ -27,14 +27,30 @@ export function useMyRoles() {
   });
 }
 
+/**
+ * يقرأ أدوار المستخدم وصلاحياته، ويعرض حقل `isPending` وإجراء إعادة محاولة يعيد تحميل الاستعلام الفاشل فقط.
+ *
+ * `isPending` stays true until every required lookup has settled with a result
+ * or an error: the roles query, plus the permissions query when the roles are
+ * a non-empty non-admin list. It is also true while a first read is paused,
+ * which is why `isLoading` alone was not enough — a paused read is not fetching,
+ * so `isLoading` is false and callers could decide access before the roles
+ * were known. A signed-out user has no required lookup, so `isPending` is
+ * false for them.
+ *
+ * Retrying a read never changes financial state; it exists so a failed role or
+ * permission lookup can resolve before the caller decides access.
+ */
 export function usePermissions() {
+  const { user } = useAuth();
   const rolesQuery = useMyRoles();
   const roles = rolesQuery.data ?? [];
   const isAdmin = roles.includes("admin");
+  const permissionsRequired = rolesQuery.isSuccess && roles.length > 0 && !isAdmin;
 
   const permissionsQuery = useQuery({
     queryKey: ["my-permissions", [...roles].sort()],
-    enabled: rolesQuery.isSuccess && roles.length > 0 && !isAdmin,
+    enabled: permissionsRequired,
     queryFn: async (): Promise<PermissionCode[]> => {
       const { data, error } = await supabase
         .from("role_permissions")
@@ -52,6 +68,19 @@ export function usePermissions() {
     [permissionsQuery.data],
   );
 
+  /**
+   * يعيد تحميل استعلام الأدوار إن فشل، وإلا استعلام الصلاحيات إن فشل، وإلا يكتفي بوعد محلول.
+   */
+  const retry = async () => {
+    if (rolesQuery.error) {
+      await rolesQuery.refetch();
+      return;
+    }
+    if (permissionsQuery.error) {
+      await permissionsQuery.refetch();
+    }
+  };
+
   return {
     roles,
     isAdmin,
@@ -61,6 +90,10 @@ export function usePermissions() {
     canAny: (codes: readonly PermissionCode[]) =>
       isAdmin || codes.some((code) => permissionSet.has(code)),
     isLoading: rolesQuery.isLoading || (!isAdmin && permissionsQuery.isLoading),
+    isPending:
+      (Boolean(user?.id) && rolesQuery.isPending) ||
+      (permissionsRequired && permissionsQuery.isPending),
     error: rolesQuery.error ?? permissionsQuery.error,
+    retry,
   };
 }

@@ -41,15 +41,20 @@ export function ModuleHeader({
   );
 }
 
+/**
+ * يعرض حالة الجدول: التحميل أو الخطأ أو الفراغ أو المحتوى، مع إعادة المحاولة عند توفيرها.
+ */
 export function TableState({
   loading,
   error,
   empty,
+  onRetry,
   children,
 }: {
   loading: boolean;
   error: boolean;
   empty: boolean;
+  onRetry?: () => void;
   children: ReactNode;
 }) {
   const { t } = useI18n();
@@ -61,7 +66,17 @@ export function TableState({
         ))}
       </div>
     );
-  if (error) return <p className="p-6 text-base text-destructive">{t("common.error")}</p>;
+  if (error)
+    return onRetry ? (
+      <div className="flex items-center gap-3 p-6">
+        <p className="text-base text-destructive">{t("common.error")}</p>
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    ) : (
+      <p className="p-6 text-base text-destructive">{t("common.error")}</p>
+    );
   if (empty)
     return <p className="p-8 text-center text-base text-muted-foreground">{t("common.empty")}</p>;
   return <>{children}</>;

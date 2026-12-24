@@ -38,12 +38,16 @@ async function seedUserWithRole(
 
 type MonthInvoice = { id: string; total: number };
 
-/** يولّد فواتير العقد ويرجعها مرتبة من الأقدم إلى الأحدث. */
+/**
+ * يولّد فواتير العقد ويرجعها مرتبة من الأقدم إلى الأحدث.
+ * نستخدم سنة تاريخية مكتملة (2025) لأن `generate_invoices` يبدأ من الشهر الحالي
+ * في السنة الجارية (الهجرة 284)، ما يضمن وجود فواتير يناير وفبراير دائمًا.
+ */
 async function invoicesOldestFirst(
   client: PoolClient,
   contractId: string,
 ): Promise<MonthInvoice[]> {
-  await client.query(`select public.generate_invoices($1::uuid, 2026)`, [contractId]);
+  await client.query(`select public.generate_invoices($1::uuid, 2025)`, [contractId]);
   const { rows } = await client.query<{ id: string; total: string }>(
     `select id, total from public.invoices where contract_id = $1
       order by period_year, period_month, code`,
@@ -83,8 +87,8 @@ function allocate(
 /** عقد بشهرين مفتوحين على الأقل، ودفعة تكفي لهما، ومستخدم يملك payments.create. */
 async function seedTwoOpenMonths(client: PoolClient) {
   const fixture = await seedContract(client, {
-    startDate: "2026-01-01",
-    endDate: "2026-12-31",
+    startDate: "2025-01-01",
+    endDate: "2025-12-31",
     monthlyAmount: 300,
   });
   const invoices = await invoicesOldestFirst(client, fixture.contractId);
@@ -186,8 +190,8 @@ describe("apply_payment_allocation enforces oldest-first for direct callers (mig
       // A second contract for the SAME tenant, so one payment can span both.
       const b = await seedContract(client, {
         companyId: a.companyId,
-        startDate: "2026-01-01",
-        endDate: "2026-12-31",
+        startDate: "2025-01-01",
+        endDate: "2025-12-31",
         monthlyAmount: 200,
       });
       await client.query(`update public.contracts set tenant_id = $1 where id = $2`, [

@@ -154,6 +154,10 @@ export function UsersTable({
                   {profile.roles.map((role) => (
                     <Badge key={role} variant="secondary" className="gap-1">
                       {t(`roles.${role}`)}
+                      {/* Hide the × where the server would refuse the revoke
+                          anyway (COMPANY_OWNER_PROTECTED): the owner's `admin`
+                          role from everyone, and the owner's `tenant` role
+                          from everyone but the owner themselves. */}
                       {canRevoke &&
                         !(profile.is_company_owner && role === "admin") &&
                         !(

@@ -2,6 +2,20 @@
 
 Guidance for coding agents working in this repository.
 
+## Unified delivery pipeline v1.1
+
+At task start and handoff, every manager, implementer, test author and reviewer reads the
+[IJARY constitution](.specify/memory/constitution.md) and the [delivery policy](docs/delivery-pipeline.md).
+Include the constitution path and applicable rules in every assignment. Reply to the owner
+in Arabic throughout, including progress, questions, decision cards and reports. Keep
+English only for technical terms and exact names or identifiers.
+
+The manager selects and starts Light, Medium or Heavy automatically. Medium and Heavy
+require independent tests and at most three joint rounds of the policy's reviewer and the
+Codex Bot.
+Get approval before any extra round. Failed checks and P0/P1 block merge. Record deferred
+findings in GitHub. Preserve IJARY release approval, company isolation and all holds.
+
 ## What this project is
 
 **IJARY** — Multi-company Estate Rental Management SaaS (Kuwait), converted in
@@ -38,9 +52,9 @@ Always use these terms consistently across code, specs, and docs:
 - **No command, migration, script, or deployment in this repository targets
   Danat's production** (`ssh-danatfuture-mcp`, `danatfuture-*` containers, or
   Danat's live server/database).
-- IJARY is a separate deployment on the owner's Contabo server managed with
-  Dokploy and Traefik behind Cloudflare (`ijary.app`). Danat's live data is not
-  migrated in this conversion.
+- IJARY has its own [deployment procedure](deploy/ijary/README.md). A push to
+  `main` triggers Dokploy. Obtain explicit owner approval at release time before
+  merging to `main`. Keep Danat's live data outside this project.
 - Do not deploy or touch any server without the owner's explicit go-ahead at that
   moment.
 

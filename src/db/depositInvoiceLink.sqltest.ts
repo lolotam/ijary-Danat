@@ -27,14 +27,16 @@ type Scenario = Awaited<ReturnType<typeof scenario>>;
 
 /**
  * عقد بفواتير مولّدة وإيداع بنكي غير مرتبط بعد.
+ * نستخدم سنة تاريخية مكتملة (2025) لأن `generate_invoices` يبدأ من الشهر الحالي
+ * في السنة الجارية (الهجرة 284)، فيولّد 12 فاتورة ثابتة طوال العام.
  */
 async function scenario(client: PoolClient, monthlyAmount = 500) {
   const fx = await seedContract(client, {
-    startDate: "2026-01-01",
-    endDate: "2026-12-31",
+    startDate: "2025-01-01",
+    endDate: "2025-12-31",
     monthlyAmount,
   });
-  await client.query(`select public.generate_invoices($1::uuid, 2026)`, [fx.contractId]);
+  await client.query(`select public.generate_invoices($1::uuid, 2025)`, [fx.contractId]);
   const invoices = await client.query<{
     id: string;
     total: string;
@@ -60,7 +62,7 @@ async function insertDeposit(
     `insert into public.deposits
        (code, company_id, deposit_date, bank_name, amount, currency, deposit_type,
         status, contract_id, invoice_id)
-     values (public.next_deposit_code(), $1, '2026-01-05', 'Gulf Bank', $2, 'KWD', $3,
+     values (public.next_deposit_code(), $1, '2025-01-05', 'Gulf Bank', $2, 'KWD', $3,
              $4, $5, $6)
      returning id`,
     [
@@ -404,7 +406,7 @@ describe("the link and the money it moves are guarded", () => {
           `insert into public.deposits
              (code, company_id, deposit_date, bank_name, amount, currency, deposit_type,
               status, contract_id, invoice_id)
-           values (public.next_deposit_code(), $1, '2026-01-05', 'Gulf Bank', 100, 'KWD',
+           values (public.next_deposit_code(), $1, '2025-01-05', 'Gulf Bank', 100, 'KWD',
                    'cash', 'pending', $2, $3)`,
           [fx.companyId, fx.contractId, other.invoices[0].id],
         ),
@@ -426,7 +428,7 @@ describe("the link and the money it moves are guarded", () => {
           `insert into public.deposits
              (code, company_id, deposit_date, bank_name, amount, currency, deposit_type,
               status, invoice_id)
-           values (public.next_deposit_code(), $1, '2026-01-05', 'Gulf Bank', 100, 'KWD',
+           values (public.next_deposit_code(), $1, '2025-01-05', 'Gulf Bank', 100, 'KWD',
                    'cash', 'pending', $2)`,
           [fx.companyId, fx.invoices[0].id],
         ),
@@ -445,7 +447,7 @@ describe("the link and the money it moves are guarded", () => {
           `insert into public.deposits
              (code, company_id, deposit_date, bank_name, amount, currency, deposit_type,
               status, contract_id)
-           values (public.next_deposit_code(), $1, '2026-01-05', 'Gulf Bank', 100, 'KWD',
+           values (public.next_deposit_code(), $1, '2025-01-05', 'Gulf Bank', 100, 'KWD',
                    'cash', 'pending', $2)`,
           [fx.companyId, fx.contractId],
         ),
@@ -463,7 +465,7 @@ describe("the link and the money it moves are guarded", () => {
         client.query(
           `insert into public.deposits
              (code, company_id, deposit_date, bank_name, amount, currency, deposit_type, status)
-           values (public.next_deposit_code(), $1, '2026-01-05', 'Gulf Bank', 100, 'USD',
+           values (public.next_deposit_code(), $1, '2025-01-05', 'Gulf Bank', 100, 'USD',
                    'cash', 'pending')`,
           [fx.companyId],
         ),
@@ -497,7 +499,7 @@ describe("the link and the money it moves are guarded", () => {
           `insert into public.deposits
              (code, company_id, deposit_date, bank_name, amount, currency, deposit_type,
               status, contract_id, invoice_id)
-           values (public.next_deposit_code(), $1, '2026-02-05', 'Gulf Bank', 500, 'KWD',
+           values (public.next_deposit_code(), $1, '2025-02-05', 'Gulf Bank', 500, 'KWD',
                    'cash', 'confirmed', $2, $3)`,
           [fx.companyId, fx.contractId, fx.invoices[1].id],
         ),
@@ -510,8 +512,8 @@ describe("the link and the money it moves are guarded", () => {
   test("deleting an invoice unlinks a pending deposit instead of failing", async () => {
     await withRollback(async (client) => {
       const fx = await scenario(client);
-      // `generate_invoices` stops at the current month by design, so a full year
-      // is not twelve rows — take the last one it actually created.
+      // With the completed 2025 fixture year, `generate_invoices` creates all
+      // twelve monthly invoices; take the last one (December).
       const invoice = fx.invoices[fx.invoices.length - 1];
       const depositId = await insertDeposit(client, fx, {
         amount: 100,

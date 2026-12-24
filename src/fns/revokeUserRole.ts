@@ -7,6 +7,11 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { requirePermission } from "@/fns/requirePermission";
 import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
 
+const schema = z.object({
+  userId: z.string().uuid(),
+  role: z.enum(["admin", "accountant", "collector", "readonly", "tenant"]),
+});
+
 /**
  * يسحب دوراً من مستخدم، ويزيل عند سحب دور المستأجر روابطه المرتبطة مع حماية المالك الأساسي للشركة.
  *
@@ -35,12 +40,6 @@ import { COMPANY_OWNER_PROTECTED } from "@/lib/companyOwnerProtection";
  * Revoking a managerial role deliberately touches neither link — an accountant
  * who also holds `tenant` keeps their portal access.
  */
-
-const schema = z.object({
-  userId: z.string().uuid(),
-  role: z.enum(["admin", "accountant", "collector", "readonly", "tenant"]),
-});
-
 export const revokeUserRole = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) => schema.parse(data))

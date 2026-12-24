@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { guardModuleRoute } from "@/company/requireModule";
 import { FilePlus2, PieChart, ShieldCheck, TrendingUp, Undo2, Wallet } from "lucide-react";
@@ -55,7 +56,43 @@ export const Route = createFileRoute("/admin/payments")({
   component: PaymentsPage,
 });
 
+type PaymentsFilterTuple = ReturnType<typeof toPaymentQueryParams> & {
+  pageSize: number;
+  search: string;
+};
+
 /**
+ * يطابق مفتاح استعلام `["payments", params]` مع مجموعة الفلاتر النشطة تماماً (دون الصفحة).
+ *
+ * Only entries whose amount/date/method/status/tenant/pageSize/search equal the
+ * active tuple match, so unrelated cached views (e.g. `bank_transfer`) are
+ * never evicted. `undefined` equals an omitted property, which is exact here.
+ */
+function matchesPaymentsFilterTuple(
+  queryKey: readonly unknown[],
+  activeFilters: PaymentsFilterTuple,
+): boolean {
+  if (queryKey[0] !== "payments") return false;
+  const keyParams = queryKey[1];
+  if (typeof keyParams !== "object" || keyParams === null) return false;
+  const params = keyParams as Record<string, unknown>;
+  return (
+    params.amountMax === activeFilters.amountMax &&
+    params.amountMin === activeFilters.amountMin &&
+    params.dateFrom === activeFilters.dateFrom &&
+    params.dateTo === activeFilters.dateTo &&
+    params.method === activeFilters.method &&
+    params.pageSize === activeFilters.pageSize &&
+    (params.search === undefined ? "" : params.search) === activeFilters.search &&
+    params.status === activeFilters.status &&
+    params.tenantId === activeFilters.tenantId
+  );
+}
+
+/**
+ * يعرض شاشة المدفوعات الكاملة: القائمة المرقّمة والفلاتر والبحث، ويفتح حوارات التسوية والإيصال والعكس.
+ * رقم الصفحة مرتبط بمجموعة الفلاتر النشطة، فأي تغيير في البحث أو الفلاتر أو حجم الصفحة يعيده إلى 1.
+ *
  * Full payments — the original screen, now one section of Payment and Refund.
  *
  * Kept intact rather than merged into the new panels: this is the only surface
@@ -70,7 +107,6 @@ export const Route = createFileRoute("/admin/payments")({
 function FullPaymentsPanel() {
   const { locale, t } = useI18n();
   const permissions = usePermissions();
-  const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search);
   const [createOpen, setCreateOpen] = useState(false);
@@ -82,16 +118,88 @@ function FullPaymentsPanel() {
   const [receiptPayment, setReceiptPayment] = useState<PaymentWithTenant | null>(null);
   const [pageSize, setPageSize] = useState(10);
   const [filters, setFilters] = useState<PaymentFilters>(emptyPaymentFilters);
+  const queryClient = useQueryClient();
+  const [keptCountState, setKeptCountState] = useState<{ key: string; count: number } | null>(null);
   const canRead = permissions.can(PERMISSIONS.PAYMENTS_READ);
-  const payments = usePayments(
-    { page, pageSize, search: debouncedSearch, ...toPaymentQueryParams(filters) },
-    canRead,
+  const queryFilterParams = useMemo(() => toPaymentQueryParams(filters), [filters]);
+  const activeFilterTuple = useMemo<PaymentsFilterTuple>(
+    () => ({ ...queryFilterParams, pageSize, search: debouncedSearch }),
+    [queryFilterParams, pageSize, debouncedSearch],
   );
+  const filterKey = JSON.stringify(activeFilterTuple);
+  // Total matches depend on the filters and search only, never on pageSize.
+  const countFilterKey = JSON.stringify({ ...queryFilterParams, search: debouncedSearch });
+  // The page belongs to the filter tuple it was chosen under: when the debounced
+  // search lands after the user clicked Next, the key changes and page reads 1,
+  // so a new search can never start on page 2.
+  const [pageState, setPageState] = useState<{ key: string; page: number }>({
+    key: "",
+    page: 1,
+  });
+  const page = pageState.key === filterKey ? pageState.page : 1;
+  /** يحدّث رقم الصفحة مربوطاً بمجموعة الفلاتر الفعلية النشطة حالياً. */
+  const setPage = useCallback(
+    (nextPage: number) => setPageState({ key: filterKey, page: nextPage }),
+    [filterKey],
+  );
+  const payments = usePayments({ page, ...activeFilterTuple }, canRead);
+
+  const successCount = canRead && payments.isSuccess ? payments.data.count : null;
+  const lastValidPage =
+    successCount === null ? null : Math.max(1, Math.ceil(successCount / pageSize));
+  const pageOutOfRange = lastValidPage !== null && page > lastValidPage;
+
+  /**
+   * يحتفظ بآخر عدد ناجح مرتبطاً بفلاتر البيانات والبحث فقط دون حجم الصفحة؛
+   * فإذا فشل طلب حجم صفحة جديد (مثل 10 ← 100) بقي الترقيم ومحدّد الحجم ظاهرَين ليعود المستخدم إلى 10.
+   */
+  useEffect(() => {
+    if (successCount === null) return;
+    setKeptCountState((current) =>
+      current?.key === countFilterKey && current.count === successCount
+        ? current
+        : { key: countFilterKey, count: successCount },
+    );
+  }, [successCount, countFilterKey]);
+
+  /**
+   * يحذف صفحات المدفوعات المخبّأة للفلاتر النشطة فقط ثم ينقل العرض إلى آخر صفحة صالحة.
+   */
+  useEffect(() => {
+    if (!pageOutOfRange || lastValidPage === null) return;
+    queryClient.removeQueries({
+      queryKey: ["payments"],
+      predicate: (query) => matchesPaymentsFilterTuple(query.queryKey, activeFilterTuple),
+    });
+    setPage(lastValidPage);
+  }, [pageOutOfRange, lastValidPage, queryClient, activeFilterTuple, setPage]);
+
+  /** يعيد تحميل صفحة المدفوعات الحالية بعد فشل قراءتها دون تعديل أي بيانات. */
+  function retryPayments() {
+    void payments.refetch();
+  }
+
+  /** يعيد العرض إلى الصفحة الأولى بعد فشل تحميل صفحة لاحقة. */
+  function returnToFirstPage() {
+    setPage(1);
+  }
+
+  const loading = pageOutOfRange || Boolean(payments.isPending || payments.isLoading);
+  const visibleItems = !loading && !payments.isError ? (payments.data?.items ?? []) : [];
+  const keptCount = keptCountState?.key === countFilterKey ? keptCountState.count : null;
+  const activeCount = successCount ?? keptCount;
+  const pagerCount =
+    !loading &&
+    activeCount !== null &&
+    (activeCount === 0 || page <= Math.max(1, Math.ceil(activeCount / pageSize)))
+      ? activeCount
+      : null;
+  const showBackToFirstPage = !loading && payments.isError && page > 1;
   const {
     sort,
     toggle,
     sorted: sortedPayments,
-  } = useTableSort(payments.data?.items ?? [], (payment, key) =>
+  } = useTableSort(visibleItems, (payment, key) =>
     key === "tenant"
       ? payment.tenant
         ? tenantDisplayName(payment.tenant, locale)
@@ -157,12 +265,13 @@ function FullPaymentsPanel() {
         </CardHeader>
         <CardContent className="p-0">
           <TableState
-            loading={payments.isLoading}
-            error={payments.isError}
-            empty={!payments.data?.items.length}
+            loading={loading}
+            error={!loading && payments.isError}
+            empty={!loading && !payments.isError && visibleItems.length === 0}
+            onRetry={retryPayments}
           >
             <PaymentsTable
-              items={payments.data?.items ?? []}
+              items={visibleItems}
               sortedItems={sortedPayments}
               sort={sort}
               toggle={toggle}
@@ -174,13 +283,22 @@ function FullPaymentsPanel() {
               onReverse={setReverseTarget}
             />
           </TableState>
-          <Pager
-            page={page}
-            pageSize={pageSize}
-            count={payments.data?.count ?? 0}
-            setPage={setPage}
-            setPageSize={setPageSize}
-          />
+          {showBackToFirstPage && (
+            <div className="px-6 pb-4">
+              <Button variant="outline" size="sm" onClick={returnToFirstPage}>
+                {t("common.backToFirstPage")}
+              </Button>
+            </div>
+          )}
+          {pagerCount !== null && (
+            <Pager
+              page={page}
+              pageSize={pageSize}
+              count={pagerCount}
+              setPage={setPage}
+              setPageSize={setPageSize}
+            />
+          )}
         </CardContent>
       </Card>
 

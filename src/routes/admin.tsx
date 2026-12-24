@@ -22,6 +22,7 @@ import { WhatsappSessionBanner } from "@/components/admin/WhatsappSessionBanner"
 import { BrandLogo } from "@/components/BrandLogo";
 
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { Button } from "@/components/ui/button";
 
 export const Route = createFileRoute("/admin")({
   ssr: false,
@@ -72,20 +73,33 @@ function AdminLayout() {
       return;
     }
     if (secondFactor !== "pass") return;
-    if (!permissions.isLoading && !permissions.error && !permissions.isStaff) {
+    if (!permissions.isPending && !permissions.error && !permissions.isStaff) {
       navigate({ to: "/portal", search: {} });
     }
   }, [
     loading,
     user,
     secondFactor,
-    permissions.isLoading,
+    permissions.isPending,
     permissions.error,
     permissions.isStaff,
     navigate,
   ]);
 
-  const blocking = loading || !user || permissions.isLoading || secondFactor === "checking";
+  // An error settles the permission wait even while a retry is pending, so the
+  // alert and its retry button win over the loading shell.
+  const blocking =
+    loading ||
+    !user ||
+    secondFactor === "checking" ||
+    (permissions.isPending && !permissions.error);
+
+  /**
+   * يعيد تحميل استعلامات الأدوار والصلاحيات بعد فشلها؛ إعادة القراءة لا تغيّر أي بيانات مالية.
+   */
+  function retryPermissions() {
+    void permissions.retry();
+  }
 
   /**
    * ينهي الجلسة ويعيد الموظف إلى صفحة الدخول.
@@ -134,9 +148,12 @@ function AdminLayout() {
   if (permissions.error) {
     return (
       <div className="grid min-h-dvh place-items-center bg-background px-6">
-        <p className="max-w-sm text-center text-sm text-destructive" role="alert">
-          {t("common.error")}
-        </p>
+        <div role="alert" className="flex max-w-sm flex-col items-center gap-3 text-center">
+          <p className="text-sm text-destructive">{t("common.error")}</p>
+          <Button variant="outline" size="sm" onClick={retryPermissions}>
+            {t("common.retry")}
+          </Button>
+        </div>
       </div>
     );
   }

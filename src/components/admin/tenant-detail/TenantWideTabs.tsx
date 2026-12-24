@@ -5,7 +5,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { PartialPaymentsPanel } from "@/components/admin/PaymentSidePanels";
 import { TableState } from "@/components/admin/Phase2Ui";
 import { InvoiceRowsTable } from "@/components/admin/tenant-detail/InvoiceRowsTable";
-import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
+import { RenterPaymentsPanel } from "@/components/admin/tenant-detail/RenterPaymentsPanel";
 import { TenantDocumentsManager } from "@/components/admin/TenantDocumentsManager";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,10 +23,8 @@ import type { Contract } from "@/hooks/useContracts";
 import type { InvoiceWithRelations } from "@/hooks/useInvoices";
 import type { Tenant } from "@/hooks/useTenants";
 import { useI18n } from "@/i18n/provider";
-import type { Tables } from "@/integrations/supabase/database.types";
 import { formatAmount } from "@/lib/money";
-import { contractStateTone, paymentStatusTone } from "@/lib/statusTone";
-import { tenantWidePaymentSortValue } from "@/lib/adminTableSortValues";
+import { contractStateTone } from "@/lib/statusTone";
 
 interface PagedResult<T> {
   items: T[];
@@ -34,9 +32,10 @@ interface PagedResult<T> {
 }
 
 /**
+ * خصائص تبويبات تفاصيل المستأجر المشتركة بين العرض الشامل وتبويبات العقود.
+ *
  * Everything the tenant detail page needs to show a tenant's position, whether
- * combined or split by contract. Shared with `TenantContractTabs`, which
- * forwards the lot unchanged.
+ * combined or split by contract.
  */
 export interface TenantDetailTabsProps {
   tenantId: string;
@@ -45,17 +44,17 @@ export interface TenantDetailTabsProps {
   contracts: Pick<UseQueryResult, "isLoading" | "error">;
   tenantContracts: Contract[];
   invoices: UseQueryResult<PagedResult<InvoiceWithRelations>>;
-  payments: UseQueryResult<PagedResult<Tables<"payments">>>;
+  canReadPayments?: boolean;
 }
 
 /**
- * The tenant's whole position in one place — every invoice, payment, contract
- * and document across all of their contracts combined.
+ * يعرض الوضع الكامل للمستأجر في مكان واحد: الفواتير والدفعات المقسّمة إلى صفحات والعقود والمستندات.
  *
- * This is what the page showed before contracts got their own tabs, kept
- * intact: the per-contract tabs answer "what happened on this lease", and this
- * one answers "what does this tenant owe us in total", which no single contract
- * tab can.
+ * The tenant's combined view — invoices, paged payments, contracts and documents
+ * across all of their contracts. The per-contract tabs answer "what happened on
+ * this lease", and this one answers "what does this tenant owe us in total",
+ * which no single contract tab can. Payments are split into pages of 100 here
+ * because the tenant-wide ledger can run far longer than one contract's.
  */
 export function TenantWideTabs({
   tenantId,
@@ -64,24 +63,15 @@ export function TenantWideTabs({
   contracts,
   tenantContracts,
   invoices,
-  payments,
+  canReadPayments = true,
 }: TenantDetailTabsProps) {
   const { t, locale } = useI18n();
-
-  // Sorts the loaded page; the tab is paginated by the caller and the
-  // primitive sorts the page it has rather than pushing an order param.
-  const paymentRows = payments.data?.items ?? [];
-  const {
-    sort,
-    toggle,
-    sorted: sortedPayments,
-  } = useTableSort(paymentRows, tenantWidePaymentSortValue);
 
   return (
     <Tabs defaultValue="invoices">
       <TabsList>
         <TabsTrigger value="invoices">{t("invoices.title")}</TabsTrigger>
-        <TabsTrigger value="payments">{t("payments.title")}</TabsTrigger>
+        <TabsTrigger value="payments">{t("tenants.allPayments")}</TabsTrigger>
         <TabsTrigger value="partial-payments">{t("partialPayments.title")}</TabsTrigger>
         <TabsTrigger value="contracts">{t("contracts.title")}</TabsTrigger>
         <TabsTrigger value="documents">{t("tenants.documents")}</TabsTrigger>
@@ -94,56 +84,7 @@ export function TenantWideTabs({
         />
       </TabsContent>
       <TabsContent value="payments">
-        <div className="overflow-hidden rounded-xl border bg-card">
-          <TableState
-            loading={payments.isLoading}
-            error={Boolean(payments.error)}
-            empty={!payments.data?.items.length}
-          >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-10 text-muted-foreground">
-                    {t("common.rowNumber")}
-                  </TableHead>
-                  <SortableHead sortKey="code" sort={sort} toggle={toggle}>
-                    {t("common.code")}
-                  </SortableHead>
-                  <SortableHead sortKey="date" sort={sort} toggle={toggle}>
-                    {t("payments.date")}
-                  </SortableHead>
-                  <SortableHead sortKey="method" sort={sort} toggle={toggle}>
-                    {t("payments.method")}
-                  </SortableHead>
-                  <SortableHead sortKey="amount" sort={sort} toggle={toggle}>
-                    {t("payments.amount")}
-                  </SortableHead>
-                  <SortableHead sortKey="state" sort={sort} toggle={toggle}>
-                    {t("common.state")}
-                  </SortableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sortedPayments.map((p, index) => (
-                  <TableRow key={p.id}>
-                    <TableCell className="w-10 text-muted-foreground">{index + 1}</TableCell>
-                    <TableCell className="font-mono text-xs">{p.code}</TableCell>
-                    <TableCell>
-                      <FormattedDate value={p.payment_date} />
-                    </TableCell>
-                    <TableCell>{t(`paymentMethod.${p.method}`)}</TableCell>
-                    <TableCell>{formatAmount(p.amount ?? 0, locale)}</TableCell>
-                    <TableCell>
-                      <Badge variant={paymentStatusTone(p.status)}>
-                        {t(`paymentStatus.${p.status}`)}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableState>
-        </div>
+        <RenterPaymentsPanel tenantId={tenantId} enabled={canReadPayments} />
       </TabsContent>
       <TabsContent value="partial-payments">
         <PartialPaymentsPanel scope={{ tenantId }} />

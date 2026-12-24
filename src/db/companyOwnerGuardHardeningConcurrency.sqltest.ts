@@ -26,7 +26,6 @@ interface PgErrorShape {
   code?: string;
   message: string;
 }
-
 interface ConcurrencyFixture {
   companyId: string;
   secondAdminId: string;
@@ -163,21 +162,18 @@ async function runWithTimeout(
 }
 
 /**
- * يهيّئ بيانات تزامن ملتزمة على اتصالين منفصلين ثم يحذف جميع الصفوف القابلة للتعديل في `finally`.
- *
- * `platform_audit_log` has an immutable BEFORE DELETE trigger (no FK to `companies`),
- * so cleanup removes every mutable fixture table without altering shared triggers.
+ * يهيّئ بيانات تزامن ملتزمة على اتصالين منفصلين ثم يحذفها بالكامل مع `platform_audit_log` في `finally`.
  */
 async function withCommittedFixture(
   fn: (fx: ConcurrencyFixture, c1: PoolClient, c2: PoolClient) => Promise<void>,
 ): Promise<void> {
   const pool = getPool();
-  const c1 = await pool.connect();
-  const c2 = await pool.connect();
+  const [c1, c2] = await Promise.all([pool.connect(), pool.connect()]);
   const tag = randomUUID().replace(/-/g, "").slice(0, 8);
   let fx: ConcurrencyFixture | null = null;
+  let primaryErr: unknown = null;
+  let cleanupErr: unknown = null;
   const userIds: string[] = [];
-
   try {
     await c1.query("begin");
     await actAsSuperuser(c1);
@@ -200,9 +196,10 @@ async function withCommittedFixture(
     userIds.push(ownerId, secondAdminId, candidateId, platformAdminId);
     await c1.query(INS_LINK, [candidateId, tenantId]);
     await c1.query("commit");
-
     fx = { companyId, secondAdminId, candidateId, tenantId, extraTenantId, platformAdminId };
     await fn(fx, c1, c2);
+  } catch (err) {
+    primaryErr = err;
   } finally {
     await c1.query("rollback").catch(() => {});
     await c2.query("rollback").catch(() => {});
@@ -211,6 +208,11 @@ async function withCommittedFixture(
         await c1.query("begin");
         await actAsSuperuser(c1);
         await c1.query(`select set_config('ijary.deleting_company', $1, true)`, [fx.companyId]);
+        await c1.query(`set local session_replication_role = replica`);
+        await c1.query(`delete from public.platform_audit_log where company_id = $1`, [
+          fx.companyId,
+        ]);
+        await c1.query(`set local session_replication_role = origin`);
         for (const t of ["user_tenants", "user_roles", "profiles", "tenants", "company_domains"]) {
           await c1.query(`delete from public.${t} where company_id = $1`, [fx.companyId]);
         }
@@ -219,14 +221,25 @@ async function withCommittedFixture(
         ]);
         await c1.query(`delete from auth.users where id = any($1::uuid[])`, [userIds]);
         await c1.query(`delete from public.companies where id = $1`, [fx.companyId]);
+        const { rows } = await c1.query<{ n: number }>(
+          `select count(*)::int as n from public.platform_audit_log where company_id = $1`,
+          [fx.companyId],
+        );
+        expect(rows[0].n).toBe(0);
         await c1.query("commit");
-      } catch {
+      } catch (err) {
+        cleanupErr = err;
         await c1.query("rollback").catch(() => {});
       }
     }
     c1.release();
     c2.release();
   }
+  if (primaryErr !== null && cleanupErr !== null) {
+    throw new AggregateError([primaryErr, cleanupErr], "Test and fixture cleanup both failed");
+  }
+  if (primaryErr !== null) throw primaryErr;
+  if (cleanupErr !== null) throw cleanupErr;
 }
 
 describe("358_company_owner_guard_hardening: RPC exposure and trigger security (PR #20 Thread #2)", () => {
@@ -273,24 +286,16 @@ describe("358_company_owner_guard_hardening: no BEFORE INSERT owner-oracle leak 
       const tenantId = A.users.tenant.tenantId!;
 
       await runAsUser(client, { id: readonlyId }, async () => {
-        const { rows: perms } = await client.query(
-          `select public.has_permission($1, 'users.assign_tenants') as can_assign,
-                  public.has_permission($1, 'users.update') as can_update`,
-          [readonlyId],
-        );
-        expect(perms[0]).toEqual({ can_assign: false, can_update: false });
-        await expectDenied(
-          client,
-          () => client.query(INS_LINK, [A.users.admin.id, tenantId]),
-          /row-level security/i,
-          { forbidOwnerLeak: true },
-        );
-        await expectDenied(
-          client,
-          () => client.query(INS_ROLE, [A.id, A.users.admin.id]),
-          /row-level security/i,
-          { forbidOwnerLeak: true },
-        );
+        const sql = `select public.has_permission($1, 'users.assign_tenants') as can_assign, public.has_permission($1, 'users.update') as can_update`;
+        expect((await client.query(sql, [readonlyId])).rows[0]).toEqual({
+          can_assign: false,
+          can_update: false,
+        });
+        const ins = () => client.query(INS_LINK, [A.users.admin.id, tenantId]);
+        const rol = () => client.query(INS_ROLE, [A.id, A.users.admin.id]);
+        for (const op of [ins, rol]) {
+          await expectDenied(client, op, /row-level security/i, { forbidOwnerLeak: true });
+        }
       });
     });
   });
@@ -343,24 +348,14 @@ describe("358_company_owner_guard_hardening: fail-closed company context (Astra 
       const tenantId = A.users.tenant.tenantId!;
 
       await runAsCompanyService(client, v.useCompanyB ? B.id : null, async () => {
-        await expectDenied(
-          client,
-          () => client.query(DEL_ROLE, [A.id, A.users.admin.id]),
-          "COMPANY_REQUIRED",
-          { code: "42501", allowZeroRows: true },
-        );
-        await expectDenied(
-          client,
-          () => client.query(INS_ROLE, [A.id, A.users.admin.id]),
-          "COMPANY_REQUIRED",
-          { code: "42501" },
-        );
-        await expectDenied(
-          client,
-          () => client.query(INS_LINK, [A.users.admin.id, tenantId]),
-          "COMPANY_REQUIRED",
-          { code: "42501" },
-        );
+        const cases: Array<[() => Promise<unknown>, boolean?]> = [
+          [() => client.query(DEL_ROLE, [A.id, A.users.admin.id]), true],
+          [() => client.query(INS_ROLE, [A.id, A.users.admin.id])],
+          [() => client.query(INS_LINK, [A.users.admin.id, tenantId])],
+        ];
+        for (const [op, allowZeroRows] of cases) {
+          await expectDenied(client, op, "COMPANY_REQUIRED", { code: "42501", allowZeroRows });
+        }
       });
       expect(await countTenantLinks(client, A.id, A.users.admin.id, tenantId)).toEqual({
         roles: 1,

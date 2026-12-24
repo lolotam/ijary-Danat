@@ -3,32 +3,44 @@
 --
 -- What this migration does (safe to apply on top of already-applied migration 357):
 -- 1. Replaces `public.tg_user_tenants_protect_company_owner()` with a
---    `security definer` version that classifies the caller from the `role`
---    GUC plus the JWT `role` claim (never `current_user`, which is the owner
---    inside a definer and would make the check dead), fails closed on a
---    missing or mismatched company context, validates for API callers on
---    INSERT/UPDATE — after the permission gate, so unpermitted callers take
---    the uniform RLS denial instead of an existence oracle — that the parent
---    row belongs to the resolved company (`tenants` for `user_tenants`,
---    `profiles` for `user_roles`; the column default fills `company_id` from
---    the JWT claim, so a cross-company parent would otherwise surface only
---    as a raw `23503` FK error, and `user_roles` has no composite FK to
---    catch a forged label at all), and locks
+--    `security definer` version that resolves the caller exactly like
+--    `public.current_company_id()` (migration 342): the `role` GUC wins,
+--    then the JWT `role` claim, then `session_user` — never `current_user`,
+--    which is the owner inside a definer and would make the check dead.
+--    OR-ing the GUC with the claim (an earlier draft) misclassified
+--    maintenance sessions carrying a leftover `company_service` claim as
+--    API callers while `current_company_id()` still saw `postgres`, and
+--    refused legitimate writes with `COMPANY_REQUIRED`. It fails closed on
+--    a missing or mismatched company context, and validates for API callers
+--    on INSERT/UPDATE — after the permission gate, so unpermitted callers
+--    take the uniform RLS denial instead of an existence oracle — that both
+--    parent rows belong to the resolved company: `tenants` (the column
+--    default fills `company_id` from the JWT claim, so a cross-company
+--    `tenant_id` would otherwise surface only as a raw `23503` FK error)
+--    and `profiles` (whose company no FK validates, so a foreign account
+--    could otherwise be linked to this company's renters). It then locks
 --    the affected `public.profiles` rows with `FOR NO KEY UPDATE NOWAIT` in
 --    a deterministic `order by p.id` before re-reading `is_company_owner`
---    from the locked rows. Contended locks fail fast with SQLSTATE `55P03`
+--    from the locked rows; contended locks fail fast with SQLSTATE `55P03`
 --    (`lock_not_available`) instead of queueing behind an in-flight
 --    ownership transfer.
--- 2. Gates the `authenticated` `BEFORE INSERT` path on `users.assign_tenants`
---    (user_tenants) and `users.update` (user_roles): a `BEFORE INSERT`
---    trigger runs before RLS `WITH CHECK`, so callers without the grant
---    return `new` and take the RLS denial instead of an owner oracle.
+-- 2. Gates the `authenticated` `BEFORE INSERT` path on the same predicates
+--    the RLS policies check — `users.assign_tenants` for `user_tenants`,
+--    and for `user_roles` the full `user_roles_insert_permitted` shape
+--    (`users.update`, plus `has_role(..., 'admin')` when the new row grants
+--    `'admin'`): a `BEFORE INSERT` trigger runs before RLS `WITH CHECK`, so
+--    callers without the grant return `new` and take the RLS denial instead
+--    of an owner oracle.
 -- 3. Adds `public.tg_user_roles_protect_owner_tenant_role()` with the
 --    same definer shape, guarding grant/change/revoke of the `tenant` role
 --    for the primary owner, and serializing every `tenant`-role removal
---    against the same profiles locks. Only the privileged deletion paths
---    skip (`ijary.deleting_company` / `ijary.deleting_user` GUCs, or the
---    `auth.users` FK cascade where the user row is already gone). Creates
+--    against the same profiles locks. Only genuinely privileged callers
+--    skip the deletion guards (`ijary.deleting_company` /
+--    `ijary.deleting_user` GUCs, or the `auth.users` FK cascade where the
+--    user row is already gone): privilege additionally requires the JWT
+--    claim to carry no API role, and a limbo session — privileged role with
+--    a conflicting API claim — still fails closed on tenant-role removal
+--    for the owner via a scalar re-read under the lock. Creates
 --    the BEFORE INSERT OR UPDATE OR DELETE trigger
 --    `user_roles_protect_owner_tenant_role` on `public.user_roles`.
 --
@@ -51,13 +63,17 @@
 -- fast, and after the transfer commits the re-read refuses them with
 -- `COMPANY_OWNER_PROTECTED`.
 --
--- Rollback notes (restore migration 357 exactly):
+-- Rollback notes (restore migration 357):
 -- Drop `trigger user_roles_protect_owner_tenant_role on public.user_roles`
 -- and `function public.tg_user_roles_protect_owner_tenant_role()`, then
 -- restore `public.tg_user_tenants_protect_company_owner()` to its migration
 -- 357 definition (`security invoker`, direct `public.profiles` lookup under
--- caller RLS). This migration replaces tg_user_tenants_protect_company_owner()
--- in place and adds tg_user_roles_protect_owner_tenant_role() plus trigger
+-- caller RLS). Recreating that function keeps the `EXECUTE` revokes from
+-- `public, anon, authenticated, company_service, service_role` introduced
+-- here; 357's prior default privileges (`EXECUTE` granted to `public`)
+-- return only through an explicit re-grant. This migration replaces
+-- tg_user_tenants_protect_company_owner() in place and adds
+-- tg_user_roles_protect_owner_tenant_role() plus trigger
 -- user_roles_protect_owner_tenant_role (no other objects).
 
 begin;
@@ -69,12 +85,15 @@ set local lock_timeout = '5s';
 --
 -- `security definer` so the `profiles` lookup cannot be blinded by caller
 -- RLS (the 357 fail-open: `users.assign_tenants` without `users.read` sees
--- no owner row through `profiles_select_own_or_admin`). The affected profile
--- rows are locked `FOR NO KEY UPDATE NOWAIT` before the flag is re-read, so
--- a concurrent `platform_set_company_owner` either commits first (write is
--- then refused) or the write fails fast with `55P03`; no
--- `is_company_owner` filter in the `where` and no `SKIP LOCKED`, because
--- skipping a locked row would decide on a stale flag.
+-- no owner row through `profiles_select_own_or_admin`). Caller resolution
+-- mirrors `public.current_company_id()` (`role` GUC, then JWT `role`, then
+-- `session_user`) so the guard and the company context can never disagree.
+-- The affected profile rows are locked `FOR NO KEY UPDATE NOWAIT` before
+-- the flag is re-read, so a concurrent `platform_set_company_owner` either
+-- commits first (write is then refused) or the write fails fast with
+-- `55P03`; no `is_company_owner` filter in the `where` and no
+-- `SKIP LOCKED`, because skipping a locked row would decide on a stale
+-- flag.
 create or replace function public.tg_user_tenants_protect_company_owner()
 returns trigger
 language plpgsql
@@ -82,23 +101,26 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  -- Classify from the `role` GUC (falling back to `session_user` when no
-  -- `set role` ran) and the JWT `role` claim, never `current_user`: inside
-  -- `security definer` that is always the function owner and the check
-  -- would be dead. The JWT claim closes the spoofing gap of a session GUC.
-  v_caller_role text := coalesce(
-    nullif(nullif(current_setting('role', true), 'none'), ''),
-    session_user
-  );
-  -- Malformed JSON raises here on purpose: an unreadable token must fail
+  -- Resolve the effective role exactly like `public.current_company_id()`
+  -- (migration 342): the `role` GUC wins, then the JWT `role` claim, then
+  -- `session_user` — never `current_user`, which inside `security definer`
+  -- is always the function owner and would make the check dead. OR-ing the
+  -- GUC with the claim (an earlier draft) misclassified a maintenance
+  -- session carrying only a leftover `company_service` claim as an API
+  -- caller while `current_company_id()` still saw `postgres` and returned
+  -- null, refusing legitimate writes with `COMPANY_REQUIRED`. Malformed
+  -- token JSON raises here on purpose: an unreadable token must fail
   -- closed, not fall through to the privileged branches.
   v_jwt_role text := coalesce(
     nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role',
     ''
   );
-  v_is_api_caller boolean :=
-    v_caller_role in ('anon', 'authenticated', 'company_service')
-    or v_jwt_role in ('anon', 'authenticated', 'company_service');
+  v_eff_role text := coalesce(
+    nullif(nullif(current_setting('role', true), 'none'), ''),
+    nullif(v_jwt_role, ''),
+    session_user
+  );
+  v_is_api_caller boolean := v_eff_role in ('anon', 'authenticated', 'company_service');
   v_company_id uuid := (select public.current_company_id());
   v_uid uuid;
   v_lock_ids uuid[] := '{}';
@@ -116,7 +138,7 @@ begin
     end if;
   end if;
 
-  if v_caller_role = 'authenticated' or v_jwt_role = 'authenticated' then
+  if v_eff_role = 'authenticated' then
     v_uid := (select auth.uid());
 
     -- `BEFORE INSERT` runs before RLS `WITH CHECK`: returning `new` for
@@ -132,24 +154,35 @@ begin
   end if;
 
   -- Parent-company check for API INSERT/UPDATE, placed after the gate above
-  -- for that oracle reason. The column default fills `company_id` from the
-  -- JWT claim, so a cross-company `tenant_id` looks self-consistent to the
-  -- label check and would only blow up later as a raw `23503` on
-  -- `user_tenants_company_tenant_fkey`. Runs for permitted `authenticated`
-  -- and `company_service` writes alike (`anon` never gets here — the context
-  -- check above already refused it).
+  -- for that oracle reason. Both parents must belong to the resolved
+  -- company: the `tenants` row — the column default fills `company_id` from
+  -- the JWT claim, so a cross-company `tenant_id` looks self-consistent to
+  -- the label check and would only blow up later as a raw `23503` on
+  -- `user_tenants_company_tenant_fkey` — and the `profiles` row, whose
+  -- company no FK validates (its FK targets `auth.users` only), so a
+  -- foreign account could otherwise be linked to this company's renters.
+  -- Runs for permitted `authenticated` and `company_service` writes alike
+  -- (`anon` never gets here — the context check above already refused it).
   if v_is_api_caller
      and tg_op in ('INSERT', 'UPDATE')
-     and not exists (
-       select 1
-         from public.tenants t
-        where t.id = new.tenant_id
-          and t.company_id = v_company_id
+     and (
+       not exists (
+         select 1
+           from public.tenants t
+          where t.id = new.tenant_id
+            and t.company_id = v_company_id
+       )
+       or not exists (
+         select 1
+           from public.profiles p
+          where p.id = new.user_id
+            and p.company_id = v_company_id
+       )
      ) then
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
   end if;
 
-  if v_caller_role = 'authenticated' or v_jwt_role = 'authenticated' then
+  if v_eff_role = 'authenticated' then
     if tg_op in ('INSERT', 'UPDATE') and v_uid is distinct from new.user_id then
       v_lock_ids := array_append(v_lock_ids, new.user_id);
       v_protected_ids := array_append(v_protected_ids, new.user_id);
@@ -179,8 +212,7 @@ begin
         end if;
       end loop;
     end if;
-  elsif (v_caller_role = 'company_service' or v_jwt_role = 'company_service')
-        and tg_op in ('DELETE', 'UPDATE') then
+  elsif v_eff_role = 'company_service' and tg_op in ('DELETE', 'UPDATE') then
     -- Server functions enforce their own owner guards; lock the profile so
     -- this delete/update cannot race an in-flight ownership transfer.
     perform 1
@@ -203,10 +235,13 @@ revoke all on function public.tg_user_tenants_protect_company_owner()
 -- `tenant` role in `user_roles`: migration 357 never guarded `user_roles` at
 -- all, so another `authenticated` admin could grant (or revoke) the portal
 -- role on the owner directly via RLS. Removals that only accompany a
--- company or user deletion skip the guard — but only for privileged
--- callers (the deletion GUCs are set by `security definer` RPCs and the
--- `auth.users` cascade runs as the superuser); an API role setting the GUC
--- itself is still refused.
+-- company or user deletion skip the guard — but only for genuinely
+-- privileged callers (the deletion GUCs are set by `security definer` RPCs
+-- and the `auth.users` cascade runs as the superuser; privilege also
+-- requires the JWT claim to carry no API role). A limbo session —
+-- privileged role with a conflicting API claim — skips nothing and fails
+-- closed on removing the owner's tenant role through the scalar re-read
+-- under the lock.
 create or replace function public.tg_user_roles_protect_owner_tenant_role()
 returns trigger
 language plpgsql
@@ -214,21 +249,26 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_caller_role text := coalesce(
-    nullif(nullif(current_setting('role', true), 'none'), ''),
-    session_user
-  );
-  -- Same fail-closed stance as above: malformed token JSON raises here.
+  -- Same `v_eff_role` resolution as the `user_tenants` guard and as
+  -- `public.current_company_id()`: the `role` GUC wins, then the JWT `role`
+  -- claim, then `session_user`; malformed token JSON raises here.
   v_jwt_role text := coalesce(
     nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role',
     ''
   );
-  v_is_api_caller boolean :=
-    v_caller_role in ('anon', 'authenticated', 'company_service')
-    or v_jwt_role in ('anon', 'authenticated', 'company_service');
+  v_eff_role text := coalesce(
+    nullif(nullif(current_setting('role', true), 'none'), ''),
+    nullif(v_jwt_role, ''),
+    session_user
+  );
+  v_is_api_caller boolean := v_eff_role in ('anon', 'authenticated', 'company_service');
+  -- Privileged only when the effective role is privileged AND the JWT claim
+  -- carries no API role: a `postgres` session with a conflicting
+  -- `authenticated` claim is neither API caller nor privileged, so it
+  -- cannot skip the deletion guards nor remove the owner's tenant role.
   v_is_privileged_caller boolean :=
-    v_caller_role in ('service_role', 'postgres', 'supabase_admin')
-    and not v_is_api_caller;
+    v_eff_role in ('service_role', 'postgres', 'supabase_admin')
+    and v_jwt_role not in ('anon', 'authenticated', 'company_service');
   v_company_id uuid := (select public.current_company_id());
   -- The tenant-role assignment is being removed: the row is deleted, or the
   -- update moves it to another role, user, or company.
@@ -242,6 +282,9 @@ declare
       or new.company_id is distinct from old.company_id
     );
   v_uid uuid;
+  -- Scalar, not `record`: a missing profile must stay a quiet `null` rather
+  -- than raise `55000` on 0 rows.
+  v_is_owner boolean;
   v_lock_ids uuid[] := '{}';
   v_protected_ids uuid[] := '{}';
   v_profile record;
@@ -257,15 +300,22 @@ begin
     end if;
   end if;
 
-  if v_caller_role = 'authenticated' or v_jwt_role = 'authenticated' then
+  if v_eff_role = 'authenticated' then
     v_uid := (select auth.uid());
 
-    -- Same owner-oracle gate as `user_tenants`, matching the
-    -- `user_roles_insert_permitted` RLS policy's `users.update` requirement.
-    -- It must precede the parent check below for the same no-probe-oracle
-    -- reason.
+    -- Same owner-oracle gate as `user_tenants`, mirroring the full
+    -- `user_roles_insert_permitted` RLS policy: `users.update`, plus the
+    -- admin-only rule for granting `'admin'`. It must precede the parent
+    -- check below so every shape the policy rejects yields the same RLS
+    -- denial (no exists/not-exists probe oracle).
     if tg_op = 'INSERT'
-       and not public.has_permission(v_uid, 'users.update') then
+       and (
+         not public.has_permission(v_uid, 'users.update')
+         or (
+           new.role = 'admin'::public.app_role
+           and not public.has_role(v_uid, 'admin'::public.app_role)
+         )
+       ) then
       return new;
     end if;
   end if;
@@ -287,7 +337,7 @@ begin
     raise exception 'COMPANY_REQUIRED' using errcode = '42501';
   end if;
 
-  if v_caller_role = 'authenticated' or v_jwt_role = 'authenticated' then
+  if v_eff_role = 'authenticated' then
     if tg_op in ('INSERT', 'UPDATE')
        and new.role = 'tenant'::public.app_role
        and v_uid is distinct from new.user_id then
@@ -325,7 +375,9 @@ begin
     -- RPCs carry the deletion GUCs, and an `auth.users` delete (GoTrue admin
     -- or FK cascade) has already removed the user row when this fires. Any
     -- other privileged removal is still allowed, but only after the profile
-    -- lock below; API roles never reach this branch's skip.
+    -- lock below; API roles never reach this branch's skip, and neither
+    -- does the limbo of a privileged session with a conflicting API claim —
+    -- that limbo fails closed on the owner in the scalar check below.
     if tg_op = 'DELETE'
        and v_is_privileged_caller
        and (
@@ -344,11 +396,25 @@ begin
       raise exception 'COMPANY_REQUIRED' using errcode = '42501';
     end if;
 
-    perform 1
+    -- Lock the owner's profile row and read the flag under the lock. The
+    -- scalar target keeps a missing profile a quiet `null` instead of the
+    -- `55000` a `record` target would raise on 0 rows. A non-API,
+    -- non-privileged caller — the limbo of a privileged session carrying a
+    -- conflicting API JWT claim — is refused on the owner even when a
+    -- deletion GUC is set, because the skip above already required a
+    -- genuinely privileged caller.
+    select p.is_company_owner
+      into v_is_owner
       from public.profiles p
      where p.company_id = case when v_is_api_caller then v_company_id else old.company_id end
        and p.id = old.user_id
        for no key update nowait;
+
+    if not v_is_api_caller
+       and not v_is_privileged_caller
+       and coalesce(v_is_owner, false) then
+      raise exception 'COMPANY_OWNER_PROTECTED' using errcode = '42501';
+    end if;
   end if;
 
   return case when tg_op = 'DELETE' then old else new end;

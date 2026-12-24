@@ -56,6 +56,60 @@ export interface CreateManualPaymentInput {
   unitId?: string | null;
 }
 
+/**
+ * ينشئ المُنشئ الأساسي لاستعلامات جدول `payments` مع عدّ دقيق.
+ *
+ * Shared by the ranged read and kept as the source for the builder type so
+ * both PostgREST queries keep the exact row type through the filter helper.
+ */
+const selectPayments = () => supabase.from("payments").select("*", { count: "exact" });
+
+/**
+ * نوع المُنشئ المشترك بين استعلام الصفحة ذي النطاق واستعلام عدّ الرؤوس.
+ */
+type PaymentsFilterBuilder = ReturnType<typeof selectPayments>;
+
+type PaymentListFilters = Pick<
+  PaymentListParams,
+  "amountMax" | "amountMin" | "dateFrom" | "dateTo" | "method" | "status" | "tenantId"
+> & { searchClause: string | null };
+
+/**
+ * يطبّق عوامل تصفية قائمة المدفوعات على أي مُنشئ استعلام لجدول `payments`.
+ *
+ * Ranged reads and the `PGRST103` count-recovery head read must filter
+ * identically; building the chain once keeps the recovered count honest.
+ */
+function applyPaymentListFilters(
+  query: PaymentsFilterBuilder,
+  filters: PaymentListFilters,
+): PaymentsFilterBuilder {
+  let next = query;
+  if (filters.method) next = next.eq("method", filters.method);
+  if (filters.status) next = next.eq("status", filters.status);
+  if (filters.tenantId) next = next.eq("tenant_id", filters.tenantId);
+  // Bounds are inclusive on both ends: an admin filtering a single day types
+  // the same date twice and expects that day's payments, not none.
+  if (filters.dateFrom) next = next.gte("payment_date", filters.dateFrom);
+  if (filters.dateTo) next = next.lte("payment_date", filters.dateTo);
+  // Compared against null, not falsiness — a 0 lower bound is a real filter
+  // and must not be dropped for looking empty.
+  if (filters.amountMin != null) next = next.gte("amount", filters.amountMin);
+  if (filters.amountMax != null) next = next.lte("amount", filters.amountMax);
+  if (filters.searchClause) next = next.or(filters.searchClause);
+  return next;
+}
+
+/**
+ * يقرأ صفحات المدفوعات مع استعادة العدد الدقيق عند خطأ النطاق `PGRST103` بعد الصفحة الأولى.
+ *
+ * `@supabase/postgrest-js` raises `PGRST103` (HTTP 416) when the requested
+ * range starts past the last row, and on that non-OK response it omits
+ * `Content-Range`, leaving `count` null. Page 1 and every other error still
+ * reject normally; only a page > 1 range miss falls back to a `head` count
+ * with the same filters, resolving to an empty page so the caller can move
+ * back to the now-last page and evict stale cached rows.
+ */
 export function usePayments(params: PaymentListParams = {}, enabled = true) {
   const {
     amountMax,
@@ -80,31 +134,8 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
     ...FINANCE_QUERY_OPTIONS,
     queryFn: async () => {
       const from = (page - 1) * pageSize;
-      let query = supabase
-        .from("payments")
-        .select("*", { count: "exact" })
-        // Order by entry time, not accounting date. `set_invoice_paid` backdates
-        // payment_date into the invoice's own period (migration 23), so a payment
-        // recorded today can carry a months-old date and never surface on page 1 —
-        // which reads as "marking the invoice paid created nothing".
-        // The id tiebreaker keeps LIMIT/OFFSET paging stable: without a unique
-        // second key, rows sharing a timestamp may be ordered differently per
-        // request and a row can land on no page at all.
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .range(from, from + pageSize - 1);
-      if (method) query = query.eq("method", method);
-      if (status) query = query.eq("status", status);
-      if (tenantId) query = query.eq("tenant_id", tenantId);
-      // Bounds are inclusive on both ends: an admin filtering a single day types
-      // the same date twice and expects that day's payments, not none.
-      if (dateFrom) query = query.gte("payment_date", dateFrom);
-      if (dateTo) query = query.lte("payment_date", dateTo);
-      // Compared against null, not falsiness — a 0 lower bound is a real filter
-      // and must not be dropped for looking empty.
-      if (amountMin != null) query = query.gte("amount", amountMin);
-      if (amountMax != null) query = query.lte("amount", amountMax);
       const term = normalizePostgrestSearch(search);
+      let searchClause: string | null = null;
       if (term) {
         const { data: matchedTenants, error: tenantSearchError } = await supabase
           .from("tenants")
@@ -115,10 +146,45 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         const tenantClause = matchedTenants.length
           ? `,tenant_id.in.(${matchedTenants.map((tenant) => tenant.id).join(",")})`
           : "";
-        query = query.or(`code.ilike.%${term}%,reference.ilike.%${term}%${tenantClause}`);
+        searchClause = `code.ilike.%${term}%,reference.ilike.%${term}%${tenantClause}`;
       }
-      const { data, error, count } = await query;
-      if (error) throw error;
+      const filters: PaymentListFilters = {
+        amountMax,
+        amountMin,
+        dateFrom,
+        dateTo,
+        method,
+        searchClause,
+        status,
+        tenantId,
+      };
+      const query = applyPaymentListFilters(
+        selectPayments()
+          // Order by entry time, not accounting date. `set_invoice_paid` backdates
+          // payment_date into the invoice's own period (migration 23), so a payment
+          // recorded today can carry a months-old date and never surface on page 1 —
+          // which reads as "marking the invoice paid created nothing".
+          // The id tiebreaker keeps LIMIT/OFFSET paging stable: without a unique
+          // second key, rows sharing a timestamp may be ordered differently per
+          // request and a row can land on no page at all.
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, from + pageSize - 1),
+        filters,
+      );
+      const { data, error, count, status: httpStatus } = await query;
+      if (error) {
+        if (page > 1 && (error.code === "PGRST103" || httpStatus === 416)) {
+          const countQuery = applyPaymentListFilters(
+            supabase.from("payments").select("*", { count: "exact", head: true }),
+            filters,
+          );
+          const { error: countError, count: exactCount } = await countQuery;
+          if (countError) throw countError;
+          return { items: [] as PaymentWithTenant[], count: exactCount ?? 0 };
+        }
+        throw error;
+      }
       const tenantIds = [...new Set(data.map((payment) => payment.tenant_id))];
       const tenantResult = tenantIds.length
         ? await supabase.from("tenants").select("*").in("id", tenantIds)

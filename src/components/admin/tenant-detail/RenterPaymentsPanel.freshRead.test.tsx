@@ -42,8 +42,8 @@ type PaymentFixture = {
 
 type SupabaseResult<T> = {
   data: T;
-  error: null;
-  count?: number;
+  error: { code: string; message: string } | null;
+  count?: number | null;
 };
 
 type Deferred<T> = {
@@ -55,7 +55,8 @@ const mocks = vi.hoisted(() => ({
   fixture: [] as PaymentFixture[],
   offsets: [] as number[],
   holdOffsetZero: false,
-  pendingOffsetZero: null as Deferred<SupabaseResult<PaymentFixture[]>> | null,
+  simulatePgrst103: false,
+  pendingOffsetZero: null as Deferred<SupabaseResult<PaymentFixture[] | null>> | null,
 }));
 
 /** ينشئ وعداً مؤجّلاً يمكن حسمه يدوياً داخل `act` لمحاكاة تأخر استجابة الخادم. */
@@ -71,8 +72,13 @@ function createDeferred<T>(): Deferred<T> {
 function createPaymentsBuilder() {
   let rangeStart = 0;
   let rangeEnd = 99;
+  let isHeadQuery = false;
   const builder: Record<string, unknown> = {};
-  for (const method of ["select", "order", "eq", "gte", "lte", "or", "in", "limit"]) {
+  builder.select = (_columns?: string, options?: { head?: boolean }) => {
+    isHeadQuery = options?.head === true;
+    return builder;
+  };
+  for (const method of ["order", "eq", "gte", "lte", "or", "in", "limit"]) {
     builder[method] = () => builder;
   }
   builder.range = (from: number, to: number) => {
@@ -82,15 +88,31 @@ function createPaymentsBuilder() {
     return builder;
   };
   builder.then = (
-    onFulfilled?: (value: SupabaseResult<PaymentFixture[]>) => unknown,
+    onFulfilled?: (value: SupabaseResult<PaymentFixture[] | null>) => unknown,
     onRejected?: (reason: unknown) => unknown,
   ) => {
+    if (mocks.simulatePgrst103) {
+      if (isHeadQuery) {
+        return Promise.resolve({
+          data: null,
+          error: null,
+          count: mocks.fixture.length,
+        }).then(onFulfilled, onRejected);
+      }
+      if (rangeStart > 0 && rangeStart >= mocks.fixture.length) {
+        return Promise.resolve({
+          data: null,
+          error: { code: "PGRST103", message: "Requested range not satisfiable" },
+          count: null,
+        }).then(onFulfilled, onRejected);
+      }
+    }
     if (rangeStart === 0 && mocks.holdOffsetZero) {
-      const deferred = createDeferred<SupabaseResult<PaymentFixture[]>>();
+      const deferred = createDeferred<SupabaseResult<PaymentFixture[] | null>>();
       mocks.pendingOffsetZero = deferred;
       return deferred.promise.then(onFulfilled, onRejected);
     }
-    const result: SupabaseResult<PaymentFixture[]> = {
+    const result: SupabaseResult<PaymentFixture[] | null> = {
       data: mocks.fixture.slice(rangeStart, rangeEnd + 1),
       error: null,
       count: mocks.fixture.length,
@@ -219,6 +241,7 @@ beforeEach(() => {
   mocks.fixture = [];
   mocks.offsets = [];
   mocks.holdOffsetZero = false;
+  mocks.simulatePgrst103 = false;
   mocks.pendingOffsetZero = null;
 });
 
@@ -232,6 +255,7 @@ afterEach(() => {
   mocks.fixture = [];
   mocks.offsets = [];
   mocks.holdOffsetZero = false;
+  mocks.simulatePgrst103 = false;
   mocks.pendingOffsetZero = null;
   vi.restoreAllMocks();
 });
@@ -408,6 +432,43 @@ describe("RenterPaymentsPanel fresh read after count shrink (FR-B3, FR-X3)", () 
 
     expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
     expect(container.textContent).not.toContain("PAY-0100");
+    expect(container.textContent).not.toContain("1 / 2");
+    expect(container.textContent).not.toContain("1 / 1");
+
+    await act(async () => {
+      mocks.pendingOffsetZero!.resolve({
+        data: mocks.fixture.slice(0, 100),
+        error: null,
+        count: 80,
+      });
+    });
+    await flushQueries();
+
+    expect(rowNumbers()).toEqual(Array.from({ length: 80 }, (_, idx) => idx + 1));
+    expect(container.textContent).toContain("1 / 1");
+  });
+
+  it("recovers from PostgREST 416/PGRST103 on shrink, evicts stale page 1, and loads rows 1..80", async () => {
+    queryClient.clear();
+    queryClient = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    mocks.fixture = buildPayments(150);
+    await openSecondPage();
+
+    const offsetsBeforeShrink = mocks.offsets.length;
+    mocks.simulatePgrst103 = true;
+    mocks.fixture = buildPayments(80);
+    mocks.holdOffsetZero = true;
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["payments"], type: "active" });
+    });
+    await flushQueries();
+
+    expect(container.textContent).not.toContain(dictionaries.en["common.error"]);
+    expect(container.textContent).not.toContain("2 / 2");
+    expect(mocks.offsets.slice(offsetsBeforeShrink)).toContain(0);
+    expect(mocks.pendingOffsetZero).not.toBeNull();
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
     expect(container.textContent).not.toContain("1 / 2");
     expect(container.textContent).not.toContain("1 / 1");
 

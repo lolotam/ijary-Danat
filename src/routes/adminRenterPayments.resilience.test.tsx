@@ -386,7 +386,9 @@ describe("Renter detail summary resilience and isolation (FR-B2, FR-X1, FR-X2)",
       error: new Error("list failed"),
     };
     await mountPage(RENTER_A);
+    await openTab(dictionaries.en["tenants.allPayments"] ?? "All payments");
     expect(findPaidTotalCard().textContent).toContain(formatKwd(220, "en"));
+    expect(container.textContent).toContain(dictionaries.en["common.error"]);
 
     mocks.summaryState = {
       data: undefined,

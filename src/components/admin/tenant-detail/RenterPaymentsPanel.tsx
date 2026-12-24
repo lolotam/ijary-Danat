@@ -29,6 +29,10 @@ const PAGE_SIZE = 100;
  *
  * The key layout mirrors `usePayments`, and the helper lives here rather than in
  * that hook because panel tests mock `@/hooks/usePayments` and never load it.
+ * If `/admin/payments` filters solely by the same `tenantId` with
+ * `pageSize: 100`, it shares this exact `["payments", ...]` query key and its
+ * cache entry is refreshed together on count shrink — the same underlying
+ * dataset, never a cross-Renter or cross-filter collision.
  */
 function isRenterPaymentsPageKey(queryKey: readonly unknown[], tenantId: string): boolean {
   if (queryKey[0] !== "payments") return false;

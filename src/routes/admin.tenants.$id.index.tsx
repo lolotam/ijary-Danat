@@ -341,7 +341,7 @@ function TenantDetailPage() {
         tenantContracts={tenantContracts}
         invoices={invoices}
         canReadPayments={canReadPayments}
-        selectedContractId={selectedTabContractId}
+        selectedContractId={selectedContractId}
         onSelectedContractIdChange={setSelectedContractId}
       />
 

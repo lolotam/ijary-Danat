@@ -12,6 +12,8 @@ import { supabase } from "@/integrations/supabase/client";
 import type { InvoiceState, Tables } from "@/integrations/supabase/database.types";
 import { logAuditForCurrentSession } from "@/lib/audit";
 import { fetchAllOffsetPages } from "@/lib/pagedQuery";
+import { executePagedRangeQuery } from "@/lib/pagedRangeRecovery";
+import { markNonRetryableQueryError } from "@/lib/queryRetry";
 import { PERMISSIONS } from "@/lib/permissions";
 import { FINANCE_QUERY_OPTIONS } from "@/hooks/financeQueryOptions";
 import { invalidatePortalViews } from "@/lib/portalQueryKeys";
@@ -52,6 +54,17 @@ export interface InvoiceListParams {
   state?: InvoiceState;
   tenantId?: string;
   unitId?: string;
+  /**
+   * يرشّح الفواتير التي تحمل بنداً واحداً على الأقل لهذه الوحدة
+   * (`invoice_items.unit_id`)، لا العمود `invoices.unit_id` المجمّد.
+   *
+   * `invoices.unit_id` is NULL for a consolidated multi-unit invoice
+   * (migration 112), so the unit page filters on the per-line attribution
+   * instead; any linked line qualifies here — unlike the property summary's
+   * rent weights. Kept separate from `unitId`, which keeps its direct
+   * `invoices.unit_id` meaning for the invoices screen.
+   */
+  lineUnitId?: string;
 }
 
 /**
@@ -112,6 +125,7 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
     contractId,
     disputed,
     fetchAll = false,
+    lineUnitId,
     overdue,
     page = 1,
     pageSize = 10,
@@ -132,6 +146,7 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
         contractId,
         disputed,
         fetchAll,
+        lineUnitId,
         overdue,
         page,
         pageSize,
@@ -149,18 +164,29 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
     enabled,
     ...FINANCE_QUERY_OPTIONS,
     queryFn: async () => {
-      // Both of these cost a round trip and neither varies between pages, so
-      // they are resolved once and reused by every page `fetchAll` requests.
-      let propertyUnitIds: string[] | null = null;
-      // Invoices carry a unit, not a property — the complex hangs off the unit.
-      // Resolved through invoice_items, never through invoices.unit_id: see
-      // fetchPropertyUnitIds.
+      // The unit list costs a round trip and never varies between pages, so it
+      // is resolved once and reused by every page `fetchAll` requests.
+      // Line-unit membership travels to the server as one embedded condition,
+      // never as a list of invoice ids: see fetchPropertyUnitIds. A property
+      // plus a line unit intersect; disjoint sets answer empty without asking
+      // the server a question no filter can satisfy.
+      let lineUnitIds: string[] | null = null;
       if (propertyId) {
-        propertyUnitIds = await fetchPropertyUnitIds(propertyId);
+        const propertyUnitIds = await fetchPropertyUnitIds(propertyId);
         // A property with no units can hold no invoices. An empty set must mean
         // an empty list — falling through to an unfiltered query would answer a
         // different question than the one the operator asked.
         if (!propertyUnitIds.length) return { items: [] as InvoiceWithRelations[], count: 0 };
+        if (lineUnitId) {
+          if (!propertyUnitIds.includes(lineUnitId)) {
+            return { items: [] as InvoiceWithRelations[], count: 0 };
+          }
+          lineUnitIds = [lineUnitId];
+        } else {
+          lineUnitIds = propertyUnitIds;
+        }
+      } else if (lineUnitId) {
+        lineUnitIds = [lineUnitId];
       }
       let searchClause = "";
       const term = normalizePostgrestSearch(search);
@@ -178,21 +204,28 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
       }
 
       /**
-       * يجلب صفحة واحدة من الفواتير ضمن المدى المطلوب.
+       * يبني استعلام الفواتير بالمرشّحات والترتيب نفسها للقراءة النطاقية وعدّ الرؤوس.
+       *
+       * Both PostgREST reads must filter identically so the `PGRST103` recovery
+       * count is honest about the same slice the page asked for; the embed
+       * exists only to filter and is stripped before anything downstream sees it.
        */
-      const fetchPage = async (rangeFrom: number, rangeTo: number) => {
+      const buildInvoiceQuery = (head: boolean, rangeFrom: number, rangeTo: number) => {
         let query = supabase
           .from("invoices")
-          // The property filter rides along as an embedded condition rather
-          // than a list of invoice ids, so paging, ordering and the exact count
-          // all stay on the server. `!inner` drops invoices with no matching
-          // line item; it does not repeat the ones that match several.
+          // The line-unit/property filter rides along as an embedded condition
+          // rather than a list of invoice ids, so paging, ordering and the
+          // exact count all stay on the server. `!inner` drops invoices with
+          // no matching line item; it does not repeat the ones that match
+          // several.
           //
           // Cast because `database.types.ts` is hand-maintained and carries no
           // relationship metadata for invoice_items, so supabase-js cannot type
-          // the embed. `"*"` is the shape callers actually receive: the embedded
-          // array is stripped below before anything downstream sees it.
-          .select((propertyUnitIds ? PROPERTY_FILTER_SELECT : "*") as "*", { count: "exact" })
+          // the embed. `"*"` is the shape callers actually receive.
+          .select((lineUnitIds ? PROPERTY_FILTER_SELECT : "*") as "*", {
+            count: "exact",
+            ...(head ? { head: true } : {}),
+          })
           .order(sortField, { ascending: sortAsc });
         // Invoices bulk-generated for a tenant share an identical created_at, so a
         // single-column sort is non-deterministic (Postgres returns heap order).
@@ -201,7 +234,7 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
         if (sortField !== "code") {
           query = query.order("code", { ascending: sortAsc });
         }
-        query = query.range(rangeFrom, rangeTo);
+        if (!head) query = query.range(rangeFrom, rangeTo);
         if (periodYear) query = query.eq("period_year", periodYear);
         if (periodMonth) query = query.eq("period_month", periodMonth);
         if (contractId) query = query.eq("contract_id", contractId);
@@ -212,19 +245,32 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
         // Opt-in dispute filter only — never hide archived-contract invoices by default.
         if (disputed === true) query = query.not("disputed_at", "is", null);
         if (disputed === false) query = query.is("disputed_at", null);
-        if (propertyUnitIds) query = query.in("invoice_items.unit_id", propertyUnitIds);
+        if (lineUnitIds) query = query.in("invoice_items.unit_id", lineUnitIds);
         if (searchClause) query = query.or(searchClause);
-        const { data, error, count } = await query;
-        if (error) throw error;
-        // The embedded rows exist only to filter; every consumer downstream
-        // expects a plain invoice row and resolves units through its own query.
-        return { rows: data.map(stripEmbeddedItems), count: count ?? 0 };
+        return query;
       };
 
-      const { rows, count } = fetchAll
-        ? await fetchAllOffsetPages(fetchPage)
-        : await fetchPage((page - 1) * pageSize, (page - 1) * pageSize + pageSize - 1);
-      return { items: await fetchInvoicesWithRelations(rows), count };
+      const fetchPage = async (rangeFrom: number, rangeTo: number) => {
+        const { rows, count, recovered } = await executePagedRangeQuery<Invoice>({
+          from: rangeFrom,
+          // Full fetches walk chunks: an empty recovered page tears snapshots.
+          recoverRangeMiss: !fetchAll,
+          buildRangeQuery: () => buildInvoiceQuery(false, rangeFrom, rangeTo),
+          buildHeadQuery: () => buildInvoiceQuery(true, rangeFrom, rangeTo),
+        });
+        return { rows: rows.map(stripEmbeddedItems), count, recovered };
+      };
+      if (fetchAll) {
+        const { rows, count } = await fetchAllOffsetPages(fetchPage);
+        return { items: await fetchInvoicesWithRelations(rows), count };
+      }
+      const from = (page - 1) * pageSize;
+      const { rows, count, recovered } = await fetchPage(from, from + pageSize - 1);
+      const items = await fetchInvoicesWithRelations(rows).catch((relationError: unknown) => {
+        // A recovery already spent its bounded extras; don't let React Query multiply them.
+        throw recovered ? markNonRetryableQueryError(relationError) : relationError;
+      });
+      return { items, count };
     },
   });
 }
@@ -321,33 +367,6 @@ export function useAddInvoiceYear() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["invoice-years"] });
-    },
-  });
-}
-
-/**
- * Ids of every invoice with a line item attributed to this unit.
- *
- * `invoices.unit_id` is NULL for a consolidated multi-unit invoice (migration
- * 112), so a per-unit page cannot filter the invoice list by that column
- * alone — the tenant's rent would vanish from every unit tab on a
- * multi-unit contract. `invoice_items.unit_id` carries the per-line
- * attribution instead (rent lines are backfilled, migration 112) and never
- * goes NULL for a real line, so resolving through it covers both
- * single-unit and consolidated invoices.
- */
-export function useUnitInvoiceIds(unitId: string | null, enabled = true) {
-  return useQuery({
-    queryKey: ["unit-invoice-ids", unitId],
-    enabled: Boolean(unitId) && enabled,
-    ...FINANCE_QUERY_OPTIONS,
-    queryFn: async (): Promise<Set<string>> => {
-      const { data, error } = await supabase
-        .from("invoice_items")
-        .select("invoice_id")
-        .eq("unit_id", unitId!);
-      if (error) throw error;
-      return new Set(data.map((row) => row.invoice_id));
     },
   });
 }

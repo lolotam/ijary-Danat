@@ -20,8 +20,29 @@ import type { ContractUnitDetail } from "@/hooks/useContractRelations";
 import { normalizePostgrestSearch } from "@/hooks/querySearch";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchExportRows } from "@/lib/pagedQuery";
+import { executePagedRangeQuery } from "@/lib/pagedRangeRecovery";
+import { markNonRetryableQueryError } from "@/lib/queryRetry";
 import { endedStatesFilter } from "@/lib/contractLifecycle";
 import { concessionColumnsByContract } from "@/lib/concessionColumns";
+
+/** أعمدة الترشيح بوحدة العقد: ربط داخلي بصفوف contract_units كي يبقى العدّ والترقيم على الخادم. */
+export const UNIT_FILTER_SELECT = "*, contract_units!inner(unit_id)";
+
+/**
+ * يزيل صفوف contract_units المضمّنة التي أُضيفت للترشيح فقط.
+ *
+ * `UNIT_FILTER_SELECT` nests a `contract_units` array on every row purely so
+ * PostgREST can filter on it. Leaving it attached would hand consumers a unit
+ * list filtered to one unit and therefore wrong for any other purpose — the
+ * units a contract really covers come from `fetchContractListRelations`.
+ */
+export function stripEmbeddedContractUnits<T>(row: T): T {
+  if (row && typeof row === "object" && "contract_units" in row) {
+    const { contract_units: _filterOnly, ...rest } = row as T & { contract_units: unknown };
+    return rest as T;
+  }
+  return row;
+}
 
 /**
  * يجلب مدى صفوف العقود المطابقة للمرشّحات — اللب المشترك بين القائمة والتصدير.
@@ -29,46 +50,71 @@ import { concessionColumnsByContract } from "@/lib/concessionColumns";
  * Relations are attached by the caller, not here: the export attaches them once
  * across every page rather than once per page, so the chunked fan-out below
  * runs a single time no matter how many pages the export needed.
+ *
+ * `recoverRangeMiss` defaults to `true` for single-page list reads; the CSV
+ * export passes `false` so a mid-export 416 rejects instead of stopping the
+ * offset loop early on a torn partial snapshot.
  */
 async function fetchContractRange(
   params: Omit<ContractListParams, "page" | "pageSize">,
   from: number,
   to: number,
-): Promise<{ rows: Contract[]; count: number }> {
-  const { search = "", state, tenantId, archiveMode = DEFAULT_ARCHIVE_MODE } = params;
-  let query = supabase
-    .from("contracts")
-    .select("*", { count: "exact" })
-    // See the matching filter in useTenants: archiving stamps `archived_at`
-    // on the tenant *and* their contract, and both must leave the normal
-    // lists. Invoices, payments, allocations and receipts are untouched —
-    // archived never means deleted.
-    // `id` is the unique tiebreaker. `created_at` alone is not unique, and an
-    // offset page boundary that falls between two rows sharing a timestamp can
-    // return one of them twice and skip the other. A total order makes each
-    // page boundary deterministic (Codex review, PR #218).
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: true })
-    .range(from, to);
-  // A contract is archived when it was archived OR when its state says it
-  // ended. `close_out_contract` stamps `archived_at` only for the `archive`
-  // outcome (migration 114), so splitting on that column alone left every
-  // contract closed out as terminated sitting in Current — still offering
-  // a Close-out action for a contract that was already closed. Mirrors
-  // `public.contract_is_ended`, which the tab badge counts through.
-  if (archiveMode === "current") {
-    query = query.is("archived_at", null).not("state", "in", endedStatesFilter());
-  } else if (archiveMode === "archived") {
-    query = query.or(`archived_at.not.is.null,state.in.${endedStatesFilter()}`);
-  }
-  if (state) query = query.eq("state", state);
-  if (tenantId) query = query.eq("tenant_id", tenantId);
-  const term = normalizePostgrestSearch(search);
-  if (term) query = query.ilike("code", `%${term}%`);
+  recoverRangeMiss = true,
+): Promise<{ rows: Contract[]; count: number; recovered: boolean }> {
+  const { search = "", state, tenantId, unitId, archiveMode = DEFAULT_ARCHIVE_MODE } = params;
 
-  const { data, error, count } = await query;
-  if (error) throw error;
-  return { rows: data ?? [], count: count ?? 0 };
+  /**
+   * يبني استعلام العقود بالمرشّحات والترتيب نفسها للقراءة النطاقية وعدّ الرؤوس.
+   *
+   * Both PostgREST reads must filter identically so the `PGRST103` recovery
+   * count is honest about the same slice the page asked for.
+   */
+  const buildContractQuery = (head: boolean) => {
+    let query = supabase
+      .from("contracts")
+      .select((unitId ? UNIT_FILTER_SELECT : "*") as "*", {
+        count: "exact",
+        ...(head ? { head: true } : {}),
+      })
+      // See the matching filter in useTenants: archiving stamps `archived_at`
+      // on the tenant *and* their contract, and both must leave the normal
+      // lists. Invoices, payments, allocations and receipts are untouched —
+      // archived never means deleted.
+      // `id` is the unique tiebreaker. `created_at` alone is not unique, and an
+      // offset page boundary that falls between two rows sharing a timestamp can
+      // return one of them twice and skip the other. A total order makes each
+      // page boundary deterministic (Codex review, PR #218).
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true });
+    if (!head) query = query.range(from, to);
+    // A contract is archived when it was archived OR when its state says it
+    // ended. `close_out_contract` stamps `archived_at` only for the `archive`
+    // outcome (migration 114), so splitting on that column alone left every
+    // contract closed out as terminated sitting in Current — still offering
+    // a Close-out action for a contract that was already closed. Mirrors
+    // `public.contract_is_ended`, which the tab badge counts through.
+    if (archiveMode === "current") {
+      query = query.is("archived_at", null).not("state", "in", endedStatesFilter());
+    } else if (archiveMode === "archived") {
+      query = query.or(`archived_at.not.is.null,state.in.${endedStatesFilter()}`);
+    }
+    if (state) query = query.eq("state", state);
+    if (tenantId) query = query.eq("tenant_id", tenantId);
+    if (unitId) query = query.eq("contract_units.unit_id", unitId);
+    const term = normalizePostgrestSearch(search);
+    if (term) query = query.ilike("code", `%${term}%`);
+    return query;
+  };
+
+  const { rows, count, recovered } = await executePagedRangeQuery<Contract>({
+    from,
+    recoverRangeMiss,
+    buildRangeQuery: () => buildContractQuery(false),
+    buildHeadQuery: () => buildContractQuery(true),
+  });
+  // The embedded rows exist only to filter; every consumer downstream expects a
+  // plain contract row and gets its relations attached above.
+  return { rows: rows.map(stripEmbeddedContractUnits), count, recovered };
 }
 
 /**
@@ -126,21 +172,28 @@ export function useContracts(params: ContractListParams = {}, enabled = true) {
     search = "",
     state,
     tenantId,
+    unitId,
     archiveMode = DEFAULT_ARCHIVE_MODE,
   } = params;
   return useQuery({
     // archiveMode is in the key so switching Current/Archived/All never serves
     // a cached list from the wrong mode.
-    queryKey: ["contracts", { page, pageSize, search, state, tenantId, archiveMode }],
+    queryKey: ["contracts", { page, pageSize, search, state, tenantId, unitId, archiveMode }],
     enabled,
     queryFn: async () => {
       const { from, to } = pageRange(page, pageSize);
-      const { rows, count } = await fetchContractRange(
-        { search, state, tenantId, archiveMode },
+      const { rows, count, recovered } = await fetchContractRange(
+        { search, state, tenantId, unitId, archiveMode },
         from,
         to,
       );
-      return { items: await attachContractRelations(rows), count };
+      try {
+        return { items: await attachContractRelations(rows), count };
+      } catch (relationError) {
+        // A failure after a recovered range miss has already spent its bounded
+        // extra requests; mark it so React Query does not multiply them.
+        throw recovered ? markNonRetryableQueryError(relationError) : relationError;
+      }
     },
   });
 }
@@ -152,7 +205,7 @@ export async function fetchContractExport(
   params: Omit<ContractListParams, "page" | "pageSize">,
 ): Promise<{ items: ContractWithRelations[]; count: number; truncated: boolean }> {
   const { rows, count, truncated } = await fetchExportRows((from, to) =>
-    fetchContractRange(params, from, to),
+    fetchContractRange(params, from, to, false),
   );
   return { items: await attachContractRelations(rows), count, truncated };
 }
@@ -162,10 +215,10 @@ export function useContractExport(
   params: Omit<ContractListParams, "page" | "pageSize"> = {},
   enabled = true,
 ) {
-  const { search = "", state, tenantId, archiveMode = DEFAULT_ARCHIVE_MODE } = params;
+  const { search = "", state, tenantId, unitId, archiveMode = DEFAULT_ARCHIVE_MODE } = params;
   return useQuery({
-    queryKey: ["contracts", "export", { search, state, tenantId, archiveMode }],
+    queryKey: ["contracts", "export", { search, state, tenantId, unitId, archiveMode }],
     enabled,
-    queryFn: () => fetchContractExport({ search, state, tenantId, archiveMode }),
+    queryFn: () => fetchContractExport({ search, state, tenantId, unitId, archiveMode }),
   });
 }

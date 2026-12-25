@@ -5,7 +5,6 @@ import { companyStoragePath } from "@/company/storagePath";
 import { usePermissions } from "@/hooks/usePermissions";
 import { normalizePostgrestSearch } from "@/hooks/querySearch";
 import { supabase } from "@/integrations/supabase/client";
-import { fetchInChunks } from "@/lib/idChunks";
 import { markNonRetryableQueryError } from "@/lib/queryRetry";
 import type {
   PaymentAccountType,
@@ -289,52 +288,6 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         count: totalCount ?? 0,
       };
     },
-  });
-}
-
-/**
- * Ids of every payment that settled an invoice carrying a line item attributed
- * to this unit.
- *
- * `set_invoice_paid` (migration 108) copies `invoices.unit_id` into
- * `payments.unit_id`, and that column is NULL for a consolidated multi-unit
- * invoice (migration 112). Filtering the unit page's Payments tab on
- * `payments.unit_id` alone therefore hid every payment made against a
- * multi-unit contract — the same gap that was already fixed for the Invoices
- * tab immediately above it, which would otherwise have the two tabs on one
- * page answering the same question differently.
- *
- * A consolidated payment genuinely belongs to no single unit, so this does not
- * try to apportion it: the payment is listed under every unit its invoice
- * touches, exactly as the consolidated invoice itself already is.
- *
- * Payments with no allocations at all (an unapplied advance) are unaffected —
- * they still surface through their own `payments.unit_id`, which the caller
- * unions with this set.
- */
-export async function fetchUnitPaymentIds(unitId: string): Promise<Set<string>> {
-  if (!unitId) return new Set();
-  const { data: items, error: itemError } = await supabase
-    .from("invoice_items")
-    .select("invoice_id")
-    .eq("unit_id", unitId);
-  if (itemError) throw itemError;
-  const invoiceIds = [...new Set(items.map((row) => row.invoice_id))];
-  // `.in(column, [])` is not a valid PostgREST filter, so short-circuit.
-  if (!invoiceIds.length) return new Set();
-  // Chunked: a unit on a twenty-year lease carries 238 invoices, past the
-  // gateway URL ceiling for a single `in()` filter.
-  const rows = await fetchInChunks(invoiceIds, (chunk) =>
-    supabase.from("payment_allocations").select("payment_id").in("invoice_id", chunk),
-  );
-  return new Set(rows.map((row) => row.payment_id));
-}
-
-export function useUnitPaymentIds(unitId: string | null, enabled = true) {
-  return useQuery({
-    queryKey: ["unit-payment-ids", unitId],
-    enabled: Boolean(unitId) && enabled,
-    queryFn: () => fetchUnitPaymentIds(unitId!),
   });
 }
 

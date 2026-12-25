@@ -14,6 +14,7 @@ export {
   primaryUnit,
   shouldNotifyContractEnded,
 } from "@/hooks/contractHelpers";
+export { UNIT_FILTER_SELECT, stripEmbeddedContractUnits } from "@/hooks/contractListing";
 export { fetchContractExport, useContractExport, useContracts } from "@/hooks/contractListing";
 export type {
   ContractExtraChargeInput,

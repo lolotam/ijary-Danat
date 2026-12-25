@@ -211,10 +211,16 @@ export function useUnitsForProperties(propertyIds: string[]) {
   });
 }
 
-export function useUnit(id: string | null) {
+/**
+ * يجلب وحدة واحدة بالمعرّف، مع تعطيل الاستعلام حين تُمنع قراءة الوحدات.
+ *
+ * `enabled` mirrors the other list hooks: a caller without `UNITS_READ` passes
+ * false so no request is made at all rather than one that RLS would refuse.
+ */
+export function useUnit(id: string | null, enabled = true) {
   return useQuery({
     queryKey: ["unit", id],
-    enabled: Boolean(id),
+    enabled: Boolean(id) && enabled,
     queryFn: async (): Promise<Unit> => {
       const { data, error } = await supabase.from("units").select("*").eq("id", id!).single();
       if (error) throw error;

@@ -191,3 +191,24 @@ export function useBrandForUnit(unitId: string | null) {
     queryFn: async () => brandForContracts(await contractIdsForUnit(unitId!)),
   });
 }
+
+/**
+ * يجلب العلامة المرتبطة بعقد محدد — يُستدعى بمعرّف العقد النشط المحسوم
+ * لبطاقة المتجر في صفحة الوحدة، لا بمعرّف الوحدة.
+ *
+ * The unit page already resolves its active contract through the same unit
+ * membership filter; asking for the brand by that contract id keeps the card
+ * and the resolved active tenant in step, and never shows a brand linked only
+ * to an older contract of the unit. Reuses the batched `brandsForContracts`
+ * lookup under the `linked-brand` root so financial/settings refreshes reach it.
+ */
+export function useBrandForContract(contractId: string | null) {
+  return useQuery({
+    queryKey: ["linked-brand", "contract", contractId],
+    enabled: Boolean(contractId),
+    queryFn: async (): Promise<LinkedBrand | null> => {
+      const brands = await brandsForContracts([contractId!]);
+      return brands.get(contractId!) ?? null;
+    },
+  });
+}

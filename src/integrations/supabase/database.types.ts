@@ -3980,6 +3980,11 @@ export interface Database {
         };
         Returns: CommercialBrandRow;
       };
+      /** Migration 361 — دفعات الوحدة عبر الربط المباشر أو بنود الفواتير؛ RLS هي حارس الشركة والوحدات. */
+      unit_payments: {
+        Args: { p_unit_id: string };
+        Returns: PaymentRow[];
+      };
     };
     Enums: {
       app_role: AppRole;

@@ -89,6 +89,14 @@ export interface ContractListParams {
    */
   tenantId?: string;
   /**
+   * يرشّح العقود التي تحمل هذه الوحدة ضمن وحداتها عبر `contract_units.unit_id`.
+   *
+   * Filtered before counting and paging so a unit whose contracts sit outside
+   * the newest window stays reachable; the embed is stripped from the rows
+   * before relations are attached.
+   */
+  unitId?: string;
+  /**
    * Archive slice. Default `current` so every existing call site is unchanged.
    * Part of the query key — switching tabs must not serve a wrong-mode cache.
    */

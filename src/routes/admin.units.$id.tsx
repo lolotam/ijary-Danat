@@ -1,33 +1,24 @@
-import { useMemo } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { guardModuleRoute } from "@/company/requireModule";
 import { ArrowLeft, Printer } from "lucide-react";
 
-import { TableState } from "@/components/admin/Phase2Ui";
-import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
+import { UnitContractsTab } from "@/components/admin/unit-detail/UnitContractsTab";
+import { UnitInvoicesTab } from "@/components/admin/unit-detail/UnitInvoicesTab";
+import { UnitPaymentsTab } from "@/components/admin/unit-detail/UnitPaymentsTab";
+import { StoreLogoCard } from "@/components/admin/StoreLogoCard";
 import { Badge } from "@/components/ui/badge";
-import { paymentStatusTone } from "@/lib/statusTone";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { FormattedDate } from "@/components/ui/formatted-date";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
 import { useContracts } from "@/hooks/useContracts";
-import { useInvoices, useUnitInvoiceIds } from "@/hooks/useInvoices";
-import { usePayments, useUnitPaymentIds } from "@/hooks/usePayments";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useCatalogueLabel } from "@/hooks/useOptionLists";
 import { useProperty } from "@/hooks/useProperties";
 import { useUnit } from "@/hooks/useUnits";
-import { StoreLogoCard } from "@/components/admin/StoreLogoCard";
 import { useBrandForUnit } from "@/hooks/useLinkedBrand";
 import { useI18n } from "@/i18n/provider";
-import {
-  unitContractSortValue,
-  unitInvoiceSortValue,
-  unitPaymentSortValue,
-} from "@/lib/adminTableSortValues";
-import { formatAmount, formatKwd } from "@/lib/money";
+import { formatKwd } from "@/lib/money";
 import { PERMISSIONS } from "@/lib/permissions";
 import { auditPrint } from "@/lib/exportAudit";
 
@@ -36,68 +27,73 @@ export const Route = createFileRoute("/admin/units/$id")({
   component: UnitDetailPage,
 });
 
+/**
+ * صفحة تفاصيل الوحدة: بطاقة الوحدة والعقد النشط وثلاثة تبويبات مرقّمة خادمياً.
+ *
+ * تُحسم صلاحيات القراءة قبل أي استعلام بيانات حتى لا يسرِب ذاكرة React Query
+ * المخبأة صفوفاً قبل وضوح قرار الوصول؛ ويُجلب العقد النشط باستعلام واحد مستقل
+ * بالترتيب الحتمي الخادمي (`page: 1, pageSize: 1`)، فلا تفرغ بطاقة العقد أو
+ * شعار المتجر عند تنقّل صفحات التبويبات أو تبديل عرض الأرشيف (FR-C3).
+ */
 function UnitDetailPage() {
   const { id } = Route.useParams();
   const { t, locale } = useI18n();
   const permissions = usePermissions();
-  const unit = useUnit(id);
+  // A failed or still-loading lookup decides nothing: every gate below stays
+  // closed until the roles and permissions have settled without an error, so a
+  // cached list can never leak past an unresolved access check.
+  const permissionsReady = !permissions.isPending && !permissions.error;
+  const canReadUnit = permissionsReady && permissions.can(PERMISSIONS.UNITS_READ);
+  const canReadContracts = permissionsReady && permissions.can(PERMISSIONS.CONTRACTS_READ);
+  const canReadInvoices = permissionsReady && permissions.can(PERMISSIONS.INVOICES_READ);
+  const canReadPayments = permissionsReady && permissions.can(PERMISSIONS.PAYMENTS_READ);
+  const unit = useUnit(id, canReadUnit);
+  const property = useProperty(canReadUnit ? (unit.data?.property_id ?? null) : null);
   const unitTypeLabel = useCatalogueLabel("unit_types", "unitType");
-  const property = useProperty(unit.data?.property_id ?? null);
-  const contracts = useContracts({ pageSize: 200 }, permissions.can(PERMISSIONS.CONTRACTS_READ));
-  const invoices = useInvoices({ pageSize: 200 }, permissions.can(PERMISSIONS.INVOICES_READ));
-  const unitInvoiceIds = useUnitInvoiceIds(id, permissions.can(PERMISSIONS.INVOICES_READ));
-  const payments = usePayments({ pageSize: 200 }, permissions.can(PERMISSIONS.PAYMENTS_READ));
-  const unitPaymentIds = useUnitPaymentIds(id, permissions.can(PERMISSIONS.PAYMENTS_READ));
-  const linkedBrand = useBrandForUnit(id);
+  // The active contract is resolved independently of the lists below, so paging
+  // to another page or switching to Archived never blanks the card or the
+  // storefront line. One query in the server's deterministic order — the FIRST
+  // current active contract (`page: 1, pageSize: 1`) — answers it per FR-C3;
+  // several active rows are a data anomaly the `one_active_contract_per_unit`
+  // constraint already forbids, so no second "last row" lookup is issued.
+  // It sits behind the page's own UNITS_READ gate too: a caller who cannot
+  // open this page has no card to resolve, so nothing may be requested.
+  const activeEnabled = canReadUnit && canReadContracts;
+  const linkedBrand = useBrandForUnit(activeEnabled ? id : null);
+  const activeContractQuery = useContracts(
+    { unitId: id, archiveMode: "current", state: "active", page: 1, pageSize: 1 },
+    activeEnabled,
+  );
+  const active =
+    activeEnabled && activeContractQuery.isSuccess
+      ? (activeContractQuery.data.items[0] ?? null)
+      : null;
 
-  const unitContracts = useMemo(
-    () =>
-      (contracts.data?.items ?? []).filter((c) => c.units.some((detail) => detail.unit.id === id)),
-    [contracts.data, id],
-  );
-  const active = useMemo(
-    () => unitContracts.find((c) => c.state === "active") ?? null,
-    [unitContracts],
-  );
-  // Resolved through invoice_items.unit_id, not invoices.unit_id (NULL for a
-  // consolidated multi-unit invoice, migration 112) — otherwise a
-  // multi-unit contract's rent has no unit tab it appears under.
-  const unitInvoices = useMemo(
-    () => (invoices.data?.items ?? []).filter((inv) => unitInvoiceIds.data?.has(inv.id)),
-    [invoices.data, unitInvoiceIds.data],
-  );
-  // Same shape as the invoices tab above, and for the same reason:
-  // `payments.unit_id` is copied from `invoices.unit_id`, which is NULL for a
-  // consolidated multi-unit invoice — so a multi-unit contract's payments
-  // appeared under no unit tab at all. The direct-column check stays for
-  // payments that never allocated to an invoice.
-  const unitPayments = useMemo(
-    () =>
-      (payments.data?.items ?? []).filter(
-        (p) => p.unit_id === id || unitPaymentIds.data?.has(p.id),
-      ),
-    [payments.data, id, unitPaymentIds.data],
-  );
-  const {
-    sort: contractSort,
-    toggle: toggleContract,
-    sorted: sortedContracts,
-  } = useTableSort(unitContracts, unitContractSortValue);
-  const {
-    sort: invoiceSort,
-    toggle: toggleInvoice,
-    sorted: sortedInvoices,
-  } = useTableSort(unitInvoices, unitInvoiceSortValue);
-  const {
-    sort: paymentSort,
-    toggle: togglePayment,
-    sorted: sortedPayments,
-  } = useTableSort(unitPayments, unitPaymentSortValue);
-
+  if (permissions.error) {
+    return (
+      <div className="space-y-3 p-6">
+        <p className="text-base text-destructive">{t("common.error")}</p>
+        <Button variant="outline" size="sm" onClick={() => void permissions.retry()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (permissions.isPending) return <p>{t("common.loading")}</p>;
   if (!permissions.can(PERMISSIONS.UNITS_READ)) {
     return <p className="text-destructive">{t("common.notAuthorized")}</p>;
   }
-  if (unit.isLoading) return <p>{t("common.loading")}</p>;
+  if (unit.isError) {
+    return (
+      <div className="space-y-3 p-6">
+        <p className="text-base text-destructive">{t("common.error")}</p>
+        <Button variant="outline" size="sm" onClick={() => void unit.refetch()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (unit.isLoading || unit.isPending) return <p>{t("common.loading")}</p>;
   if (!unit.data) return <p>{t("common.notFound")}</p>;
 
   const u = unit.data;
@@ -134,7 +130,10 @@ function UnitDetailPage() {
       </div>
 
       {/* Storefront linked to this unit's contract, with its current tenant. */}
-      <StoreLogoCard brand={linkedBrand.data} tenantName={active?.tenant?.name ?? null} />
+      <StoreLogoCard
+        brand={activeEnabled ? linkedBrand.data : null}
+        tenantName={active?.tenant?.name ?? null}
+      />
 
       <div className="grid gap-4 md:grid-cols-3">
         <Card className="md:col-span-2">
@@ -187,7 +186,22 @@ function UnitDetailPage() {
             <CardTitle>{t("contracts.active")}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
-            {active ? (
+            {!canReadContracts ? (
+              <p className="text-muted-foreground">{t("common.notAuthorized")}</p>
+            ) : activeContractQuery.isError ? (
+              <div className="space-y-2">
+                <p className="text-destructive">{t("common.error")}</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void activeContractQuery.refetch()}
+                >
+                  {t("common.retry")}
+                </Button>
+              </div>
+            ) : activeContractQuery.isPending || activeContractQuery.isLoading ? (
+              <p className="text-muted-foreground">{t("common.loading")}</p>
+            ) : active ? (
               <>
                 <p className="font-mono text-xs">{active.code}</p>
                 <p>
@@ -221,7 +235,7 @@ function UnitDetailPage() {
         </Card>
       </div>
 
-      <Tabs defaultValue="contracts">
+      <Tabs key={id} defaultValue="contracts">
         <TabsList>
           <TabsTrigger value="contracts">{t("contracts.title")}</TabsTrigger>
           <TabsTrigger value="invoices">{t("invoices.title")}</TabsTrigger>
@@ -229,150 +243,15 @@ function UnitDetailPage() {
         </TabsList>
 
         <TabsContent value="contracts">
-          <TableState
-            loading={contracts.isLoading}
-            error={Boolean(contracts.error)}
-            empty={unitContracts.length === 0}
-          >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableHead sortKey="code" sort={contractSort} toggle={toggleContract}>
-                    {t("common.code")}
-                  </SortableHead>
-                  <SortableHead sortKey="tenant" sort={contractSort} toggle={toggleContract}>
-                    {t("tenants.title")}
-                  </SortableHead>
-                  <SortableHead sortKey="state" sort={contractSort} toggle={toggleContract}>
-                    {t("common.status")}
-                  </SortableHead>
-                  <SortableHead sortKey="start_date" sort={contractSort} toggle={toggleContract}>
-                    {t("contracts.start")}
-                  </SortableHead>
-                  <SortableHead sortKey="end_date" sort={contractSort} toggle={toggleContract}>
-                    {t("contracts.end")}
-                  </SortableHead>
-                  <SortableHead
-                    sortKey="monthly_amount"
-                    sort={contractSort}
-                    toggle={toggleContract}
-                  >
-                    {t("contracts.monthly")}
-                  </SortableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sortedContracts.map((c) => (
-                  <TableRow key={c.id}>
-                    <TableCell className="font-mono text-xs">{c.code}</TableCell>
-                    <TableCell>{c.tenant?.name ?? "—"}</TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{c.state}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      <FormattedDate value={c.start_date} />
-                    </TableCell>
-                    <TableCell>
-                      <FormattedDate value={c.end_date} />
-                    </TableCell>
-                    <TableCell>{formatAmount(c.monthly_amount ?? 0, locale)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableState>
+          <UnitContractsTab unitId={id} enabled={canReadContracts} />
         </TabsContent>
 
         <TabsContent value="invoices">
-          <TableState
-            loading={invoices.isLoading || unitInvoiceIds.isLoading}
-            error={Boolean(invoices.error) || Boolean(unitInvoiceIds.error)}
-            empty={unitInvoices.length === 0}
-          >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableHead sortKey="code" sort={invoiceSort} toggle={toggleInvoice}>
-                    {t("common.code")}
-                  </SortableHead>
-                  <SortableHead sortKey="period" sort={invoiceSort} toggle={toggleInvoice}>
-                    {t("invoices.period")}
-                  </SortableHead>
-                  <SortableHead sortKey="state" sort={invoiceSort} toggle={toggleInvoice}>
-                    {t("common.status")}
-                  </SortableHead>
-                  <SortableHead sortKey="total" sort={invoiceSort} toggle={toggleInvoice}>
-                    {t("invoices.total")}
-                  </SortableHead>
-                  <SortableHead sortKey="balance" sort={invoiceSort} toggle={toggleInvoice}>
-                    {t("invoices.balance")}
-                  </SortableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sortedInvoices.map((inv) => (
-                  <TableRow key={inv.id}>
-                    <TableCell className="font-mono text-xs">{inv.code}</TableCell>
-                    <TableCell>
-                      {inv.period_year}-{String(inv.period_month).padStart(2, "0")}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{inv.state}</Badge>
-                    </TableCell>
-                    <TableCell>{formatAmount(inv.total ?? 0, locale)}</TableCell>
-                    <TableCell>{formatAmount(inv.balance ?? 0, locale)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableState>
+          <UnitInvoicesTab unitId={id} enabled={canReadInvoices} />
         </TabsContent>
 
         <TabsContent value="payments">
-          <TableState
-            loading={payments.isLoading}
-            error={Boolean(payments.error)}
-            empty={unitPayments.length === 0}
-          >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableHead sortKey="code" sort={paymentSort} toggle={togglePayment}>
-                    {t("common.code")}
-                  </SortableHead>
-                  <SortableHead sortKey="method" sort={paymentSort} toggle={togglePayment}>
-                    {t("payments.method")}
-                  </SortableHead>
-                  <SortableHead sortKey="status" sort={paymentSort} toggle={togglePayment}>
-                    {t("common.status")}
-                  </SortableHead>
-                  <SortableHead sortKey="amount" sort={paymentSort} toggle={togglePayment}>
-                    {t("payments.amount")}
-                  </SortableHead>
-                  <SortableHead sortKey="payment_date" sort={paymentSort} toggle={togglePayment}>
-                    {t("payments.date")}
-                  </SortableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sortedPayments.map((p) => (
-                  <TableRow key={p.id}>
-                    <TableCell className="font-mono text-xs">{p.code}</TableCell>
-                    <TableCell>{t(`paymentMethod.${p.method}`)}</TableCell>
-                    <TableCell>
-                      <Badge variant={paymentStatusTone(p.status)}>
-                        {t(`paymentStatus.${p.status}`)}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>{formatAmount(p.amount ?? 0, locale)}</TableCell>
-                    <TableCell>
-                      <FormattedDate value={p.payment_date} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableState>
+          <UnitPaymentsTab unitId={id} enabled={canReadPayments} />
         </TabsContent>
       </Tabs>
     </div>

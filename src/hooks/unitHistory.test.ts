@@ -218,7 +218,7 @@ describe("useInvoices lineUnitId filter (T303 · FR-C1)", () => {
         },
       ],
       error: null,
-      count: 1,
+      count: 51,
     });
 
     const res = await runHook(() =>
@@ -229,7 +229,7 @@ describe("useInvoices lineUnitId filter (T303 · FR-C1)", () => {
     expect(res.isSuccess).toBe(true);
     expect(res.data).toEqual({
       items: [{ id: "inv-cons", code: "INV-001", unit_id: null }],
-      count: 1,
+      count: 51,
     });
 
     const call = mocks.calls.find((c) => c.target === "invoices")!;
@@ -329,7 +329,7 @@ describe("useContracts and useContractExport unitId filter (T303 · FR-C1)", () 
     mocks.contractRespond = () => ({
       data: [{ id: "c-1", code: "CNT-1", tenant_id: "t-1", contract_units: [{ unit_id: UNIT_U }] }],
       error: null,
-      count: 1,
+      count: 51,
     });
     const res = await runHook(() =>
       useContracts({ unitId: UNIT_U, archiveMode: "current", page: 2, pageSize: 50 } as Parameters<

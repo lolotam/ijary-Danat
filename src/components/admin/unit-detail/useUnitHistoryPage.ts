@@ -28,8 +28,13 @@ export interface UnitHistoryPageState<Row> {
  * failed page 2 rendering as "2 / 1". When a smaller successful count arrives,
  * cached pages of the same scope are removed BEFORE the page moves to the last
  * valid one, so the corrected page is re-requested fresh instead of served
- * stale. The page number itself is OWNED by the calling tab (and passed in) so
- * the pager, the query key and the eviction logic share one source of truth.
+ * stale. When the current page is still within range after a shrink, only the
+ * sibling pages of that scope are evicted (the current page is kept because
+ * its fresh response is the one being rendered). The page number itself is
+ * OWNED by the calling tab (and passed in) so the pager, the query key and the
+ * eviction logic share one source of truth; `keptCountState` (optional
+ * `[count, setCount]`) lets a parent tab keep the last valid count across tab
+ * switches without remounting.
  */
 export function useUnitHistoryPage<Row>(
   query: UseQueryResult<UnitHistoryPageData<Row>>,
@@ -42,13 +47,22 @@ export function useUnitHistoryPage<Row>(
     setPage: (page: number) => void;
     /** جذر مفتاح الاستعلام في `removeQueries` (مثل `["contracts"]`). */
     cacheRootKey: readonly string[];
-    /** يطابق مفاتيح صفحات هذا النطاق وحده، فلا تُبطَل ذاكرة قوائم أخرى. */
-    matchesKey: (queryKey: readonly unknown[]) => boolean;
+    /**
+     * يطابق مفاتيح صفحات هذا النطاق وحده، فلا تُبطَل ذاكرة قوائم أخرى.
+     * تمرّر `excludePage` لاستثناء صفحة محمّلة طازجة من الإخلاء عند تقليص العدد.
+     */
+    matchesKey: (queryKey: readonly unknown[], excludePage?: number) => boolean;
+    /**
+     * حالة اختيارية لعرض آخر عدد ناجح من الأب (تبقى عبر تبديل التبويبات)؛
+     * إن غابت تُدار محلياً داخل الخطّاف.
+     */
+    keptCountState?: [number | null, (count: number | null) => void];
   },
 ): UnitHistoryPageState<Row> {
-  const { enabled, page, setPage, cacheRootKey, matchesKey } = options;
+  const { enabled, page, setPage, cacheRootKey, matchesKey, keptCountState } = options;
   const queryClient = useQueryClient();
-  const [keptCount, setKeptCount] = useState<number | null>(null);
+  const [localKeptCount, setLocalKeptCount] = useState<number | null>(null);
+  const [keptCount, setKeptCount] = keptCountState ?? [localKeptCount, setLocalKeptCount];
 
   const successCount = enabled && query.isSuccess ? query.data.count : null;
   const lastValidPage =
@@ -56,24 +70,44 @@ export function useUnitHistoryPage<Row>(
   const pageOutOfRange = lastValidPage !== null && page > lastValidPage;
 
   /**
-   * يحتفظ بآخر عدد ناجح ليبقى ترقيم الصفحة الفاشلة متسقاً مع الصفحات التي كانت موجودة فعلاً.
+   * يصحّح العدد والصفحة بعد نجاح قراءة، ويخلي صفحات النطاق المخبّأة الخاطئة قبل
+   * نقل الصفحة أو عرضها حتى لا تُخدم صفحة تقلّصت من الذاكرة.
+   *
+   * One effect for both shrink shapes: an out-of-range page evicts every page
+   * of the scope and moves to the last valid page; an in-range page whose
+   * count shrank evicts only the sibling pages (see `excludePage`) while the
+   * freshly loaded current page stays and renders its fresh rows.
    */
   useEffect(() => {
-    if (successCount !== null && successCount !== keptCount) setKeptCount(successCount);
-  }, [successCount, keptCount]);
-
-  /**
-   * يحذف صفحات النطاق المخبّأة قبل نقل الصفحة إلى آخر صفحة صالحة حتى لا تُخدم صفحة تقليصت من الذاكرة.
-   */
-  useEffect(() => {
+    if (successCount === null) return;
     if (pageOutOfRange && lastValidPage !== null) {
       queryClient.removeQueries({
         queryKey: cacheRootKey,
         predicate: (cached) => matchesKey(cached.queryKey),
       });
+      if (successCount !== keptCount) setKeptCount(successCount);
       setPage(lastValidPage);
+      return;
     }
-  }, [pageOutOfRange, lastValidPage, setPage, queryClient, cacheRootKey, matchesKey]);
+    if (keptCount !== null && successCount < keptCount) {
+      queryClient.removeQueries({
+        queryKey: cacheRootKey,
+        predicate: (cached) => matchesKey(cached.queryKey, page),
+      });
+    }
+    if (successCount !== keptCount) setKeptCount(successCount);
+  }, [
+    successCount,
+    keptCount,
+    pageOutOfRange,
+    lastValidPage,
+    page,
+    setPage,
+    setKeptCount,
+    queryClient,
+    cacheRootKey,
+    matchesKey,
+  ]);
 
   const loading = pageOutOfRange || Boolean(query.isPending || query.isLoading);
   const rows = !loading && !query.isError ? (query.data?.items ?? []) : [];

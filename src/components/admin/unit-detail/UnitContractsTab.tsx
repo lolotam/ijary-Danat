@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 
 import { Pager, TableState } from "@/components/admin/Phase2Ui";
 import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
@@ -23,17 +23,19 @@ const CONTRACTS_CACHE_ROOT = ["contracts"] as const;
  * يطابق مفتاح استعلام صفحة عقود هذه الوحدة في نمط الأرشفة نفسه فقط، لأن تصحيح
  * العدد بعد التقليص يخصّ صفحات هذا النطاق وحده؛ حذف مفاتيح بنمط آخر أو لوحدة
  * أخرى — أو مفاتيح التصدير وبطاقة العقد النشط — يُبطل ذاكرة طازجة لا علاقة لها
- * بالتصحيح.
+ * بالتصحيح. عند تمرير `excludePage` تُستثنى الصفحة المحمّلة طازجةً من الإخلاء.
  */
 function isUnitContractsPageKey(
   queryKey: readonly unknown[],
   unitId: string,
   archiveMode: ArchiveMode,
+  excludePage?: number,
 ): boolean {
   if (queryKey[0] !== CONTRACTS_CACHE_ROOT[0]) return false;
   const keyParams = queryKey[1];
   if (typeof keyParams !== "object" || keyParams === null) return false;
   const filters = keyParams as Record<string, unknown>;
+  if (excludePage !== undefined && filters.page === excludePage) return false;
   return (
     filters.unitId === unitId &&
     filters.archiveMode === archiveMode &&
@@ -47,37 +49,28 @@ function isUnitContractsPageKey(
 /**
  * تبويب عقود الوحدة: ترقيم خادمي من 50 صف مع تبديل الحالية/المؤرشفة وفرز محلي للصفحة.
  *
- * Remounting on scope changes (unit or read permission) resets page, sort and
- * the kept count together; a new unit must never inherit the previous unit's
- * page number or archive slice.
+ * Page, archive mode and the kept count are OWNED by `UnitHistoryTabs` so they
+ * survive tab switches; this tab only renders the controls and forwards
+ * changes, and the slice is keyed on mode/enabled so its local sort resets.
  */
-export function UnitContractsTab({ unitId, enabled }: { unitId: string; enabled: boolean }) {
-  return (
-    <UnitContractsTabContent
-      key={`${unitId}:${enabled ? "1" : "0"}`}
-      unitId={unitId}
-      enabled={enabled}
-    />
-  );
-}
-
-/**
- * محتوى تبويب العقود: يملك نمط الأرشفة وأزرار تبديله ويعرض شريحة صفحة واحدة تحته.
- *
- * Keying the slice on `archiveMode` remounts it on every switch, so page
- * number, page-local sort and the kept count of the previous mode are dropped
- * together — nothing leaks from Current into Archived or back.
- */
-function UnitContractsTabContent({ unitId, enabled }: { unitId: string; enabled: boolean }) {
+export function UnitContractsTab({
+  unitId,
+  enabled,
+  archiveMode,
+  onArchiveModeChange,
+  page,
+  onPageChange,
+  keptCountState,
+}: {
+  unitId: string;
+  enabled: boolean;
+  archiveMode: ArchiveMode;
+  onArchiveModeChange: (mode: ArchiveMode) => void;
+  page: number;
+  onPageChange: (page: number) => void;
+  keptCountState: [number | null, (count: number | null) => void];
+}) {
   const { t } = useI18n();
-  const [archiveMode, setArchiveMode] = useState<ArchiveMode>("current");
-
-  /**
-   * يبدّل نمط الأرشفة؛ مفتاح الشريحة يعيد الترقيم والعدّ والفرز تلقائياً عند إعادة التركيب.
-   */
-  function switchArchiveMode(next: ArchiveMode) {
-    if (next !== archiveMode) setArchiveMode(next);
-  }
 
   return (
     <div className="space-y-3">
@@ -86,24 +79,27 @@ function UnitContractsTabContent({ unitId, enabled }: { unitId: string; enabled:
           <Button
             variant={archiveMode === "current" ? "secondary" : "outline"}
             size="sm"
-            onClick={() => switchArchiveMode("current")}
+            onClick={() => onArchiveModeChange("current")}
           >
             {t("archive.view.current")}
           </Button>
           <Button
             variant={archiveMode === "archived" ? "secondary" : "outline"}
             size="sm"
-            onClick={() => switchArchiveMode("archived")}
+            onClick={() => onArchiveModeChange("archived")}
           >
             {t("archive.view.archived")}
           </Button>
         </div>
       )}
       <UnitContractsSlice
-        key={archiveMode}
+        key={`${archiveMode}:${enabled ? "1" : "0"}`}
         unitId={unitId}
         archiveMode={archiveMode}
         enabled={enabled}
+        page={page}
+        setPage={onPageChange}
+        keptCountState={keptCountState}
       />
     </div>
   );
@@ -120,19 +116,25 @@ function UnitContractsSlice({
   unitId,
   archiveMode,
   enabled,
+  page,
+  setPage,
+  keptCountState,
 }: {
   unitId: string;
   archiveMode: ArchiveMode;
   enabled: boolean;
+  page: number;
+  setPage: (page: number) => void;
+  keptCountState: [number | null, (count: number | null) => void];
 }) {
   const { t } = useI18n();
-  const [page, setPage] = useState(1);
   const contracts = useContracts(
     { unitId, archiveMode, page, pageSize: UNIT_HISTORY_PAGE_SIZE },
     enabled,
   );
   const matchesKey = useCallback(
-    (queryKey: readonly unknown[]) => isUnitContractsPageKey(queryKey, unitId, archiveMode),
+    (queryKey: readonly unknown[], excludePage?: number) =>
+      isUnitContractsPageKey(queryKey, unitId, archiveMode, excludePage),
     [unitId, archiveMode],
   );
   const pageState = useUnitHistoryPage(contracts, {
@@ -141,6 +143,7 @@ function UnitContractsSlice({
     setPage,
     cacheRootKey: CONTRACTS_CACHE_ROOT,
     matchesKey,
+    keptCountState,
   });
 
   if (!enabled) {

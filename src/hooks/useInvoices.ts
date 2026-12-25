@@ -13,6 +13,7 @@ import type { InvoiceState, Tables } from "@/integrations/supabase/database.type
 import { logAuditForCurrentSession } from "@/lib/audit";
 import { fetchAllOffsetPages } from "@/lib/pagedQuery";
 import { executePagedRangeQuery } from "@/lib/pagedRangeRecovery";
+import { markNonRetryableQueryError } from "@/lib/queryRetry";
 import { PERMISSIONS } from "@/lib/permissions";
 import { FINANCE_QUERY_OPTIONS } from "@/hooks/financeQueryOptions";
 import { invalidatePortalViews } from "@/lib/portalQueryKeys";
@@ -250,18 +251,26 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
       };
 
       const fetchPage = async (rangeFrom: number, rangeTo: number) => {
-        const { rows, count } = await executePagedRangeQuery<Invoice>({
+        const { rows, count, recovered } = await executePagedRangeQuery<Invoice>({
           from: rangeFrom,
+          // Full fetches walk chunks: an empty recovered page tears snapshots.
+          recoverRangeMiss: !fetchAll,
           buildRangeQuery: () => buildInvoiceQuery(false, rangeFrom, rangeTo),
           buildHeadQuery: () => buildInvoiceQuery(true, rangeFrom, rangeTo),
         });
-        return { rows: rows.map(stripEmbeddedItems), count };
+        return { rows: rows.map(stripEmbeddedItems), count, recovered };
       };
-
-      const { rows, count } = fetchAll
-        ? await fetchAllOffsetPages(fetchPage)
-        : await fetchPage((page - 1) * pageSize, (page - 1) * pageSize + pageSize - 1);
-      return { items: await fetchInvoicesWithRelations(rows), count };
+      if (fetchAll) {
+        const { rows, count } = await fetchAllOffsetPages(fetchPage);
+        return { items: await fetchInvoicesWithRelations(rows), count };
+      }
+      const from = (page - 1) * pageSize;
+      const { rows, count, recovered } = await fetchPage(from, from + pageSize - 1);
+      const items = await fetchInvoicesWithRelations(rows).catch((relationError: unknown) => {
+        // A recovery already spent its bounded extras; don't let React Query multiply them.
+        throw recovered ? markNonRetryableQueryError(relationError) : relationError;
+      });
+      return { items, count };
     },
   });
 }

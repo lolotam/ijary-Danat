@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 
 import { Pager, TableState } from "@/components/admin/Phase2Ui";
 import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
@@ -23,13 +23,19 @@ const INVOICES_CACHE_ROOT = ["invoices"] as const;
  * قد تحمل مفاتيح للوحدة نفسها بمرشّحات أخرى (`unitId` أو `state` أو بحث أو
  * فترة أو خصام أو عقار أو عقد أو `fetchAll`)، وحذفها يُبطل ذاكرة طازجة لا
  * علاقة لها بالتصحيح. `fetchAll` و`search` قيمتان افتراضيتان في مفتاح
- * `useInvoices` (`false` و`""`)، لذا يقبلهما الشرط بشكليهما.
+ * `useInvoices` (`false` و`""`)، لذا يقبلهما الشرط بشكليهما. عند تمرير
+ * `excludePage` تُستثنى الصفحة المحمّلة طازجةً من الإخلاء.
  */
-function isUnitInvoicesPageKey(queryKey: readonly unknown[], unitId: string): boolean {
+function isUnitInvoicesPageKey(
+  queryKey: readonly unknown[],
+  unitId: string,
+  excludePage?: number,
+): boolean {
   if (queryKey[0] !== INVOICES_CACHE_ROOT[0]) return false;
   const keyParams = queryKey[1];
   if (typeof keyParams !== "object" || keyParams === null) return false;
   const filters = keyParams as Record<string, unknown>;
+  if (excludePage !== undefined && filters.page === excludePage) return false;
   return (
     filters.lineUnitId === unitId &&
     filters.pageSize === UNIT_HISTORY_PAGE_SIZE &&
@@ -52,14 +58,30 @@ function isUnitInvoicesPageKey(queryKey: readonly unknown[], unitId: string): bo
  *
  * The filter rides on `invoice_items.unit_id`, so a consolidated invoice with a
  * NULL header unit still lists here once per unit it touches; the embed is
- * stripped by the hook before these rows arrive.
+ * stripped by the hook before these rows arrive. Page and kept count are owned
+ * by `UnitHistoryTabs` so they survive tab switches.
  */
-export function UnitInvoicesTab({ unitId, enabled }: { unitId: string; enabled: boolean }) {
+export function UnitInvoicesTab({
+  unitId,
+  enabled,
+  page,
+  onPageChange,
+  keptCountState,
+}: {
+  unitId: string;
+  enabled: boolean;
+  page: number;
+  onPageChange: (page: number) => void;
+  keptCountState: [number | null, (count: number | null) => void];
+}) {
   return (
     <UnitInvoicesTabContent
       key={`${unitId}:${enabled ? "1" : "0"}`}
       unitId={unitId}
       enabled={enabled}
+      page={page}
+      setPage={onPageChange}
+      keptCountState={keptCountState}
     />
   );
 }
@@ -67,9 +89,20 @@ export function UnitInvoicesTab({ unitId, enabled }: { unitId: string; enabled: 
 /**
  * محتوى تبويب الفواتير المعزول بوحدة وصلاحية، ويحتفظ بآخر عدد صفوف ناجح.
  */
-function UnitInvoicesTabContent({ unitId, enabled }: { unitId: string; enabled: boolean }) {
+function UnitInvoicesTabContent({
+  unitId,
+  enabled,
+  page,
+  setPage,
+  keptCountState,
+}: {
+  unitId: string;
+  enabled: boolean;
+  page: number;
+  setPage: (page: number) => void;
+  keptCountState: [number | null, (count: number | null) => void];
+}) {
   const { t } = useI18n();
-  const [page, setPage] = useState(1);
   const invoices = useInvoices(
     { lineUnitId: unitId, page, pageSize: UNIT_HISTORY_PAGE_SIZE },
     enabled,
@@ -77,7 +110,8 @@ function UnitInvoicesTabContent({ unitId, enabled }: { unitId: string; enabled: 
   // Memoized so `useUnitHistoryPage`'s eviction effect keeps stable
   // dependencies across renders instead of re-running on every one.
   const matchesKey = useCallback(
-    (queryKey: readonly unknown[]) => isUnitInvoicesPageKey(queryKey, unitId),
+    (queryKey: readonly unknown[], excludePage?: number) =>
+      isUnitInvoicesPageKey(queryKey, unitId, excludePage),
     [unitId],
   );
   const pageState = useUnitHistoryPage(invoices, {
@@ -86,6 +120,7 @@ function UnitInvoicesTabContent({ unitId, enabled }: { unitId: string; enabled: 
     setPage,
     cacheRootKey: INVOICES_CACHE_ROOT,
     matchesKey,
+    keptCountState,
   });
 
   if (!enabled) {

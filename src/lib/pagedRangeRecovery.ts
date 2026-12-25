@@ -43,6 +43,16 @@ export interface PagedRangeQuerySpec<Row> {
   buildRangeQuery: () => PagedRangeQuery<Row>;
   /** يبني استعلام عدّ الرؤوس `head: true` بالمرشّحات نفسها دون نطاق. */
   buildHeadQuery: () => PagedRangeQuery<Row>;
+  /**
+   * هل يُسمح بالاسترداد عبر `HEAD` ثم إعادة `GET` عند خطأ النطاق؟ القيمة
+   * الافتراضية `true` للقوائم المرقّمة؛ وتمرّر مسارات الجلب الكامل
+   * (`fetchAll` / التصدير) `false` كي يظهر `416` خطأً بدل لقطة ممزقة.
+   *
+   * Full-fetch loops walk offset chunks and sum their counts; stopping on a
+   * recovered empty chunk there would return a torn partial snapshot as a
+   * successful export, so those callers turn recovery off and let the 416 fail.
+   */
+  recoverRangeMiss?: boolean;
 }
 
 /**
@@ -70,17 +80,36 @@ export function withoutSdkRetry<T extends { retry?: (enabled: boolean) => T }>(q
  * ينفّذ استعلاماً مرقمَاً مع استرداد العدّ الدقيق عند خطأ النطاق بعد الصفحة الأولى.
  *
  * - خارج الاسترداد: يُرمى الخطأ كما هو (بلا وسم) فتبقى إعادة المحاولة العابرة
- *   للقراءة الأولى، وتُرفض استجابة غير مصفوفة.
- * - عند خطأ النطاق: يُجرى استعلام `head` بنفس المرشّحات، وكل أخطاء ما بعده
- *   موسومة بـ `markNonRetryableQueryError` كي لا يضاعف `shouldRetryQuery`
- *   الطلبات بعد استنفاد مسار الاسترداد.
+ *   للقراءة الأولى، وتُرفض استجابة غير مصفوفة، ويُرفض عدّ دقيق مفقود أو غير
+ *   صالح، ويُرفض العدّ المتناقض مع الصفوف المستلمة على أي صفحة
+ *   (`res.data.length > 0 && res.count < from + res.data.length`) بدل إعادة عدد
+ *   مضلّل، مع إبقاء الاستجابات الفارغة الصالحة عند تقليص العدّ (مثل
+ *   `data: [], count: 40` عند `from = 50`) مقبولة.
+ * - عند خطأ النطاق: إن كان `recoverRangeMiss: false` يُرمى خطأ النطاق كما هو
+ *   بلا استعلام `HEAD`، كي تفشل مسارات الجلب الكامل والتصدير ظاهرةً بدل
+ *   إيقافها بلقطة جزئية ممزقة. وإلا يُجرى استعلام `head` بنفس المرشّحات،
+ *   وكل أخطاء ما بعده موسومة بـ `markNonRetryableQueryError` كي لا يضاعف
+ *   `shouldRetryQuery` الطلبات بعد استنفاد مسار الاسترداد.
  * - `from >= exactCount`: الصفحة سقطت بتقليص البيانات فتُرجع صفحة فارغة بعددٍ صادق.
  * - إعادة الـ GET النطاقي واحدة فقط، ويُرفض إن ناقض العدّ أو عاد فارغاً وعلى العدّ صفوف.
+ *
+ * On the normal path the exact count must be a non-negative integer, and any
+ * non-empty page whose exact count is smaller than the offset plus the rows
+ * returned (`res.data.length > 0 && res.count < from + res.data.length`) is
+ * rejected as contradictory — on every page, not only the first; a missing or
+ * contradictory count is an anomaly, never coerced to zero. Empty responses
+ * stay valid even when the count shrank below `from` (for example
+ * `data: [], count: 40` at `from = 50`), because there are no rows to
+ * contradict the count.
+ * `recoverRangeMiss: false` is for offset loops (fetchAll and CSV exports):
+ * there a recovered empty page would end the loop early and hand back a torn
+ * partial snapshot as success, so the 416 must reject instead.
  */
 export async function executePagedRangeQuery<Row>({
   from,
   buildRangeQuery,
   buildHeadQuery,
+  recoverRangeMiss = true,
 }: PagedRangeQuerySpec<Row>): Promise<PagedRangeResult<Row>> {
   const res = await buildRangeQuery();
   const isRangeMiss =
@@ -93,11 +122,18 @@ export async function executePagedRangeQuery<Row>({
   if (!isRangeMiss) {
     if (res.error != null) throw res.error;
     if (!Array.isArray(res.data)) throw new Error("Unexpected empty paged query response");
-    return { rows: res.data, count: res.count ?? 0, recovered: false };
+    if (
+      !isValidExactCount(res.count) ||
+      (res.data.length > 0 && res.count < from + res.data.length)
+    ) {
+      throw new Error("Missing or inconsistent exact count in paged query response");
+    }
+    return { rows: res.data, count: res.count, recovered: false };
   }
   const rangeError =
     res.error ??
     Object.assign(new Error("Requested range not satisfiable"), { code: "PGRST103", status: 416 });
+  if (!recoverRangeMiss) throw rangeError;
   const { error: countError, count: exactCount } = await withoutSdkRetry(buildHeadQuery());
   if (countError != null) throw markNonRetryableQueryError(countError);
   if (!isValidExactCount(exactCount)) throw markNonRetryableQueryError(rangeError);

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 
 import { Pager, TableState } from "@/components/admin/Phase2Ui";
 import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
@@ -26,14 +26,20 @@ const PAYMENTS_UNIT_CACHE_ROOT = ["payments", "unit"] as const;
 /**
  * يطابق مفتاح استعلام صفحة دفعات هذه الوحدة (RPC `unit_payments`) فقط، لأن
  * تصحيح العدد بعد التقليص يخصّ صفحات هذه الوحدة وحدها؛ حذف مفاتيح قائمة المدفوعات
- * الأخرى أو لوحدة أخرى يُبطل ذاكرة طازجة لا علاقة لها بالتصحيح.
+ * الأخرى أو لوحدة أخرى يُبطل ذاكرة طازجة لا علاقة لها بالتصحيح. عند تمرير
+ * `excludePage` تُستثنى الصفحة المحمّلة طازجةً من الإخلاء.
  */
-function isUnitPaymentsPageKey(queryKey: readonly unknown[], unitId: string): boolean {
+function isUnitPaymentsPageKey(
+  queryKey: readonly unknown[],
+  unitId: string,
+  excludePage?: number,
+): boolean {
   if (queryKey[0] !== PAYMENTS_UNIT_CACHE_ROOT[0] || queryKey[1] !== PAYMENTS_UNIT_CACHE_ROOT[1])
     return false;
   const keyParams = queryKey[2];
   if (typeof keyParams !== "object" || keyParams === null) return false;
   const filters = keyParams as Record<string, unknown>;
+  if (excludePage !== undefined && filters.page === excludePage) return false;
   return filters.unitId === unitId && filters.pageSize === UNIT_HISTORY_PAGE_SIZE;
 }
 
@@ -42,14 +48,30 @@ function isUnitPaymentsPageKey(queryKey: readonly unknown[], unitId: string): bo
  *
  * The RPC unions directly-linked payments with those allocated to the unit's
  * invoice lines, so a consolidated payment appears once at its full amount on
- * every unit its invoice touches.
+ * every unit its invoice touches. Page and kept count are owned by
+ * `UnitHistoryTabs` so they survive tab switches.
  */
-export function UnitPaymentsTab({ unitId, enabled }: { unitId: string; enabled: boolean }) {
+export function UnitPaymentsTab({
+  unitId,
+  enabled,
+  page,
+  onPageChange,
+  keptCountState,
+}: {
+  unitId: string;
+  enabled: boolean;
+  page: number;
+  onPageChange: (page: number) => void;
+  keptCountState: [number | null, (count: number | null) => void];
+}) {
   return (
     <UnitPaymentsTabContent
       key={`${unitId}:${enabled ? "1" : "0"}`}
       unitId={unitId}
       enabled={enabled}
+      page={page}
+      setPage={onPageChange}
+      keptCountState={keptCountState}
     />
   );
 }
@@ -57,14 +79,26 @@ export function UnitPaymentsTab({ unitId, enabled }: { unitId: string; enabled: 
 /**
  * محتوى تبويب الدفعات المعزول بوحدة وصلاحية، ويحتفظ بآخر عدد صفوف ناجح.
  */
-function UnitPaymentsTabContent({ unitId, enabled }: { unitId: string; enabled: boolean }) {
+function UnitPaymentsTabContent({
+  unitId,
+  enabled,
+  page,
+  setPage,
+  keptCountState,
+}: {
+  unitId: string;
+  enabled: boolean;
+  page: number;
+  setPage: (page: number) => void;
+  keptCountState: [number | null, (count: number | null) => void];
+}) {
   const { t } = useI18n();
-  const [page, setPage] = useState(1);
   const payments = useUnitPayments({ unitId, page, pageSize: UNIT_HISTORY_PAGE_SIZE }, enabled);
   // Memoized so `useUnitHistoryPage`'s eviction effect keeps stable
   // dependencies across renders instead of re-running on every one.
   const matchesKey = useCallback(
-    (queryKey: readonly unknown[]) => isUnitPaymentsPageKey(queryKey, unitId),
+    (queryKey: readonly unknown[], excludePage?: number) =>
+      isUnitPaymentsPageKey(queryKey, unitId, excludePage),
     [unitId],
   );
   const pageState = useUnitHistoryPage(payments, {
@@ -73,6 +107,7 @@ function UnitPaymentsTabContent({ unitId, enabled }: { unitId: string; enabled: 
     setPage,
     cacheRootKey: PAYMENTS_UNIT_CACHE_ROOT,
     matchesKey,
+    keptCountState,
   });
 
   if (!enabled) {

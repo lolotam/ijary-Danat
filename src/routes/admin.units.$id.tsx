@@ -2,21 +2,18 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { guardModuleRoute } from "@/company/requireModule";
 import { ArrowLeft, Printer } from "lucide-react";
 
-import { UnitContractsTab } from "@/components/admin/unit-detail/UnitContractsTab";
-import { UnitInvoicesTab } from "@/components/admin/unit-detail/UnitInvoicesTab";
-import { UnitPaymentsTab } from "@/components/admin/unit-detail/UnitPaymentsTab";
+import { UnitHistoryTabs } from "@/components/admin/unit-detail/UnitHistoryTabs";
 import { StoreLogoCard } from "@/components/admin/StoreLogoCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { FormattedDate } from "@/components/ui/formatted-date";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useContracts } from "@/hooks/useContracts";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useCatalogueLabel } from "@/hooks/useOptionLists";
 import { useProperty } from "@/hooks/useProperties";
 import { useUnit } from "@/hooks/useUnits";
-import { useBrandForUnit } from "@/hooks/useLinkedBrand";
+import { useBrandForContract } from "@/hooks/useLinkedBrand";
 import { useI18n } from "@/i18n/provider";
 import { formatKwd } from "@/lib/money";
 import { PERMISSIONS } from "@/lib/permissions";
@@ -59,7 +56,6 @@ function UnitDetailPage() {
   // It sits behind the page's own UNITS_READ gate too: a caller who cannot
   // open this page has no card to resolve, so nothing may be requested.
   const activeEnabled = canReadUnit && canReadContracts;
-  const linkedBrand = useBrandForUnit(activeEnabled ? id : null);
   const activeContractQuery = useContracts(
     { unitId: id, archiveMode: "current", state: "active", page: 1, pageSize: 1 },
     activeEnabled,
@@ -68,6 +64,9 @@ function UnitDetailPage() {
     activeEnabled && activeContractQuery.isSuccess
       ? (activeContractQuery.data.items[0] ?? null)
       : null;
+  // Brand follows the resolved active contract only: no card and no brand
+  // lookup while the active contract is denied, still loading, errored or absent.
+  const linkedBrand = useBrandForContract(active?.id ?? null);
 
   if (permissions.error) {
     return (
@@ -129,9 +128,9 @@ function UnitDetailPage() {
         </Button>
       </div>
 
-      {/* Storefront linked to this unit's contract, with its current tenant. */}
+      {/* Storefront linked to this unit's resolved active contract, with its tenant. */}
       <StoreLogoCard
-        brand={activeEnabled ? linkedBrand.data : null}
+        brand={active ? linkedBrand.data : null}
         tenantName={active?.tenant?.name ?? null}
       />
 
@@ -235,25 +234,13 @@ function UnitDetailPage() {
         </Card>
       </div>
 
-      <Tabs key={id} defaultValue="contracts">
-        <TabsList>
-          <TabsTrigger value="contracts">{t("contracts.title")}</TabsTrigger>
-          <TabsTrigger value="invoices">{t("invoices.title")}</TabsTrigger>
-          <TabsTrigger value="payments">{t("payments.title")}</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="contracts">
-          <UnitContractsTab unitId={id} enabled={canReadContracts} />
-        </TabsContent>
-
-        <TabsContent value="invoices">
-          <UnitInvoicesTab unitId={id} enabled={canReadInvoices} />
-        </TabsContent>
-
-        <TabsContent value="payments">
-          <UnitPaymentsTab unitId={id} enabled={canReadPayments} />
-        </TabsContent>
-      </Tabs>
+      <UnitHistoryTabs
+        key={id}
+        unitId={id}
+        canReadContracts={canReadContracts}
+        canReadInvoices={canReadInvoices}
+        canReadPayments={canReadPayments}
+      />
     </div>
   );
 }

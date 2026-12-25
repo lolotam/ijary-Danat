@@ -129,7 +129,10 @@ vi.mock("@/hooks/useUnits", () => ({
 vi.mock("@/hooks/useProperties", () => ({
   useProperty: () => okStatic({ id: "prop-1", name_ar: "عقار 1", name_en: "Property 1" }),
 }));
-vi.mock("@/hooks/useLinkedBrand", () => ({ useBrandForUnit: () => okStatic(null) }));
+vi.mock("@/hooks/useLinkedBrand", () => ({
+  useBrandForUnit: () => okStatic(null),
+  useBrandForContract: () => okStatic(null),
+}));
 vi.mock("@/hooks/useOptionLists", () => ({ useCatalogueLabel: () => (v: string) => v }));
 vi.mock("@/lib/exportAudit", () => ({ auditPrint: vi.fn() }));
 vi.mock("@/components/admin/StoreLogoCard", () => ({

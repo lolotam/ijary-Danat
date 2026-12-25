@@ -13,12 +13,19 @@
 --    بالوحدة مباشرة والدفعات الموصولة عبر `payment_allocations` ←
 --    `invoice_items`. الوظيفة `SECURITY INVOKER` فسياسات RLS (وبوابات الوحدات
 --    من 339/340) هي حارس الشركة الوحيد، والسياق الغائب يعيد صفر صفوف بلا خطأ.
+--    لا تحمل الدالة أي `ORDER BY` داخلي: الطلبات الخارجية (`created_at DESC,
+--    id DESC` في المنادى ثم `.range`) هي التي ترتّب، وPostgREST يطبّق الترتيب
+--    المطلوب قبل النطاق؛ إسقاط الترتيب الداخلي يمنع `SELECT count(*) FROM
+--    public.unit_payments($1)` من تنفيذ فرز كامل لا يحتاجه العدّ.
 --
 -- English: the two partial indexes stop unit-scoped history filters from
 -- scanning the whole Company's rows; the function returns the union of the
 -- unit's directly linked payments and its allocated-through-invoice-lines
 -- payments, once per payment at its full amount, whatever its status. A NULL
--- unit matches nothing.
+-- unit matches nothing. The function applies NO internal `ORDER BY`: callers
+-- order externally (PostgREST applies `.order("created_at" desc).order("id" desc)`
+-- before `.range()`, and SQL callers add their own order), so a bare
+-- `count(*)` over the function never pays for a sort it discards.
 --
 -- التراجع عند فشل التطبيق قبل الإتمام: الملف كله معاملة واحدة صريحة، ويعمل psql
 -- بالخيار -v ON_ERROR_STOP=1 فيخرج عند أول خطأ ويتراجع الـ commit المعلّق تلقائياً
@@ -60,7 +67,12 @@ create index if not exists payments_company_unit_idx
   on public.payments (company_id, unit_id)
   where unit_id is not null;
 
-/** يعيد دفعات الوحدة المطلوبة عبر الربط المباشر أو عبر تخصيصات الفواتير التي تحمل بنداً للوحدة؛ مقيداً بسياق الشركة وصلاحياتها عبر RLS. */
+/**
+ * يعيد دفعات الوحدة المطلوبة عبر الربط المباشر أو عبر تخصيصات الفواتير التي
+ * تحمل بنداً للوحدة؛ مقيداً بسياق الشركة وصلاحياتها عبر RLS. بلا ترتيب داخلي:
+ * المنادي هو من يرتّب (`created_at DESC, id DESC`) خارج الدالة، فيبقى `count(*)`
+ * عليها بلا فرز.
+ */
 create or replace function public.unit_payments(p_unit_id uuid)
 returns setof public.payments
 language sql
@@ -92,8 +104,7 @@ as $$
     from public.payments p
     join matched m
       on m.company_id = p.company_id
-     and m.id = p.id
-   order by p.created_at desc, p.id desc
+     and m.id = p.id;
 $$;
 
 -- A new function is executable by PUBLIC until revoked, so the revoke and the

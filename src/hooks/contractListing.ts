@@ -21,6 +21,7 @@ import { normalizePostgrestSearch } from "@/hooks/querySearch";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchExportRows } from "@/lib/pagedQuery";
 import { executePagedRangeQuery } from "@/lib/pagedRangeRecovery";
+import { markNonRetryableQueryError } from "@/lib/queryRetry";
 import { endedStatesFilter } from "@/lib/contractLifecycle";
 import { concessionColumnsByContract } from "@/lib/concessionColumns";
 
@@ -49,12 +50,17 @@ export function stripEmbeddedContractUnits<T>(row: T): T {
  * Relations are attached by the caller, not here: the export attaches them once
  * across every page rather than once per page, so the chunked fan-out below
  * runs a single time no matter how many pages the export needed.
+ *
+ * `recoverRangeMiss` defaults to `true` for single-page list reads; the CSV
+ * export passes `false` so a mid-export 416 rejects instead of stopping the
+ * offset loop early on a torn partial snapshot.
  */
 async function fetchContractRange(
   params: Omit<ContractListParams, "page" | "pageSize">,
   from: number,
   to: number,
-): Promise<{ rows: Contract[]; count: number }> {
+  recoverRangeMiss = true,
+): Promise<{ rows: Contract[]; count: number; recovered: boolean }> {
   const { search = "", state, tenantId, unitId, archiveMode = DEFAULT_ARCHIVE_MODE } = params;
 
   /**
@@ -100,14 +106,15 @@ async function fetchContractRange(
     return query;
   };
 
-  const { rows, count } = await executePagedRangeQuery<Contract>({
+  const { rows, count, recovered } = await executePagedRangeQuery<Contract>({
     from,
+    recoverRangeMiss,
     buildRangeQuery: () => buildContractQuery(false),
     buildHeadQuery: () => buildContractQuery(true),
   });
   // The embedded rows exist only to filter; every consumer downstream expects a
   // plain contract row and gets its relations attached above.
-  return { rows: rows.map(stripEmbeddedContractUnits), count };
+  return { rows: rows.map(stripEmbeddedContractUnits), count, recovered };
 }
 
 /**
@@ -175,12 +182,18 @@ export function useContracts(params: ContractListParams = {}, enabled = true) {
     enabled,
     queryFn: async () => {
       const { from, to } = pageRange(page, pageSize);
-      const { rows, count } = await fetchContractRange(
+      const { rows, count, recovered } = await fetchContractRange(
         { search, state, tenantId, unitId, archiveMode },
         from,
         to,
       );
-      return { items: await attachContractRelations(rows), count };
+      try {
+        return { items: await attachContractRelations(rows), count };
+      } catch (relationError) {
+        // A failure after a recovered range miss has already spent its bounded
+        // extra requests; mark it so React Query does not multiply them.
+        throw recovered ? markNonRetryableQueryError(relationError) : relationError;
+      }
     },
   });
 }
@@ -192,7 +205,7 @@ export async function fetchContractExport(
   params: Omit<ContractListParams, "page" | "pageSize">,
 ): Promise<{ items: ContractWithRelations[]; count: number; truncated: boolean }> {
   const { rows, count, truncated } = await fetchExportRows((from, to) =>
-    fetchContractRange(params, from, to),
+    fetchContractRange(params, from, to, false),
   );
   return { items: await attachContractRelations(rows), count, truncated };
 }

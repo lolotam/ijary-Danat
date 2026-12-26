@@ -12,13 +12,14 @@ import { EXPORT_ROW_CEILING, fetchAllOffsetPages, fetchExportRows } from "./page
  * finding 1) promoted it here under its offset name.
  */
 describe("fetchAllOffsetPages", () => {
-  /** يقدّم `total` صفًّا مرقّمًا على صفحات، ويسجّل كل مدى طُلب منه. */
-  function pagedSource(total: number) {
+  /** يقدّم `total` صفًّا مرقّمًا على صفحات، ويسجّل كل مدى طُلب منه مع إمكانية تعديل المصفوفة قبل الصفحة. */
+  function pagedSource(total: number, onBeforePage?: (rows: number[], from: number) => void) {
     const ranges: Array<[number, number]> = [];
     const rows = Array.from({ length: total }, (_, index) => index);
     const fetchPage = async (from: number, to: number) => {
+      onBeforePage?.(rows, from);
       ranges.push([from, to]);
-      return { rows: rows.slice(from, to + 1), count: total };
+      return { rows: rows.slice(from, to + 1), count: rows.length };
     };
     return { fetchPage, ranges };
   }
@@ -90,6 +91,45 @@ describe("fetchAllOffsetPages", () => {
     expect(result.rows).toEqual([]);
     expect(result.count).toBe(0);
     expect(ranges).toEqual([[0, 199]]);
+  });
+
+  /**
+   * متابعة #46: عند حذف سجل أو إضافته قبل حد الإزاحة أثناء التجميع، تتزحزح
+   * الصفوف التالية فيُفقد سجل أو يتكرر بين الدفعات. لذلك يجب رفض التجميع
+   * بالكامل عند أول تغيّر في العدد الدقيق دون تسليم قائمة جزئية ودون إعادة محاولات.
+   */
+  it.each([
+    {
+      label: "shrinks after deletion (510 -> 509, 9 rows on page 2)",
+      mutate: (rows: number[]) => rows.splice(0, 1),
+    },
+    {
+      label: "grows after insertion (510 -> 511, 11 rows on page 2)",
+      mutate: (rows: number[]) => rows.unshift(-1),
+    },
+  ])("rejects without retrying when exact count $label", async ({ mutate }) => {
+    const { fetchPage, ranges } = pagedSource(510, (rows, from) => {
+      if (from === 500) mutate(rows);
+    });
+
+    await expect(fetchAllOffsetPages(fetchPage, 500)).rejects.toThrow();
+    expect(ranges).toEqual([
+      [0, 499],
+      [500, 999],
+    ]);
+  });
+
+  it("completes with all 510 rows when exact count stays stable across batches", async () => {
+    const { fetchPage, ranges } = pagedSource(510);
+
+    const result = await fetchAllOffsetPages(fetchPage, 500);
+
+    expect(result.rows).toHaveLength(510);
+    expect(result.count).toBe(510);
+    expect(ranges).toEqual([
+      [0, 499],
+      [500, 999],
+    ]);
   });
 });
 

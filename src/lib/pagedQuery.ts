@@ -76,6 +76,9 @@ const OFFSET_PAGE_CHUNK = 500;
 /**
  * يجمع كل صفحات الفواتير المطابقة، لا الصفحة الأولى وحدها.
  *
+ * ويرفض أول اختلاف في العدّ الدقيق بين الدفعات قبل قبول صفوفها، حتى لو كانت
+ * الدفعة فارغة، كي لا يُسلَّم تجميع منقوص أو مكرر كنتيجة كاملة.
+ *
  * A twenty-year lease raises ~240 monthly invoices. The contract tab on the
  * tenant page asked for a single page of 200 ordered by `created_at` newest
  * first, and rendered whatever came back with no page control: on CON-00052
@@ -83,11 +86,14 @@ const OFFSET_PAGE_CHUNK = 500;
  * 2026 had never been generated. A list with no way to reach page two must
  * fetch the whole list; raising the cap only moves the cliff.
  *
- * **Use this only where the query carries a total order.** Offset paging is
- * stable against a deterministic row order, and every caller here appends the
- * primary key as a unique tiebreaker for that reason. It is still not immune
- * to a row inserted or deleted BETWEEN two requests, which shifts later
- * offsets; `fetchAllPages` below pages by keyset and is immune to that.
+ * **Use this only where the query carries a deterministic total order** — a
+ * unique tiebreaker such as `id` or `code`. A row inserted or deleted BETWEEN
+ * two requests shifts later offsets and changes the exact count; the first
+ * page's count is pinned and any later page reporting a different count rejects
+ * the whole call before its rows are accepted, even when that page is empty.
+ * This detects count drift only: a row replaced or edited with the count
+ * unchanged is invisible to it — the guard is not a snapshot. `fetchAllPages`
+ * below pages by keyset and is immune to the offset shift.
  * Offset is used for the exports because each of those hooks already exposes a
  * `fetchX({ page, pageSize })` shape this fits without rewriting the query, an
  * export completes in seconds, and this database takes very few concurrent
@@ -106,17 +112,23 @@ export async function fetchAllOffsetPages<T>(
   chunkSize: number = OFFSET_PAGE_CHUNK,
 ): Promise<{ rows: T[]; count: number }> {
   const rows: T[] = [];
-  let count: number;
+  let count: number | undefined;
   for (;;) {
     // Rows already collected are the offset, so a page shorter than asked for
     // resumes where it actually stopped rather than skipping the difference.
     const page = await fetchPage(rows.length, rows.length + chunkSize - 1);
-    count = page.count;
+    count ??= page.count;
+    if (page.count !== count) {
+      throw new Error(
+        `Exact count changed during offset paging: first page reported ${count}, ` +
+          `next page reported ${page.count}`,
+      );
+    }
     rows.push(...page.rows);
     if (!page.rows.length) break;
     if (count > 0 && rows.length >= count) break;
   }
-  return { rows, count };
+  return { rows, count: count ?? 0 };
 }
 
 /**

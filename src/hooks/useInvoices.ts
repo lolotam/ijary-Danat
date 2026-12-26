@@ -253,8 +253,9 @@ export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
       const fetchPage = async (rangeFrom: number, rangeTo: number) => {
         const { rows, count, recovered } = await executePagedRangeQuery<Invoice>({
           from: rangeFrom,
-          // Full fetches walk chunks: an empty recovered page tears snapshots.
-          recoverRangeMiss: !fetchAll,
+          // تبويب الوحدة وحده (`lineUnitId` دون `fetchAll`) يصحح رقم الصفحة
+          // بعد خطأ النطاق؛ القائمة العامة والجلب الكامل يُظهران `416/PGRST103`.
+          recoverRangeMiss: Boolean(lineUnitId) && !fetchAll,
           buildRangeQuery: () => buildInvoiceQuery(false, rangeFrom, rangeTo),
           buildHeadQuery: () => buildInvoiceQuery(true, rangeFrom, rangeTo),
         });

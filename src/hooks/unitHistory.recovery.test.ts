@@ -371,3 +371,32 @@ describe("Round 1 Finding 6: relation-loading failure after 416 recovery stays n
     retryClient.clear();
   });
 });
+
+/**
+ * متابعة #46: استرداد HTTP 416 / PGRST103 مخصّص لسجل فواتير بنود الوحدة المرقّم
+ * وحده لأنه يصحّح رقم الصفحة المعروض للمستخدم. في القائمة العامة — بلا مرشّح
+ * وحدة أو مع `unitId` المباشر — يجب أن يبقى خطأ النطاق مرئياً كما هو حتى لا
+ * تُعرض صفحة غير متاحة وكأنها خالية ناجحة أو يُصدر طلب `HEAD` غير مقصود.
+ */
+describe("Issue #46: useInvoices page 2 without lineUnitId must not recover HTTP 416", () => {
+  it.each([
+    { label: "general list", params: { page: 2, pageSize: 10 } },
+    { label: "direct unitId filter", params: { unitId: UNIT_U, page: 2, pageSize: 10 } },
+  ])("rejects 416/PGRST103 on $label without issuing head", async ({ params }) => {
+    mocks.invoiceRespond = (call) => {
+      if (call.selectOptions?.head) return { data: null, error: null, count: 8 };
+      return RANGE_MISS;
+    };
+
+    const res = await runHook(() => useInvoices(params));
+
+    const invoiceCalls = mocks.calls.filter((c) => c.target === "invoices");
+    const headCalls = invoiceCalls.filter((c) => c.selectOptions?.head);
+
+    expect(res.isError).toBe(true);
+    expect(res.error).toMatchObject({ code: "PGRST103" });
+    expect(res.data).toBeUndefined();
+    expect(headCalls).toHaveLength(0);
+    expect(invoiceCalls).toHaveLength(1);
+  });
+});

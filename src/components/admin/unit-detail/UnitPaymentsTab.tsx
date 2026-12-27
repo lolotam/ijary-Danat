@@ -3,6 +3,10 @@ import { useCallback } from "react";
 import { Pager, TableState } from "@/components/admin/Phase2Ui";
 import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
 import {
+  PAYMENTS_UNIT_CACHE_ROOT,
+  isUnitPaymentsPageKey,
+} from "@/components/admin/unit-detail/unitHistoryQueryKeys";
+import {
   UNIT_HISTORY_PAGE_SIZE,
   useUnitHistoryPage,
 } from "@/components/admin/unit-detail/useUnitHistoryPage";
@@ -16,32 +20,6 @@ import { unitPaymentSortValue } from "@/lib/adminTableSortValues";
 import { formatAmount } from "@/lib/money";
 import { paymentStatusTone } from "@/lib/statusTone";
 import type { Tables } from "@/integrations/supabase/database.types";
-
-/**
- * جذر مفاتيح سجل دفعات الوحدة (RPC `unit_payments`) في `removeQueries`؛ مقطع
- * `unit` يفصله عن بقية مفاتيح المدفوعات حتى لا تمس الإحالة قوائم أخرى.
- */
-const PAYMENTS_UNIT_CACHE_ROOT = ["payments", "unit"] as const;
-
-/**
- * يطابق مفتاح استعلام صفحة دفعات هذه الوحدة (RPC `unit_payments`) فقط، لأن
- * تصحيح العدد بعد التقليص يخصّ صفحات هذه الوحدة وحدها؛ حذف مفاتيح قائمة المدفوعات
- * الأخرى أو لوحدة أخرى يُبطل ذاكرة طازجة لا علاقة لها بالتصحيح. عند تمرير
- * `excludePage` تُستثنى الصفحة المحمّلة طازجةً من الإخلاء.
- */
-function isUnitPaymentsPageKey(
-  queryKey: readonly unknown[],
-  unitId: string,
-  excludePage?: number,
-): boolean {
-  if (queryKey[0] !== PAYMENTS_UNIT_CACHE_ROOT[0] || queryKey[1] !== PAYMENTS_UNIT_CACHE_ROOT[1])
-    return false;
-  const keyParams = queryKey[2];
-  if (typeof keyParams !== "object" || keyParams === null) return false;
-  const filters = keyParams as Record<string, unknown>;
-  if (excludePage !== undefined && filters.page === excludePage) return false;
-  return filters.unitId === unitId && filters.pageSize === UNIT_HISTORY_PAGE_SIZE;
-}
 
 /**
  * تبويب دفعات الوحدة: ترقيم خادمي من 50 صف عبر RPC الاتحاد مع فرز محلي للصفحة.

@@ -255,22 +255,72 @@ describe("Round 1 Finding 1: invalid exact count on normal paged path", () => {
     });
   }
 
-  it("rejects contradictory count < from + data.length on page 2 while accepting empty shrink response", async () => {
-    mocks.rpcRespond = () => ({ data: [{ id: "p-1", amount: 100 }], error: null, count: 10 });
-    const rejected = await runHook(() =>
-      useUnitPayments({ unitId: UNIT_U, page: 2, pageSize: 50 }),
-    );
-    expect(rejected.isError).toBe(true);
+  const page2Cases = [
+    {
+      label: "useUnitPayments",
+      target: "unit_payments",
+      setup: (respond: () => QueryResult<Record<string, unknown>[] | null>) => {
+        mocks.rpcRespond = respond;
+      },
+      usePage: () => useUnitPayments({ unitId: UNIT_U, page: 2, pageSize: 50 }),
+      row: { id: "p-1", amount: 100 },
+    },
+    {
+      label: "useInvoices (lineUnitId)",
+      target: "invoices",
+      setup: (respond: () => QueryResult<Record<string, unknown>[] | null>) => {
+        mocks.invoiceRespond = respond;
+      },
+      usePage: () => useInvoices({ lineUnitId: UNIT_U, page: 2, pageSize: 50 }),
+      row: { id: "inv-1", code: "INV-1", invoice_items: [{ unit_id: UNIT_U }] },
+    },
+    {
+      label: "useContracts (unitId)",
+      target: "contracts",
+      setup: (respond: () => QueryResult<Record<string, unknown>[] | null>) => {
+        mocks.contractRespond = respond;
+      },
+      usePage: () => useContracts({ unitId: UNIT_U, page: 2, pageSize: 50 }),
+      row: { id: "c-1", code: "CNT-1", tenant_id: "t-1", contract_units: [{ unit_id: UNIT_U }] },
+    },
+  ];
 
-    cleanupMount();
-    mocks.rpcRespond = () => ({ data: [], error: null, count: 40 });
-    const emptyShrink = await runHook(
-      () => useUnitPayments({ unitId: UNIT_U, page: 2, pageSize: 50 }),
-      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-    );
-    expect(emptyShrink.isSuccess).toBe(true);
-    expect(emptyShrink.data).toEqual({ items: [], count: 40 });
-  });
+  it.each(page2Cases)(
+    "rejects 1 row with count=10 on page 2 [50, 99] without HEAD for $label",
+    async ({ target, setup, usePage, row }) => {
+      setup(() => ({ data: [row], error: null, count: 10 }));
+      const res = await runHook<{ items: unknown[]; count: number }>(usePage);
+      const calls = mocks.calls.filter((c) => c.target === target);
+      const headCalls = calls.filter((c) => c.selectOptions?.head);
+      const rangedCalls = calls.filter((c) => !c.selectOptions?.head);
+
+      expect(res.isError).toBe(true);
+      expect(res.error).toBeInstanceOf(Error);
+      expect((res.error as Error).message).toBe(
+        "Missing or inconsistent exact count in paged query response",
+      );
+      expect(rangedCalls[0]?.rangeArgs).toEqual([50, 99]);
+      expect(headCalls).toHaveLength(0);
+      expect(mocks.loadInvoicesWithRelations).not.toHaveBeenCalled();
+      expect(mocks.fetchContractListRelations).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(page2Cases)(
+    "accepts empty page with count=40 on page 2 [50, 99] without HEAD for $label",
+    async ({ target, setup, usePage }) => {
+      setup(() => ({ data: [], error: null, count: 40 }));
+      const res = await runHook<{ items: unknown[]; count: number }>(usePage);
+      const calls = mocks.calls.filter((c) => c.target === target);
+      const headCalls = calls.filter((c) => c.selectOptions?.head);
+      const rangedCalls = calls.filter((c) => !c.selectOptions?.head);
+
+      expect(res.isSuccess).toBe(true);
+      expect(res.data).toEqual({ items: [], count: 40 });
+      expect(rangedCalls[0]?.rangeArgs).toEqual([50, 99]);
+      expect(headCalls).toHaveLength(0);
+    },
+  );
 });
 
 describe("Round 1 Finding 2: 416 on fetchAll/export must reject without head recovery", () => {

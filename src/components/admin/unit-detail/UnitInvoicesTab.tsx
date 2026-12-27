@@ -3,6 +3,10 @@ import { useCallback } from "react";
 import { Pager, TableState } from "@/components/admin/Phase2Ui";
 import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
 import {
+  INVOICES_CACHE_ROOT,
+  isUnitInvoicesPageKey,
+} from "@/components/admin/unit-detail/unitHistoryQueryKeys";
+import {
   UNIT_HISTORY_PAGE_SIZE,
   useUnitHistoryPage,
 } from "@/components/admin/unit-detail/useUnitHistoryPage";
@@ -13,45 +17,6 @@ import { useInvoices } from "@/hooks/useInvoices";
 import { useI18n } from "@/i18n/provider";
 import { unitInvoiceSortValue } from "@/lib/adminTableSortValues";
 import { formatAmount } from "@/lib/money";
-
-/** جذر مفاتيح استعلامات الفواتير في `removeQueries` عند تصحيح العدد بعد التقليص. */
-const INVOICES_CACHE_ROOT = ["invoices"] as const;
-
-/**
- * يطابق مفاتيح صفحات فواتير هذه الوحدة غير المرشّحة (`lineUnitId` وحده) فقط،
- * لأن تصحيح العدد بعد التقليص يخصّ تبويب الوحدة وحده؛ شاشة الفواتير الرئيسية
- * قد تحمل مفاتيح للوحدة نفسها بمرشّحات أخرى (`unitId` أو `state` أو بحث أو
- * فترة أو خصام أو عقار أو عقد أو `fetchAll`)، وحذفها يُبطل ذاكرة طازجة لا
- * علاقة لها بالتصحيح. `fetchAll` و`search` قيمتان افتراضيتان في مفتاح
- * `useInvoices` (`false` و`""`)، لذا يقبلهما الشرط بشكليهما. عند تمرير
- * `excludePage` تُستثنى الصفحة المحمّلة طازجةً من الإخلاء.
- */
-function isUnitInvoicesPageKey(
-  queryKey: readonly unknown[],
-  unitId: string,
-  excludePage?: number,
-): boolean {
-  if (queryKey[0] !== INVOICES_CACHE_ROOT[0]) return false;
-  const keyParams = queryKey[1];
-  if (typeof keyParams !== "object" || keyParams === null) return false;
-  const filters = keyParams as Record<string, unknown>;
-  if (excludePage !== undefined && filters.page === excludePage) return false;
-  return (
-    filters.lineUnitId === unitId &&
-    filters.pageSize === UNIT_HISTORY_PAGE_SIZE &&
-    filters.contractId === undefined &&
-    filters.disputed === undefined &&
-    !filters.fetchAll &&
-    filters.overdue === undefined &&
-    filters.periodMonth === undefined &&
-    filters.periodYear === undefined &&
-    filters.propertyId === undefined &&
-    (filters.search === undefined || filters.search === "") &&
-    filters.state === undefined &&
-    filters.tenantId === undefined &&
-    filters.unitId === undefined
-  );
-}
 
 /**
  * تبويب فواتير الوحدة: ترقيم خادمي من 50 صف مرشّحة ببنود الفواتير مع فرز محلي للصفحة.

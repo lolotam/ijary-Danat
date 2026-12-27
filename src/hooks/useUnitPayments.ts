@@ -13,15 +13,14 @@ export interface UnitPaymentListParams {
 }
 
 /**
- * يجلب صفحة من دفعات الوحدة عبر RPC `unit_payments` مع عدّ دقيق وترتيب حتمي.
+ * يجلب صفحة من دفعات الوحدة عبر RPC `unit_payments` مع عدّ دقيق؛ الدالة تعمل
+ * بحقوق المنادي فيبقى RLS حارس الشركة الوحيد، والعدّ الدقيق يرافق الطلب نفسه
+ * فلا يخترع المرقّم إجمالاً.
  *
- * The RPC unions payments linked directly to the unit with payments allocated
- * to its invoice lines (migration 361) and runs under the caller's rights, so
- * RLS stays the only Company gate. `created_at DESC, id DESC` before `.range`
- * keeps every offset boundary deterministic; the exact count rides the same
- * request so the pager never invents a total. `PGRST103` after page one is
- * recovered through the shared paged-range helper rather than surfacing as a
- * failed page.
+ * الترتيب المعروض ليس من مسؤولية الدالة: الطلب الخارجي (`created_at DESC,
+ * id DESC` قبل `.range`) يرتّب الصفوف قبل تحديد النطاق، بينما `UNION` داخل
+ * الدالة قد يفرز داخلياً لإزالة تكرار معرّفات الدفعات — ذلك إزالة تكرار لا
+ * ترتيب عرض.
  */
 export function useUnitPayments(params: UnitPaymentListParams, enabled = true) {
   const { unitId, page = 1, pageSize = 50 } = params;

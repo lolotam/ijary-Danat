@@ -75,9 +75,9 @@ const mocks = vi.hoisted(() => ({
   invoiceQueryFnCalls: [] as Array<Record<string, unknown>>,
   activeContractData: null as ContractRow | null,
   activeContractError: null as Error | null,
+  brandError: null as Error | null,
   brandForContractArgs: [] as Array<string | null>,
   brandForUnitArgs: [] as Array<string | null>,
-  lastStoreLogo: null as { brand: LinkedBrand | null; tenantName: string | null } | null,
 }));
 
 /** يبني عقوداً للوحدة بترتيب حتمي مع إمكانية تعيين بادئة كود للصف الأول لتمييز البيانات الجديدة. */
@@ -184,29 +184,19 @@ vi.mock("@/hooks/useLinkedBrand", () => ({
   },
   useBrandForContract: (contractId: string | null) => {
     mocks.brandForContractArgs.push(contractId);
-    return okStatic(contractId === "c-act-1" ? ACTIVE_BRAND : null);
+    return useQuery({
+      queryKey: ["linked-brand", "contract", contractId],
+      enabled: Boolean(contractId),
+      queryFn: async () => {
+        if (mocks.brandError) throw mocks.brandError;
+        return contractId === "c-act-1" ? ACTIVE_BRAND : null;
+      },
+    });
   },
 }));
 
 vi.mock("@/hooks/useOptionLists", () => ({ useCatalogueLabel: () => (v: string) => v }));
 vi.mock("@/lib/exportAudit", () => ({ auditPrint: vi.fn() }));
-vi.mock("@/components/admin/StoreLogoCard", () => ({
-  StoreLogoCard: ({
-    brand,
-    tenantName,
-  }: {
-    brand: LinkedBrand | null | undefined;
-    tenantName: string | null;
-  }) => {
-    mocks.lastStoreLogo = { brand: brand ?? null, tenantName };
-    return (
-      <div data-testid="store-logo">
-        <span>{brand?.name_en ?? ""}</span>
-        <span>{tenantName ?? ""}</span>
-      </div>
-    );
-  },
-}));
 
 vi.mock("@/hooks/useContracts", () => ({
   useContracts: (params: Record<string, unknown> = {}, enabled = true) =>
@@ -346,9 +336,9 @@ beforeEach(() => {
   mocks.invoiceQueryFnCalls = [];
   mocks.activeContractData = null;
   mocks.activeContractError = null;
+  mocks.brandError = null;
   mocks.brandForContractArgs = [];
   mocks.brandForUnitArgs = [];
-  mocks.lastStoreLogo = null;
 });
 
 afterEach(() => {
@@ -377,20 +367,62 @@ describe("Round 1 Finding 3: StoreLogoCard follows resolved active contract only
     };
     await mountPage(UNIT_U);
     expect(mocks.brandForContractArgs.at(-1)).toBe("c-act-1");
-    expect(mocks.lastStoreLogo).toEqual({ brand: ACTIVE_BRAND, tenantName: "Renter Active" });
+    expect(container.textContent).toContain(dictionaries.en["store.linked"]);
+    expect(container.textContent).toContain(ACTIVE_BRAND.name_en);
+    expect(container.textContent).toContain("Renter Active");
     expect(container.textContent).not.toContain("Stale Unit Brand");
 
     mocks.activeContractData = null;
     queryClient.clear();
     await mountPage(UNIT_U);
     expect(mocks.brandForContractArgs.at(-1)).toBeNull();
-    expect(mocks.lastStoreLogo).toEqual({ brand: null, tenantName: null });
+    expect(container.textContent).not.toContain(dictionaries.en["store.linked"]);
+    expect(container.textContent).not.toContain(ACTIVE_BRAND.name_en);
 
     mocks.activeContractError = new Error("active lookup failed");
     queryClient.clear();
     await mountPage(UNIT_U);
     expect(mocks.brandForContractArgs.at(-1)).toBeNull();
-    expect(mocks.lastStoreLogo?.brand).toBeNull();
+    expect(container.textContent).not.toContain(dictionaries.en["store.linked"]);
+    expect(container.textContent).not.toContain(ACTIVE_BRAND.name_en);
+  });
+});
+
+describe("Issue #45 US2: StoreLogoCard hides when brand refetch fails after success", () => {
+  it("hides the real StoreLogoCard while cached brand data stays and active contract remains intact", async () => {
+    mocks.activeContractData = {
+      id: "c-act-1",
+      unitId: UNIT_U,
+      code: "CNT-ACT-1",
+      state: "active",
+      archived_at: null,
+      created_at: "2026-01-01T00:00:00Z",
+      start_date: "2026-01-01",
+      end_date: "2026-12-31",
+      monthly_amount: 450,
+      tenant: { id: "t-1", name: "Renter Active" },
+    };
+
+    await mountPage(UNIT_U);
+    const brandKey = ["linked-brand", "contract", "c-act-1"] as const;
+    expect(queryClient.getQueryData(brandKey)).toEqual(ACTIVE_BRAND);
+    expect(container.textContent).toContain(dictionaries.en["store.linked"]);
+    expect(container.textContent).toContain(ACTIVE_BRAND.name_en);
+    expect(container.textContent).toContain("CNT-ACT-1");
+
+    // فشل refetch حقيقي للعلامة وحدها مع بقاء القيمة السابقة في الذاكرة وثبات العقد النشط
+    mocks.brandError = new Error("brand refetch failed");
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: brandKey });
+    });
+    await flush();
+
+    expect(queryClient.getQueryState(brandKey)?.status).toBe("error");
+    expect(queryClient.getQueryData(brandKey)).toEqual(ACTIVE_BRAND);
+    expect(container.textContent).toContain("CNT-ACT-1");
+    expect(container.textContent).toContain("Renter Active");
+    expect(container.textContent).not.toContain(dictionaries.en["store.linked"]);
+    expect(container.textContent).not.toContain(ACTIVE_BRAND.name_en);
   });
 });
 

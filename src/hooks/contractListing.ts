@@ -165,6 +165,14 @@ async function attachContractRelations(contracts: Contract[]): Promise<ContractW
   });
 }
 
+/**
+ * يقرأ صفحة من العقود مع عدّ دقيق وترشيح خادمي اختياري (الوحدة عبر
+ * `contract_units`، المستأجر، الحالة، البحث) ونمط أرشفة يحدد نطاق القائمة، ثم
+ * يعلّق المستأجر والوحدات والعلامة والتنازلات على صفوفها.
+ *
+ * عقود الوحدة تُقرأ بترشيح `unitId` ونمط الأرشفة المختار، مستقلّةً عن استعلام
+ * بطاقة العقد النشط الذي يطلب الحالة `active` بحجم صفحة 1.
+ */
 export function useContracts(params: ContractListParams = {}, enabled = true) {
   const {
     page = 1,

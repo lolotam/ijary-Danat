@@ -130,7 +130,7 @@ function UnitDetailPage() {
 
       {/* Storefront linked to this unit's resolved active contract, with its tenant. */}
       <StoreLogoCard
-        brand={active ? linkedBrand.data : null}
+        brand={active && linkedBrand.isSuccess ? linkedBrand.data : null}
         tenantName={active?.tenant?.name ?? null}
       />
 

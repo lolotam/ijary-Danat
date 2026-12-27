@@ -120,6 +120,11 @@ export function stripEmbeddedItems<T>(row: T): T {
   return row;
 }
 
+/**
+ * يقرأ صفحة من الفواتير (أو كل الصفوف المطابقة عند `fetchAll`) مع عدّ دقيق
+ * وترشيح خادمي، ويفصل `lineUnitId` (بنود الفاتورة عبر `invoice_items.unit_id`)
+ * عن `unitId` (رأس الفاتورة المباشر) كي لا تختلط قائمة الوحدة بشاشة الفواتير.
+ */
 export function useInvoices(params: InvoiceListParams = {}, enabled = true) {
   const {
     contractId,

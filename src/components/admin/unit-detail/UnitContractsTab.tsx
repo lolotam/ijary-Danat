@@ -3,6 +3,10 @@ import { useCallback } from "react";
 import { Pager, TableState } from "@/components/admin/Phase2Ui";
 import { SortableHead, useTableSort } from "@/components/admin/SortableTable";
 import {
+  CONTRACTS_CACHE_ROOT,
+  isUnitContractsPageKey,
+} from "@/components/admin/unit-detail/unitHistoryQueryKeys";
+import {
   UNIT_HISTORY_PAGE_SIZE,
   useUnitHistoryPage,
 } from "@/components/admin/unit-detail/useUnitHistoryPage";
@@ -15,36 +19,6 @@ import { useContracts, type ContractWithRelations } from "@/hooks/useContracts";
 import { useI18n } from "@/i18n/provider";
 import { unitContractSortValue } from "@/lib/adminTableSortValues";
 import { formatAmount } from "@/lib/money";
-
-/** جذر مفاتيح استعلامات العقود في `removeQueries` عند تصحيح العدد بعد التقليص. */
-const CONTRACTS_CACHE_ROOT = ["contracts"] as const;
-
-/**
- * يطابق مفتاح استعلام صفحة عقود هذه الوحدة في نمط الأرشفة نفسه فقط، لأن تصحيح
- * العدد بعد التقليص يخصّ صفحات هذا النطاق وحده؛ حذف مفاتيح بنمط آخر أو لوحدة
- * أخرى — أو مفاتيح التصدير وبطاقة العقد النشط — يُبطل ذاكرة طازجة لا علاقة لها
- * بالتصحيح. عند تمرير `excludePage` تُستثنى الصفحة المحمّلة طازجةً من الإخلاء.
- */
-function isUnitContractsPageKey(
-  queryKey: readonly unknown[],
-  unitId: string,
-  archiveMode: ArchiveMode,
-  excludePage?: number,
-): boolean {
-  if (queryKey[0] !== CONTRACTS_CACHE_ROOT[0]) return false;
-  const keyParams = queryKey[1];
-  if (typeof keyParams !== "object" || keyParams === null) return false;
-  const filters = keyParams as Record<string, unknown>;
-  if (excludePage !== undefined && filters.page === excludePage) return false;
-  return (
-    filters.unitId === unitId &&
-    filters.archiveMode === archiveMode &&
-    filters.pageSize === UNIT_HISTORY_PAGE_SIZE &&
-    filters.state === undefined &&
-    filters.tenantId === undefined &&
-    (filters.search === undefined || filters.search === "")
-  );
-}
 
 /**
  * تبويب عقود الوحدة: ترقيم خادمي من 50 صف مع تبديل الحالية/المؤرشفة وفرز محلي للصفحة.

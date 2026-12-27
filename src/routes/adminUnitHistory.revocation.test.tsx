@@ -29,7 +29,7 @@ type RecordedCall = {
   filters: Array<{ method: string; args: unknown[] }>;
 };
 type PostgrestResult = {
-  data: Record<string, unknown>[] | null;
+  data: Record<string, unknown>[] | typeof EMPTY_CONTRACT_RELATIONS | null;
   error: { code: string; message: string; status?: number } | null;
   count: number | null;
   status?: number;
@@ -76,6 +76,9 @@ function seedRows(
     return kind === "invoices"
       ? {
           ...base,
+          tenant_id: `t-${i}`,
+          contract_id: `c-${unitId}-${seq}`,
+          unit_id: unitId,
           period_year: 2025,
           period_month: (i % 12) + 1,
           state: "due",
@@ -157,6 +160,16 @@ function resolveQuery(call: RecordedCall): PostgrestResult {
   return slicePostgrest(rows, call, mocks.errors.unit_payments ?? null);
 }
 
+const EMPTY_CONTRACT_RELATIONS = {
+  tenants: [],
+  contract_units: [],
+  units: [],
+  properties: [],
+  concessions: [],
+  brands: [],
+  overdue_contract_ids: [],
+};
+
 /** يبني مُنشئ استعلام متسلسل يحاكي حد Supabase ويسجّل `range` والمرشّحات. */
 function makeBuilder(call: RecordedCall, target: string) {
   const tracked = target === "contracts" || target === "invoices" || target === "unit_payments";
@@ -168,9 +181,16 @@ function makeBuilder(call: RecordedCall, target: string) {
     order: () => b,
     range: (from: number, to: number) => ((call.rangeArgs = [from, to]), b),
     then: (ok?: (v: PostgrestResult) => unknown, err?: (e: unknown) => unknown) => {
-      /** ينفّذ الاستعلام المحاكى أو يعيد نتيجة فارغة للجدول غير المتتبَّع. */
-      const run = () => (tracked ? resolveQuery(call) : { data: [], error: null, count: 0 });
-      const gate = mocks.gates[target];
+      const isIdLookup =
+        target === "contracts" && call.filters.some((f) => f.method === "in" && f.args[0] === "id");
+      /** ينفّذ الاستعلام المحاكى أو يعيد استجابة علاقات فارغة صالحة دون اعتراض استعلامات الجلب. */
+      const run = () => {
+        if (target === "contract_list_relations") {
+          return { data: EMPTY_CONTRACT_RELATIONS, error: null, count: 0 };
+        }
+        return tracked && !isIdLookup ? resolveQuery(call) : { data: [], error: null, count: 0 };
+      };
+      const gate = isIdLookup ? null : mocks.gates[target];
       return (gate ? gate.promise.then(run) : Promise.resolve(run())).then(ok, err);
     },
   };
@@ -191,24 +211,6 @@ vi.mock("@/integrations/supabase/client", () => ({
     rpc: (name: string, args: unknown, opts?: { head?: boolean }) =>
       handleCall(name, args, Boolean(opts?.head)),
   },
-}));
-
-vi.mock("@/lib/invoiceRelations", () => ({
-  loadInvoicesWithRelations: vi.fn(
-    async (_client: unknown, rows: Record<string, unknown>[]) => rows,
-  ),
-  resolveUnitIdsByInvoice: vi.fn(async () => new Map()),
-}));
-vi.mock("@/hooks/listRelations", () => ({
-  fetchContractListRelations: vi.fn(async () => ({
-    tenants: [],
-    units: [],
-    properties: [],
-    contractUnits: [],
-    concessions: [],
-    brandByContract: new Map(),
-    overdueContractIds: new Set<string>(),
-  })),
 }));
 
 const { UnitHistoryTabs } = await import("@/components/admin/unit-detail/UnitHistoryTabs");
@@ -357,16 +359,15 @@ afterEach(() => {
   localStorage.removeItem(LOCALE_STORAGE_KEY);
 });
 
-/** يتحقق من سحب إذن تبويب نشط: لا جلب، رسالة منع، لا بيانات قديمة، وإخلاء المفاتيح. */
+/** يتحقق من سحب إذن تبويب نشط: لا طلب جديد (بما فيها HEAD والعلاقات)، رسالة منع، لا بيانات قديمة، وإخلاء المفاتيح. */
 async function expectRevoked(
   perms: PermissionsProps,
-  target: string,
   prefix: string,
   keys: QueryKey[],
 ): Promise<void> {
   const at = mocks.calls.length;
   await renderTabs(perms);
-  expect(rangesOf(target, at)).toHaveLength(0);
+  expect(mocks.calls).toHaveLength(at);
   expect(container.textContent).toContain(t("common.notAuthorized"));
   expectNoStale(prefix);
   expectEvicted(keys);
@@ -428,6 +429,7 @@ describe("Issue #45 T003: selective eviction and regrant for UnitHistoryTabs", (
     await clickButton(t("common.next"));
     expect(container.textContent).toContain("2 / 3");
     expect(visibleCodes()[0]?.startsWith("ARC-OLD-")).toBe(true);
+    expect(mocks.calls.some((c) => c.target === "contract_list_relations")).toBe(true);
     const evictedKeys = cachedDataKeys(queryClient, (k) => k[0] === "contracts");
     expect(evictedKeys.length).toBeGreaterThanOrEqual(3);
     const sample = evictedKeys[0][1] as Record<string, unknown>;
@@ -454,12 +456,7 @@ describe("Issue #45 T003: selective eviction and regrant for UnitHistoryTabs", (
       [["invoices", { lineUnitId: UNIT_U, page: 1, pageSize: PAGE_SIZE }], SENTINEL],
       [["payments", "unit", { unitId: UNIT_U, page: 1, pageSize: PAGE_SIZE }], SENTINEL],
     ]);
-    await expectRevoked(
-      { ...ALL_GRANTED, canReadContracts: false },
-      "contracts",
-      "ARC-OLD-",
-      evictedKeys,
-    );
+    await expectRevoked({ ...ALL_GRANTED, canReadContracts: false }, "ARC-OLD-", evictedKeys);
     assertSentinels();
     mocks.contracts = [
       ...seedContracts(UNIT_U, 130, false, "CNT-FRESH"),
@@ -479,12 +476,7 @@ describe("Issue #45 T003: selective eviction and regrant for UnitHistoryTabs", (
   it("contracts page 2 out-of-range after revoke: hides old data on failure, fetches [50,99] before correcting to [0,49]", async () => {
     await goToPage2("CNT-OLD-");
     const { keys: evictedKeys, p2Key: currP2Key } = capturePage2((k) => k[0] === "contracts");
-    await expectRevoked(
-      { ...ALL_GRANTED, canReadContracts: false },
-      "contracts",
-      "CNT-OLD-",
-      evictedKeys,
-    );
+    await expectRevoked({ ...ALL_GRANTED, canReadContracts: false }, "CNT-OLD-", evictedKeys);
     mocks.contracts = seedContracts(UNIT_U, 40, false, "CNT-FRESH");
     mocks.errors.contracts = new Error("contracts regrant failed");
     const before = mocks.calls.length;
@@ -498,6 +490,7 @@ describe("Issue #45 T003: selective eviction and regrant for UnitHistoryTabs", (
 
   it("invoices page 2: keeps unrelated keys, hides stale data on pending/error, fetches [50,99] before correcting to [0,49]", async () => {
     await goToPage2("INV-OLD-", "invoices.title");
+    expect(mocks.calls.some((c) => c.target === "invoice_items")).toBe(true);
     const { keys: evictedKeys, p2Key: invP2Key, sample } = capturePage2((k) => k[0] === "invoices");
     const assertSentinels = seedSentinels(queryClient, [
       [["invoices", { ...sample, lineUnitId: undefined, unitId: UNIT_U, page: 1 }], SENTINEL],
@@ -507,12 +500,7 @@ describe("Issue #45 T003: selective eviction and regrant for UnitHistoryTabs", (
       [["contracts", { unitId: UNIT_U, page: 1, pageSize: PAGE_SIZE }], SENTINEL],
       [["payments", "unit", { unitId: UNIT_U, page: 1, pageSize: PAGE_SIZE }], SENTINEL],
     ]);
-    await expectRevoked(
-      { ...ALL_GRANTED, canReadInvoices: false },
-      "invoices",
-      "INV-OLD-",
-      evictedKeys,
-    );
+    await expectRevoked({ ...ALL_GRANTED, canReadInvoices: false }, "INV-OLD-", evictedKeys);
     assertSentinels();
     mocks.invoices = seedInvoices(UNIT_U, 40, "INV-FRESH");
     mocks.gates.invoices = createDeferred();
@@ -535,12 +523,7 @@ describe("Issue #45 T003: selective eviction and regrant for UnitHistoryTabs", (
       [["contracts", { unitId: UNIT_U, page: 1, pageSize: PAGE_SIZE }], SENTINEL],
       [["invoices", { lineUnitId: UNIT_U, page: 1, pageSize: PAGE_SIZE }], SENTINEL],
     ]);
-    await expectRevoked(
-      { ...ALL_GRANTED, canReadPayments: false },
-      "unit_payments",
-      "PAY-OLD-",
-      evictedKeys,
-    );
+    await expectRevoked({ ...ALL_GRANTED, canReadPayments: false }, "PAY-OLD-", evictedKeys);
     assertSentinels();
     mocks.payments = seedPayments(UNIT_U, 80, "PAY-FRESH");
     mocks.gates.unit_payments = createDeferred();
@@ -568,16 +551,14 @@ describe("Issue #45 T003: selective eviction and regrant for UnitHistoryTabs", (
 
     const atRevoke = mocks.calls.length;
     await renderTabs({ canReadContracts: true, canReadInvoices: false, canReadPayments: false });
-    expect(rangesOf("invoices", atRevoke)).toHaveLength(0);
-    expect(rangesOf("unit_payments", atRevoke)).toHaveLength(0);
+    expect(mocks.calls).toHaveLength(atRevoke);
     expectEvicted([...invKeys, ...payKeys]);
 
     mocks.invoices = seedInvoices(UNIT_U, 80, "INV-FRESH");
     mocks.payments = seedPayments(UNIT_U, 40, "PAY-FRESH");
     const before = mocks.calls.length;
     await renderTabs(ALL_GRANTED);
-    expect(rangesOf("invoices", before)).toHaveLength(0);
-    expect(rangesOf("unit_payments", before)).toHaveLength(0);
+    expect(mocks.calls).toHaveLength(before);
 
     await openTab(t("invoices.title"));
     expect(rangesOf("invoices", before)).toEqual([[50, 99]]);

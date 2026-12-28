@@ -250,6 +250,43 @@ describe("users settings screen", () => {
     expect(values).toEqual(expect.arrayContaining(["sara", "Sara Accountant", "sara@example.com"]));
   });
 
+  it.each([
+    ["ar", "SUPPORT_SESSION_FORBIDDEN", /جلسة الدعم/],
+    ["en", "SUPPORT_SESSION_FORBIDDEN", /support session/i],
+    ["ar", "PASSWORD_WRITE_BUSY", dictionaries.ar["passwordReset.busy"]],
+    ["en", "PASSWORD_WRITE_BUSY", dictionaries.en["passwordReset.busy"]],
+  ] as const)(
+    "shows the password change refusal in %s (%s, T208)",
+    async (locale, code, message) => {
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      mocks.updateUser.mockRejectedValueOnce(new Error(code));
+      mount();
+      await settle();
+      await clickLabel(dictionaries[locale]["common.edit"]);
+
+      const input = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input')].find(
+        (field) => field.placeholder === dictionaries[locale]["users.passwordKeepHint"],
+      );
+      if (!input) throw new Error("password input not found");
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(input, "Example-pass-123");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => lastButton(dictionaries[locale]["common.save"]).click());
+
+      expect(mocks.updateUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ password: "Example-pass-123" }),
+        }),
+      );
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        typeof message === "string" ? message : expect.stringMatching(message),
+      );
+      expect(JSON.stringify(mocks.toastError.mock.calls)).not.toContain(code);
+    },
+  );
+
   it("disables tenant assignment and omits tenantIds when another admin edits the primary owner", async () => {
     mocks.user = {
       id: "owner-1",

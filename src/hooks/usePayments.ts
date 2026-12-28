@@ -110,6 +110,22 @@ const isValidExactCount = (value: number | null | undefined): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 /**
+ * يتحقق من معرّفات صفوف الاستجابة قبل استخدامها في الربط أو البحث.
+ * المصفوفة الفارغة صالحة، لكن وجود صف تالف يرفض الاستجابة كاملة حتى لا تختفي نتائج حقيقية.
+ */
+function hasRowIds<Row>(rows: Row[] | null, ...idKeys: (keyof Row)[]): rows is Row[] {
+  return (
+    Array.isArray(rows) &&
+    rows.every(
+      (row) =>
+        typeof row === "object" &&
+        row !== null &&
+        idKeys.every((key) => typeof row[key] === "string" && row[key] !== ""),
+    )
+  );
+}
+
+/**
  * يعطّل إعادة المحاولة الداخلية في SDK (`503`/`520`) لاستعلام واحد إن كانت مدعومة.
  *
  * Recovery requests must be bounded: the SDK's own retry would multiply them
@@ -130,10 +146,11 @@ function withoutSdkRetry<T extends { retry?: (enabled: boolean) => T }>(query: T
  * يُعالَج فشل النطاق عند `page > 1` إذا كان `status === 416` أو
  * `error.code === "PGRST103"`، حتى لو غاب `error` تمامًا. بعدها يُجرى استعلام
  * `head` بنفس المرشحات:
- * - فشل استعلام العدّ، أو كون `exactCount` غير صالح: يُرفض الطلب.
+ * - فشل استعلام العدّ أو غياب عدد صالح في `HEAD` لا يعني أن العدد صفر؛ يُرفض
+ *   الطلب وتبقى إعادة المحاولة يدوية فقط.
  * - `from >= exactCount`: يُرجع `{ items: [], count: exactCount }`.
  * - `exactCount > from`: يُعاد `GET` النطاقي مرة واحدة فقط، ويُرفض الطلب إن
- *   فشلت المحاولة، أو لم تُرجع مصفوفة، أو ناقض العدّ `from + retry.data.length`،
+ *   فشلت المحاولة، أو كانت الاستجابة غير صالحة، أو ناقض العدّ `from + retry.data.length`،
  *   أو عادت فارغة بينما `resolvedCount > from`.
  * - استعلام `HEAD` و`GET` المعاد وجلب `tenants` بعد الاسترداد تُنفَّذ بـ
  *   `.retry(false)` (عند توفرها) كي لا تتضاعف الطلبات.
@@ -141,7 +158,7 @@ function withoutSdkRetry<T extends { retry?: (enabled: boolean) => T }>(query: T
  *   `markNonRetryableQueryError`، الذي يغلّف القيم غير الكائنية في `Error`،
  *   كي لا يضاعف `shouldRetryQuery` الطلبات بعد استنفاد مسار الاسترداد.
  * - خارج هذا المسار: يُرمى الخطأ كما هو (فتبقى إعادة المحاولة العابرة، بما فيها
- *   أخطاء `tenants`)، وتُرفض استجابة `GET` غير المصفوفة (`204` أو `null`).
+ *   أخطاء `tenants`). تُرفض الاستجابات غير المصفوفية أو ذات معرّفات الصفوف التالفة في كلا المسارين.
  *
  * `@supabase/postgrest-js` returns `{ error, status }` without throwing and
  * only parses `Content-Range` into `count` when the response is OK. A
@@ -183,6 +200,7 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
           .or(`code.ilike.%${term}%,name.ilike.%${term}%`)
           .limit(100);
         if (tenantSearchError) throw tenantSearchError;
+        if (!hasRowIds(matchedTenants, "id")) throw new Error("Invalid tenant search response");
         const tenantClause = matchedTenants.length
           ? `,tenant_id.in.(${matchedTenants.map((tenant) => tenant.id).join(",")})`
           : "";
@@ -245,10 +263,8 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         if (from >= exactCount) return { items: [] as PaymentWithTenant[], count: exactCount };
         const retry = await withoutSdkRetry(buildRangeQuery());
         if (retry.error != null) throw markNonRetryableQueryError(retry.error);
-        if (!Array.isArray(retry.data)) {
-          throw markNonRetryableQueryError(
-            new Error("Unexpected empty payments response on range retry"),
-          );
+        if (!hasRowIds(retry.data, "id", "tenant_id")) {
+          throw markNonRetryableQueryError(new Error("Invalid payments response on range retry"));
         }
         const minPossibleCount = from + retry.data.length;
         const resolvedCount = isValidExactCount(retry.count) ? retry.count : exactCount;
@@ -260,11 +276,15 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         totalCount = resolvedCount;
       } else {
         if (error != null) throw error;
-        if (!Array.isArray(data)) throw new Error("Unexpected empty payments response");
+        if (!hasRowIds(data, "id", "tenant_id")) throw new Error("Invalid payments response");
         paymentRows = data;
         totalCount = count;
       }
       const tenantIds = [...new Set(paymentRows.map((payment) => payment.tenant_id))];
+      /**
+       * يجلب المستأجرين المرتبطين بالصفحة. تُعطّل إعادة SDK بعد استرداد النطاق فقط
+       * كي لا تتضاعف طلبات الاسترداد، وتبقى السياسة المعتادة عند القراءة العادية.
+       */
       const fetchTenants = () => {
         const tenantQuery = supabase.from("tenants").select("*").in("id", tenantIds);
         return isRangeMiss ? withoutSdkRetry(tenantQuery) : tenantQuery;
@@ -275,8 +295,8 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
       if (tenantResult.error != null) {
         throw isRangeMiss ? markNonRetryableQueryError(tenantResult.error) : tenantResult.error;
       }
-      if (!Array.isArray(tenantResult.data)) {
-        const invalidTenantsError = new Error("Unexpected empty tenants response");
+      if (!hasRowIds(tenantResult.data, "id")) {
+        const invalidTenantsError = new Error("Invalid tenants response");
         throw isRangeMiss ? markNonRetryableQueryError(invalidTenantsError) : invalidTenantsError;
       }
       const tenants = new Map(tenantResult.data.map((tenant) => [tenant.id, tenant]));

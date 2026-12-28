@@ -427,4 +427,47 @@ describe("usePayments real Supabase SDK wire parity (Issues #29, #31)", () => {
     },
     15_000,
   );
+
+  it.each([
+    { table: "payments", after416: false },
+    { table: "tenants", after416: false },
+    { table: "payments", after416: true },
+    { table: "tenants", after416: true },
+  ])(
+    "rejects malformed $table rows without a TypeError (Issue #39, after 416: $after416)",
+    async ({ table, after416 }) => {
+      const client = after416 ? createAppRetryClient() : queryClient;
+      let paymentGets = 0;
+      mocks.handler = (req) => {
+        if (req.url.pathname === "/rest/v1/tenants") return jsonResponse([null]);
+        if (req.method === "HEAD") return jsonResponse(null, 200, { "content-range": "*/101" });
+        paymentGets += 1;
+        if (after416 && paymentGets === 1) {
+          return jsonResponse(
+            { code: "PGRST103", message: "Requested range not satisfiable" },
+            416,
+          );
+        }
+        return jsonResponse(table === "payments" ? [null] : [makePaymentRow()], 200, {
+          "content-range": after416 ? "100-100/101" : "0-0/1",
+        });
+      };
+
+      try {
+        const result = await runUsePayments(
+          { tenantId: TENANT_A, page: after416 ? 2 : 1, pageSize: 100 },
+          client,
+        );
+        expect(result.isError).toBe(true);
+        expect(result.data).toBeUndefined();
+        expect(countRequests("/rest/v1/payments", "GET")).toBe(after416 ? 2 : 1);
+        expect(countRequests("/rest/v1/payments", "HEAD")).toBe(after416 ? 1 : 0);
+        expect(countRequests("/rest/v1/tenants", "GET")).toBe(table === "tenants" ? 1 : 0);
+        expect(result.error).toBeInstanceOf(Error);
+        expect(result.error).not.toBeInstanceOf(TypeError);
+      } finally {
+        if (after416) client.clear();
+      }
+    },
+  );
 });

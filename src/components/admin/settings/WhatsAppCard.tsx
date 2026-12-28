@@ -23,6 +23,7 @@ import type {
   WhatsappConnectionStatus,
 } from "@/integrations/supabase/database.types";
 import { integrationKeyForWhatsappMethod } from "@/lib/integrationCatalog";
+import { supportSessionRefusalMessage } from "@/lib/supportSessionRefusalMessage";
 import { describeError } from "@/lib/toastError";
 
 /*
@@ -121,6 +122,13 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
   const isConnected = active?.status === "connected";
   const busy = startQr.isPending || disconnect.isPending || activate.isPending;
 
+  /** يعرض رفض جلسة الدعم بصياغة واحدة في كل عمليات البطاقة دون إخفاء تفاصيل الأخطاء الأخرى. */
+  function showConnectionError(error: unknown) {
+    toast.error(
+      supportSessionRefusalMessage(error, t) ?? describeError(error) ?? t("common.error"),
+    );
+  }
+
   /**
    * يبدأ جلسة اقتران QR جديدة أو يحدّث الرمز المعروض.
    */
@@ -128,7 +136,7 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
     try {
       await startQr.mutateAsync();
     } catch (error) {
-      toast.error(describeError(error) ?? t("common.error"));
+      showConnectionError(error);
     }
   }
 
@@ -144,7 +152,7 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
         toast.error(t("whatsappSettings.disconnectFailedToast"));
       }
     } catch (error) {
-      toast.error(describeError(error) ?? t("common.error"));
+      showConnectionError(error);
     }
   }
 
@@ -156,7 +164,7 @@ export function WhatsAppCard({ enabled, dateFormatter }: WhatsAppCardProps) {
       await activate.mutateAsync(method);
       toast.success(t("whatsappSettings.activatedToast"));
     } catch (error) {
-      toast.error(describeError(error) ?? t("common.error"));
+      showConnectionError(error);
     }
   }
 

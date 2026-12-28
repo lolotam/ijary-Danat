@@ -429,17 +429,32 @@ describe("usePayments real Supabase SDK wire parity (Issues #29, #31)", () => {
   );
 
   it.each([
-    { table: "payments", after416: false },
-    { table: "tenants", after416: false },
-    { table: "payments", after416: true },
-    { table: "tenants", after416: true },
+    { table: "payments", after416: false, defect: "null row", row: null },
+    { table: "tenants", after416: false, defect: "null row", row: null },
+    { table: "payments", after416: true, defect: "null row", row: null },
+    { table: "tenants", after416: true, defect: "null row", row: null },
+    // يحذف JSON الحقل undefined؛ لا ينبغي أن يظهر المبلغ المفقود كصفر لمجرد صحة المعرّفين.
+    {
+      table: "payments",
+      after416: false,
+      defect: "missing amount",
+      row: { ...makePaymentRow(), amount: undefined },
+    },
+    {
+      table: "payments",
+      after416: true,
+      defect: "non-positive amount",
+      row: { ...makePaymentRow(), amount: 0 },
+    },
   ])(
-    "rejects malformed $table rows without a TypeError (Issue #39, after 416: $after416)",
-    async ({ table, after416 }) => {
+    "rejects malformed $table rows without a TypeError (Issue #39, $defect, after 416: $after416)",
+    async ({ table, after416, row }) => {
       const client = after416 ? createAppRetryClient() : queryClient;
       let paymentGets = 0;
       mocks.handler = (req) => {
-        if (req.url.pathname === "/rest/v1/tenants") return jsonResponse([null]);
+        if (req.url.pathname === "/rest/v1/tenants") {
+          return jsonResponse(table === "tenants" ? [row] : [{ id: TENANT_A }]);
+        }
         if (req.method === "HEAD") return jsonResponse(null, 200, { "content-range": "*/101" });
         paymentGets += 1;
         if (after416 && paymentGets === 1) {
@@ -448,7 +463,7 @@ describe("usePayments real Supabase SDK wire parity (Issues #29, #31)", () => {
             416,
           );
         }
-        return jsonResponse(table === "payments" ? [null] : [makePaymentRow()], 200, {
+        return jsonResponse(table === "payments" ? [row] : [makePaymentRow()], 200, {
           "content-range": after416 ? "100-100/101" : "0-0/1",
         });
       };

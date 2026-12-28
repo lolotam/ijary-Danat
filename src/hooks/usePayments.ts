@@ -125,6 +125,14 @@ function hasRowIds<Row>(rows: Row[] | null, ...idKeys: (keyof Row)[]): rows is R
   );
 }
 
+/** يتحقق من معرّفات الدفعات ومبالغها؛ لا يُعامل المبلغ المفقود على أنه صفر. */
+function hasValidPaymentRows(rows: Tables<"payments">[] | null): rows is Tables<"payments">[] {
+  return (
+    hasRowIds(rows, "id", "tenant_id") &&
+    rows.every(({ amount }) => Number.isFinite(amount) && amount > 0)
+  );
+}
+
 /**
  * يعطّل إعادة المحاولة الداخلية في SDK (`503`/`520`) لاستعلام واحد إن كانت مدعومة.
  *
@@ -158,7 +166,8 @@ function withoutSdkRetry<T extends { retry?: (enabled: boolean) => T }>(query: T
  *   `markNonRetryableQueryError`، الذي يغلّف القيم غير الكائنية في `Error`،
  *   كي لا يضاعف `shouldRetryQuery` الطلبات بعد استنفاد مسار الاسترداد.
  * - خارج هذا المسار: يُرمى الخطأ كما هو (فتبقى إعادة المحاولة العابرة، بما فيها
- *   أخطاء `tenants`). تُرفض الاستجابات غير المصفوفية أو ذات معرّفات الصفوف التالفة في كلا المسارين.
+ *   أخطاء `tenants`). في كلا المسارين، تُرفض الاستجابات غير المصفوفية أو التي تحوي
+ *   معرّفات صفوف تالفة أو مبالغ دفعات غير صالحة.
  *
  * `@supabase/postgrest-js` returns `{ error, status }` without throwing and
  * only parses `Content-Range` into `count` when the response is OK. A
@@ -263,7 +272,7 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         if (from >= exactCount) return { items: [] as PaymentWithTenant[], count: exactCount };
         const retry = await withoutSdkRetry(buildRangeQuery());
         if (retry.error != null) throw markNonRetryableQueryError(retry.error);
-        if (!hasRowIds(retry.data, "id", "tenant_id")) {
+        if (!hasValidPaymentRows(retry.data)) {
           throw markNonRetryableQueryError(new Error("Invalid payments response on range retry"));
         }
         const minPossibleCount = from + retry.data.length;
@@ -276,7 +285,7 @@ export function usePayments(params: PaymentListParams = {}, enabled = true) {
         totalCount = resolvedCount;
       } else {
         if (error != null) throw error;
-        if (!hasRowIds(data, "id", "tenant_id")) throw new Error("Invalid payments response");
+        if (!hasValidPaymentRows(data)) throw new Error("Invalid payments response");
         paymentRows = data;
         totalCount = count;
       }

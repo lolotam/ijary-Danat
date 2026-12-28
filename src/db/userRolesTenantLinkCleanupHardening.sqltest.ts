@@ -165,14 +165,58 @@ async function runNoWaitProbe(
   return err;
 }
 
-/** يهيّئ بيانات تزامن ملتزمة على اتصالين ثم يحذفها بالكامل مع `platform_audit_log` ويدمّر أي اتصال فشل تراجعه. */
+/** يميّز أخطاء انقطاع الاتصال التي تسوّغ إعادة محاولة التنظيف على اتصال بديل عن أخطاء SQL والمنطق. */
+function isConnectionError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string } | null;
+  if (e?.code && (e.code.startsWith("08") || ["57P01", "57P02", "57P03"].includes(e.code))) {
+    return true;
+  }
+  const msg = typeof e?.message === "string" ? e.message : "";
+  return /connection terminated|client has already been released|ECONNRESET|EPIPE|ETIMEDOUT/i.test(
+    msg,
+  );
+}
+
+/** ينفّذ حذف بيانات الاختبار الملتزمة مع `platform_audit_log` ويتحقق من عدم بقاء أي صفوف. */
+async function runFixtureCleanup(cl: PoolClient, fx: Fx, userIds: string[]): Promise<void> {
+  const cid = fx.companyId;
+  await cl.query("begin");
+  await actAsSuperuser(cl);
+  await setGuc(cl, "ijary.deleting_company", cid);
+  await cl.query(`set local session_replication_role = replica`);
+  await cl.query(DEL_AUDIT_SQL, [cid]);
+  await cl.query(`set local session_replication_role = origin`);
+  for (const t of ["user_tenants", "user_roles", "profiles", "tenants", "company_domains"]) {
+    await cl.query(`delete from public.${t} where company_id = $1`, [cid]);
+  }
+  await cl.query(`delete from public.platform_admins where user_id = $1`, [fx.platformAdminId]);
+  await cl.query(`delete from auth.users where id = any($1::uuid[])`, [userIds]);
+  await cl.query(`delete from public.companies where id = $1`, [cid]);
+  expect((await cl.query(CNT_LEFT_SQL, [cid, userIds])).rows[0]).toEqual(ZERO);
+  await cl.query("commit");
+}
+
+/** يهيّئ بيانات تزامن ملتزمة على اتصالين ويحرّر الأول عند فشل الثاني ويستبعد أي اتصال فشل تراجعه ويجرّب بديلاً عند فشل اتصال التنظيف فقط دون إخفاء الخطأ الأصلي. */
 async function withCommittedFixture(
   fn: (fx: Fx, c1: PoolClient, c2: PoolClient) => Promise<void>,
 ): Promise<void> {
-  const [c1, c2] = await Promise.all([getPool().connect(), getPool().connect()]);
+  const c1 = await getPool().connect();
+  let c2: PoolClient;
+  try {
+    c2 = await getPool().connect();
+  } catch (err) {
+    c1.release();
+    throw err;
+  }
   const tag = randomUUID().replace(/-/g, "").slice(0, 8);
   const errors: unknown[] = [];
-  let [c1Err, c2Err]: [unknown, unknown] = [null, null];
+  const released = new Set<PoolClient>();
+  /** يحرّر الاتصال مرة واحدة فقط ويدمّره عند تمرير خطأ اتصال أو تراجع. */
+  const releaseOnce = (c: PoolClient, err?: unknown) => {
+    if (released.has(c)) return;
+    released.add(c);
+    c.release(err !== undefined && err !== null ? (err as Error) : undefined);
+  };
   let fx: Fx | null = null;
   const userIds: string[] = [];
   try {
@@ -212,48 +256,51 @@ async function withCommittedFixture(
     errors.push(err);
   } finally {
     const [rb1, rb2] = await Promise.all([safeRollback(c1), safeRollback(c2)]);
-    if (rb1 !== null) errors.push((c1Err = rb1));
-    if (rb2 !== null) errors.push((c2Err = rb2));
+    if (rb1 !== null) {
+      errors.push(rb1);
+      releaseOnce(c1, rb1);
+    }
+    if (rb2 !== null) {
+      errors.push(rb2);
+      releaseOnce(c2, rb2);
+    }
     if (fx) {
-      let [fresh, freshErr, cl]: [PoolClient | null, unknown, PoolClient | null] = [
-        null,
-        null,
-        null,
-      ];
-      try {
-        cl = c1Err === null ? c1 : c2Err === null ? c2 : (fresh = await getPool().connect());
-        const cid = fx.companyId;
-        await cl.query("begin");
-        await actAsSuperuser(cl);
-        await setGuc(cl, "ijary.deleting_company", cid);
-        await cl.query(`set local session_replication_role = replica`);
-        await cl.query(DEL_AUDIT_SQL, [cid]);
-        await cl.query(`set local session_replication_role = origin`);
-        const tbls = ["user_tenants", "user_roles", "profiles", "tenants", "company_domains"];
-        for (const t of tbls)
-          await cl.query(`delete from public.${t} where company_id = $1`, [cid]);
-        await cl.query(`delete from public.platform_admins where user_id = $1`, [
-          fx.platformAdminId,
-        ]);
-        await cl.query(`delete from auth.users where id = any($1::uuid[])`, [userIds]);
-        await cl.query(`delete from public.companies where id = $1`, [cid]);
-        expect((await cl.query(CNT_LEFT_SQL, [cid, userIds])).rows[0]).toEqual(ZERO);
-        await cl.query("commit");
-      } catch (err) {
-        errors.push(err);
-        const rb = cl ? await safeRollback(cl) : null;
-        if (rb !== null) {
-          errors.push(rb);
-          if (cl === c1) c1Err = rb;
-          else if (cl === c2) c2Err = rb;
-          else freshErr = rb;
+      const queue = [c1, c2].filter((c) => !released.has(c));
+      let triedFresh = false;
+      while (queue.length > 0 || !triedFresh) {
+        let cl = queue.shift() ?? null;
+        const isFresh = cl === null;
+        if (cl === null) {
+          triedFresh = true;
+          try {
+            cl = await getPool().connect();
+          } catch (err) {
+            errors.push(err);
+            break;
+          }
         }
-      } finally {
-        if (fresh) fresh.release(freshErr !== null ? (freshErr as Error) : undefined);
+        try {
+          await runFixtureCleanup(cl, fx, userIds);
+          if (isFresh) releaseOnce(cl);
+          break;
+        } catch (err) {
+          errors.push(err);
+          const rb = await safeRollback(cl);
+          if (rb !== null) {
+            errors.push(rb);
+            releaseOnce(cl, rb);
+          } else if (isConnectionError(err)) {
+            releaseOnce(cl, err);
+          } else {
+            if (isFresh) releaseOnce(cl);
+            break;
+          }
+          if (!isConnectionError(err)) break;
+        }
       }
     }
-    c1.release(c1Err !== null ? (c1Err as Error) : undefined);
-    c2.release(c2Err !== null ? (c2Err as Error) : undefined);
+    releaseOnce(c1);
+    releaseOnce(c2);
   }
   if (errors.length === 1) throw errors[0];
   if (errors.length > 1) throw new AggregateError(errors, "Fixture test/rollback/cleanup failed");
@@ -313,17 +360,50 @@ describe("359 hardening: security, markers & claims (Threads #1–#4)", () => {
     });
   });
 
-  test("malformed JSON in request.jwt.claims fails closed with an error", async () => {
-    await withRollback(async (c) => {
-      const { A } = await seedTwoCompanies(c);
-      await actAsSuperuser(c);
-      const q = `select set_config('ijary.deleting_user', $1, true), set_config('request.jwt.claims', '{not-json', true)`;
-      await c.query(q, [A.users.tenant.id]);
-      expect(
-        await captureRaiseError(c, () => delTenant(c, A.id, A.users.tenant.id)),
-      ).not.toBeNull();
-    });
-  });
+  // Regression (#35): disable 358's BEFORE trigger inside this rolled-back transaction so only 359 runs.
+  test.each([
+    { caseName: "malformed JSON in request.jwt.claims", code: "22P02", msg: undefined },
+    { caseName: "missing company context", code: "42501", msg: "COMPANY_REQUIRED" },
+    { caseName: "mismatched company context", code: "42501", msg: "COMPANY_REQUIRED" },
+  ])(
+    "isolated 359 guard fails closed on $caseName without 358 intercepting",
+    async ({ caseName, code, msg }) => {
+      await withRollback(async (c) => {
+        const { A, B } = await seedTwoCompanies(c);
+        const [renter, tid] = [A.users.tenant, A.users.tenant.tenantId!];
+        await actAsSuperuser(c);
+        await c.query(INS_LINK, [A.id, renter.id, tid]);
+        await c.query(
+          `alter table public.user_roles disable trigger user_roles_protect_owner_tenant_role`,
+        );
+        const states = await c.query<{ tgname: string; tgenabled: string }>(
+          `select tgname, tgenabled::text from pg_trigger where tgrelid = 'public.user_roles'::regclass and tgname in ('user_roles_protect_owner_tenant_role', 'user_roles_cleanup_tenant_links')`,
+        );
+        expect(Object.fromEntries(states.rows.map((r) => [r.tgname, r.tgenabled]))).toEqual({
+          user_roles_protect_owner_tenant_role: "D",
+          user_roles_cleanup_tenant_links: "O",
+        });
+        if (caseName === "malformed JSON in request.jwt.claims") {
+          await setGuc(c, "ijary.deleting_user", renter.id);
+          await setGuc(c, "request.jwt.claims", "{not-json");
+        } else {
+          // Keep DB session privileged so RLS never hides the row, while role='none' makes 359 read the JWT role claim.
+          await setGuc(c, "role", "none");
+          const claims =
+            caseName === "missing company context"
+              ? { role: "company_service" }
+              : { role: "company_service", company_id: B.id };
+          await setGuc(c, "request.jwt.claims", JSON.stringify(claims));
+        }
+        const err = toPgError(await captureRaiseError(c, () => delTenant(c, A.id, renter.id)));
+        expect(err.code).toBe(code);
+        if (msg) expect(err.message).toContain(msg);
+        expect(await readLinks(c, A.id, renter.id)).toEqual({ portalTenantId: tid, linkCount: 1 });
+        const roleCheck = `select 1 from public.user_roles where company_id = $1 and user_id = $2 and role = 'tenant'::public.app_role`;
+        expect((await c.query(roleCheck, [A.id, renter.id])).rowCount).toBe(1);
+      });
+    },
+  );
 
   test("real platform_delete_company_user cascades and removes user cleanly", async () => {
     await withRollback(async (c) => {

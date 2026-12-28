@@ -123,16 +123,16 @@ async function insertStaffUser(
 }
 
 /**
- * ينفّذ عبارة تعديل داخل معاملة مستقلة مع مهلة بيان وقفل قصيرة لالتقاط رمز SQLSTATE دون تعليق.
+ * ينفّذ عبارة تعديل داخل معاملة مستقلة مع تعطيل `lock_timeout` وسقف `statement_timeout` قصير لإثبات رفض `NOWAIT` الفوري.
  */
-async function runWithShortTimeout(
+async function runNoWaitProbe(
   client: PoolClient,
   setup: () => Promise<void>,
   run: () => Promise<unknown>,
 ): Promise<PgErrorShape | null> {
   await client.query("begin");
   try {
-    await client.query(`set local statement_timeout = '3s'; set local lock_timeout = '1s'`);
+    await client.query(`set local lock_timeout = '0'; set local statement_timeout = '3s'`);
     await setup();
     await run();
     await client.query("rollback");
@@ -141,6 +141,25 @@ async function runWithShortTimeout(
     await client.query("rollback").catch(() => {});
     return toPgError(err);
   }
+}
+
+/**
+ * ينتظر حتى يثبت `pg_blocking_pids` أن `blockerPid` يحجب `blockedPid` فعلياً ضمن مهلة محدودة.
+ */
+async function waitUntilBlockedBy(
+  obs: PoolClient,
+  blockedPid: number,
+  blockerPid: number,
+): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const r = await obs.query<{ pids: number[] }>(`select pg_blocking_pids($1) as pids`, [
+      blockedPid,
+    ]);
+    if (r.rows[0]?.pids.includes(blockerPid)) return;
+    await new Promise((res) => setTimeout(res, 25));
+  }
+  throw new Error(`Expected pid ${blockerPid} to block pid ${blockedPid} within 2000ms`);
 }
 
 /**
@@ -385,7 +404,7 @@ describe("358_company_owner_guard_hardening oracles: Round 3 fixes", () => {
         fx.candidateId,
         fx.platformAdminId,
       ]);
-      const err = await runWithShortTimeout(
+      const err = await runNoWaitProbe(
         c2,
         () => actAsCompanyService(c2, fx.companyId),
         () =>
@@ -395,42 +414,65 @@ describe("358_company_owner_guard_hardening oracles: Round 3 fixes", () => {
           ),
       );
       expect(err?.code).toBe("55P03");
+      expect(err?.message).toMatch(/could not obtain lock/i);
+      expect(err?.message).not.toMatch(/lock timeout/i);
     });
   });
 
   // P2 #3a (5d): real `platform_delete_company_user` interleaving against open `user_roles` tenant DELETE.
   test("5d: platform_delete_company_user waits cleanly behind open user_roles tenant DELETE with no 40P01 deadlock", async () => {
     await withCommittedFixture(async (fx, c1, c2) => {
-      await c2.query("begin");
-      await actAsCompanyUser(c2, fx.secondAdminId);
-      const delRes = await c2.query(DEL_ROLE, [fx.companyId, fx.candidateId]);
-      expect(delRes.rowCount).toBe(1);
-
+      const getPid = (c: PoolClient) => c.query<{ pid: number }>(`select pg_backend_pid() as pid`);
+      const c1Pid = (await getPid(c1)).rows[0].pid;
+      const c2Pid = (await getPid(c2)).rows[0].pid;
+      const obs = await getPool().connect();
       let c1EarlyErr: unknown = null;
-      const c1Promise = (async () => {
-        await c1.query("begin");
-        await c1.query(`set local statement_timeout = '5s'`);
-        await actAs(c1, "service_role");
-        await c1.query(`select public.platform_delete_company_user($1, $2, $3)`, [
-          fx.companyId,
-          fx.candidateId,
-          fx.platformAdminId,
-        ]);
-      })().catch((err) => {
-        c1EarlyErr = err;
-      });
+      let c1Promise: Promise<void> | null = null;
+      let c2Done = false;
+      let primaryErr: unknown = null;
+      try {
+        await c2.query("begin");
+        await actAsCompanyUser(c2, fx.secondAdminId);
+        const delRes = await c2.query(DEL_ROLE, [fx.companyId, fx.candidateId]);
+        expect(delRes.rowCount).toBe(1);
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(c1EarlyErr).toBeNull();
+        c1Promise = (async () => {
+          await c1.query("begin");
+          await c1.query(`set local statement_timeout = '5s'`);
+          await actAs(c1, "service_role");
+          await c1.query(`select public.platform_delete_company_user($1, $2, $3)`, [
+            fx.companyId,
+            fx.candidateId,
+            fx.platformAdminId,
+          ]);
+        })().catch((err) => {
+          c1EarlyErr = err;
+        });
 
-      await c2.query("commit");
-      await c1Promise;
-      expect(c1EarlyErr).toBeNull();
-      await c1.query("commit");
+        await waitUntilBlockedBy(obs, c1Pid, c2Pid);
+        expect(c1EarlyErr).toBeNull();
 
-      await actAsSuperuser(c1);
-      const left = await c1.query(`select 1 from auth.users where id = $1`, [fx.candidateId]);
-      expect(left.rowCount).toBe(0);
+        await c2.query("commit");
+        c2Done = true;
+        await c1Promise;
+        expect(c1EarlyErr).toBeNull();
+        await c1.query("commit");
+
+        await actAsSuperuser(c1);
+        const left = await c1.query(`select 1 from auth.users where id = $1`, [fx.candidateId]);
+        expect(left.rowCount).toBe(0);
+      } catch (err) {
+        primaryErr = err;
+        throw err;
+      } finally {
+        if (!c2Done) {
+          await c2.query("rollback").catch(() => {});
+        }
+        if (c1Promise) {
+          await c1Promise;
+        }
+        obs.release(primaryErr ? (primaryErr as Error) : undefined);
+      }
     });
   });
 

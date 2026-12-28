@@ -48,6 +48,11 @@ jobs:
         run: bun run test
 
       # الاختبارات بتشغّل PostgreSQL في حاوية مؤقتة عن طريق scripts/test-db.sh.
+      # نجهّز القاعدة صراحةً أولًا: الـ URL المطبوع على stdout محجوب، ورسائل stderr
+      # وفشل الأمر يظهران. globalSetup يعيد استخدام نفس القاعدة عند ثبات البصمة.
+      - name: Provision SQL test database
+        run: bun run test:db > /dev/null
+
       - name: SQL tests (suite starts Docker itself)
         run: bun run test:sql
 

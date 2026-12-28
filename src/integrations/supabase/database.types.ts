@@ -2994,6 +2994,11 @@ export interface Database {
         Args: { p_company_id: string; p_actor_id: string };
         Returns: { company_id: string; status: CompanyStatus; archived_at: string | null };
       };
+      /** Migration 363 — يسحب دوراً ذرياً مع تدقيق `user.role.revoke` وحماية المالك الأساسي؛ لـ authenticated فقط. */
+      revoke_user_role: {
+        Args: { p_user_id: string; p_role: AppRole };
+        Returns: { revoked: boolean; clearedTenantLink: boolean; removedAssignments: number };
+      };
       /** Migration 356 — ينقل علامة المالك الأساسي للشركة إلى مدير نشط فيها؛ لـ service_role فقط. */
       platform_set_company_owner: {
         Args: {

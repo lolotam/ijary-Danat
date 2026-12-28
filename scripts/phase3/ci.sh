@@ -24,7 +24,8 @@ export HOME="$scratch/home" TMPDIR="$scratch/tmp"
 export COMPOSE_PROJECT_NAME="ijary-p3-${scratch##*.}"
 COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME,,}
 export COMPOSE_DISABLE_ENV_FILE=1 DOCKER_HOST=unix:///var/run/docker.sock
-compose=(docker compose --env-file /dev/null -f dev-local/docker-compose.yml -f "$scratch/compose.yml")
+compose=(docker compose --ansi never --progress plain --env-file /dev/null -f dev-local/docker-compose.yml -f "$scratch/compose.yml")
+services=(db auth rest storage realtime kong mailpit redis)
 stage='فحص متطلبات العامل'
 stack_started=0
 bridge_pid=
@@ -32,13 +33,16 @@ app_pid=
 
 # يحصر التنظيف في العمليات والمكدس اللذين أنشأتهما هذه المهمة.
 cleanup() {
-  local status=$?
+  local status=$? cleanup_status=0
   trap - EXIT
   if [[ -n $app_pid ]]; then kill "$app_pid" || true; fi
   if [[ -n $bridge_pid ]]; then kill "$bridge_pid" || true; fi
-  if (( stack_started )) && ! timeout -k 5s 45s "${compose[@]}" down --volumes; then
-    printf 'P3 FAIL: تعذّر تنظيف مكدس المهمة المؤقت.\n' >&3
-    status=1
+  if (( stack_started )); then
+    compose_step down 45s down --volumes || cleanup_status=$?
+    if (( status == 0 && cleanup_status != 0 )); then
+      stage='تنظيف مكدس المهمة المؤقت'
+      status=$cleanup_status
+    fi
   fi
   rm -rf -- "$scratch"
   if (( status != 0 )); then printf 'P3 FAIL: %s (%d)\n' "$stage" "$status" >&3; fi
@@ -77,6 +81,62 @@ phase() {
   printf 'P3 OK: %s (%ds)\n' "$stage" "$((SECONDS - start))" >&3
 }
 
+# يصنّف فشل Compose من المخرجات المحجوبة؛ لا يطبع منها أي نص أو قيمة.
+compose_step() {
+  local mode=$1 limit=$2 output status line category service candidate
+  shift 2
+  if output=$(timeout -k 5s "$limit" "${compose[@]}" "$@" 2>&1); then
+    return 0
+  else
+    status=$?
+  fi
+  case $mode in
+    config) category=CONFIG_REJECTED ;;
+    pull) category=IMAGE_PULL_FAILED ;;
+    up) category=SERVICE_START_FAILED ;;
+    down) category=CLEANUP_FAILED ;;
+  esac
+  service=unknown
+  while IFS= read -r line; do
+    line=${line,,}
+    line=${line#"${line%%[![:space:]]*}"}
+    case $line in
+      *'context canceled'*) continue ;;
+      *'no space left on device'*) category=DISK_FULL ;;
+      *'cannot connect to the docker daemon'*|*'docker daemon socket'*) category=DOCKER_DAEMON_UNAVAILABLE ;;
+      *'too many requests'*|*'toomanyrequests'*) category=REGISTRY_RATE_LIMIT ;;
+      *'pull access denied'*|*'unauthorized:'*|*'authentication required'*|*'denied: requested access'*) category=REGISTRY_ACCESS_DENIED ;;
+      *'manifest unknown'*|*'no matching manifest'*|*'no such image'*) category=IMAGE_UNAVAILABLE ;;
+      *'no such host'*|*'temporary failure in name resolution'*) category=DNS_LOOKUP_FAILED ;;
+      *'i/o timeout'*|*'tls handshake timeout'*|*'context deadline exceeded'*) category=REQUEST_TIMEOUT ;;
+      *'connection refused'*|*'connection reset by peer'*) category=CONNECTION_FAILED ;;
+      *'unhealthy'*) category=SERVICE_UNHEALTHY ;;
+      *'port is already allocated'*|*'address already in use'*) category=ADDRESS_IN_USE ;;
+      *'invalid mount config'*|*'failed to mount'*) category=MOUNT_FAILED ;;
+      *'invalid interpolation format'*|*'required variable'*) category=CONFIG_INTERPOLATION_FAILED ;;
+      *'yaml:'*|*'validating '*|*'invalid compose project'*) category=CONFIG_INVALID ;;
+      *'unknown flag:'*|*'unknown shorthand flag:'*) category=COMPOSE_OPTION_UNSUPPORTED ;;
+      *' error '*|*' error'|*'error:'*|*'failed'*|*' exited'*) ;;
+      *) continue ;;
+    esac
+    for candidate in "${services[@]}"; do
+      case $line in
+        "$candidate error"|"$candidate error "*|*"service \"$candidate\""*|*"container ${COMPOSE_PROJECT_NAME}-${candidate}-1 "*)
+          service=$candidate
+          break
+          ;;
+      esac
+    done
+  done <<< "$output"
+  case $status in
+    124) category=STAGE_TIMEOUT ;;
+    137) category=STAGE_KILLED ;;
+    126|127) category=COMMAND_UNAVAILABLE ;;
+  esac
+  printf 'P3 FAIL COMPOSE stage=%s service=%s category=%s exit=%d\n' "$mode" "$service" "$category" "$status" >&3
+  return "$status"
+}
+
 # يولّد مفاتيح المكدس ويصدّرها بعد تنزيل الاعتماديات، دون كتابتها على القرص.
 configure_environment() {
   local generated
@@ -102,7 +162,7 @@ configure_environment() {
 configure_compose() {
   local service
   printf 'x-quiet: &quiet\n  logging: {driver: "none"}\nservices:\n'
-  for service in db auth rest storage realtime kong mailpit redis; do
+  for service in "${services[@]}"; do
     printf '  %s:\n    <<: *quiet\n    ports: !reset []\n' "$service"
     if [[ $service == realtime ]]; then
       printf '    container_name: !reset null\n    networks:\n      default:\n        aliases: [realtime-dev.supabase-realtime]\n'
@@ -128,6 +188,13 @@ wait_ready() {
     if (( SECONDS >= deadline )); then return 1; fi
     sleep 2
   done
+}
+
+# يبلّغ عن حالة HTTP المقيّدة رقميًا بدل طباعة عنوان الطلب أو ردّه.
+wait_http() {
+  if wait_ready ready_http "$@"; then return 0; fi
+  printf 'P3 FAIL HTTP_READINESS status=%s\n' "$last_http_status" >&3
+  return 1
 }
 
 # يقرأ العنوان من شبكة Compose الخاصة بالمهمة فقط.
@@ -162,13 +229,16 @@ apply_migrations() {
 
 # يشغّل الرحلة بمهلتها المستقلة ويحافظ على فشلها حتى إن نجح مرشّح المخرجات.
 journey() {
-  local name=$1 limit=$2 start=$SECONDS status=0
+  local name=$1 limit=$2 start=$SECONDS status
+  local -a codes=(0 0)
   printf 'P3 START: %s\n' "$name" >&3
   timeout -k 10s "$limit" node "scripts/phase3/$name.mjs" 2>&1 \
-    | node scripts/phase3/ci-report.mjs >&3 || status=$?
+    | node scripts/phase3/ci-report.mjs "$name" >&3 || codes=("${PIPESTATUS[@]}")
+  status=${codes[0]}
+  if (( status == 0 )); then status=${codes[1]}; fi
   if (( status != 0 )); then
-    printf 'P3 FAIL: %s (%d؛ %ds)\n' "$name" "$status" "$((SECONDS - start))" >&3
-    return 1
+    printf 'P3 FAIL: %s (journey=%d; evidence=%d; %ds)\n' "$name" "${codes[@]}" "$((SECONDS - start))" >&3
+    return "$status"
   fi
   printf 'P3 OK: %s (%ds)\n' "$name" "$((SECONDS - start))" >&3
 }
@@ -178,15 +248,20 @@ phase 'تثبيت اعتماديات المشروع' timeout -k 5s 3m bun instal
 phase 'تثبيت playwright-core المؤقت' timeout -k 5s 2m npm install --prefix "$PHASE3_MODULES" \
   --registry https://registry.npmjs.org --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.58.2
 phase 'تهيئة مفاتيح الاختبار المصطنعة' configure_environment
+stage='تهيئة عزل Compose'
 configure_compose > "$scratch/compose.yml"
+phase 'فحص إعداد Compose' compose_step config 30s config -q
+phase 'سحب صور خدمات الاختبار' compose_step pull 5m pull "${services[@]}"
 stack_started=1
-phase 'تشغيل خدمات Compose المعزولة' timeout -k 5s 5m "${compose[@]}" up -d \
-  db auth rest storage realtime kong mailpit redis
+phase 'تشغيل خدمات Compose المعزولة' compose_step up 5m up -d --pull never "${services[@]}"
 
-stage='فتح الجسر الحلقي للمكدس'
+stage='عنوان خدمة db في شبكة الاختبار'
 db_ip=$(compose_ip db)
+stage='عنوان خدمة kong في شبكة الاختبار'
 kong_ip=$(compose_ip kong)
+stage='عنوان خدمة redis في شبكة الاختبار'
 redis_ip=$(compose_ip redis)
+stage='فتح الجسر الحلقي للمكدس'
 node scripts/phase3/ci-bridge.mjs "$db_ip" "$kong_ip" "$redis_ip" &
 bridge_pid=$!
 phase 'جاهزية Postgres عبر loopback' wait_ready timeout 5s node --input-type=module -e '
@@ -195,14 +270,14 @@ phase 'جاهزية Postgres عبر loopback' wait_ready timeout 5s node --input
   await client.connect();
   try { await client.query("select 1"); } finally { await client.end(); }
 '
-phase 'جاهزية GoTrue عبر Kong' wait_ready ready_http \
+phase 'جاهزية GoTrue عبر Kong' wait_http \
   -H "apikey: $ANON_KEY" "$SUPABASE_URL/auth/v1/health"
-phase 'جاهزية Storage عبر Kong' wait_ready ready_http \
+phase 'جاهزية Storage عبر Kong' wait_http \
   -H "apikey: $ANON_KEY" "$SUPABASE_URL/storage/v1/status"
 phase 'جاهزية Redis' wait_ready redis_ready
 
 phase 'ترحيل قاعدة الاختبار' apply_migrations
-phase 'جاهزية مخطط PostgREST' wait_ready ready_http \
+phase 'جاهزية مخطط PostgREST' wait_http \
   -H "apikey: $SERVICE_ROLE_KEY" -H "Authorization: Bearer $SERVICE_ROLE_KEY" \
   "$SUPABASE_URL/rest/v1/companies?select=id&limit=1"
 
@@ -213,18 +288,13 @@ stage='تشغيل Nitro على loopback'
 HOST=127.0.0.1 PORT=8080 NODE_ENV=production \
   bun --preload ./scripts/phase3/ci-app-network.mjs .output/server/index.mjs &
 app_pid=$!
-stage='جاهزية تطبيق المنصة'
-printf 'P3 START: %s\n' "$stage" >&3
-if ! wait_ready ready_http \
-  --resolve admin.localhost:8080:127.0.0.1 http://admin.localhost:8080/platform/login; then
-  printf 'P3 FAIL: آخر رمز HTTP لجاهزية المنصة: %s (000 يعني عدم الحصول على استجابة)\n' \
-    "$last_http_status" >&3
-  exit 1
-fi
-printf 'P3 OK: %s\n' "$stage" >&3
+phase 'جاهزية تطبيق المنصة' wait_http \
+  --resolve admin.localhost:8080:127.0.0.1 http://admin.localhost:8080/platform/login
 
 stage='نتيجة رحلتي القبول'
 failed=0
-journey auth 8m || failed=1
-journey worker 12m || failed=1
+worker_status=0
+journey auth 8m || failed=$?
+journey worker 12m || worker_status=$?
+if (( failed == 0 )); then failed=$worker_status; fi
 exit "$failed"

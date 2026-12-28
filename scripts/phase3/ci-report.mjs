@@ -1,54 +1,124 @@
 import { createInterface } from "node:readline";
 
-const evidence =
-  /^P3 (SC-00[2-6]|SC-015|T077|T090|T104|RECOVERY)((?: [a-z][a-z_0-9]{0,31}=\d{1,10}(?:\.\d{1,4})?){1,16})$/u;
-const checkpoint = /^P3 FAIL (SC-00[2-6]|SC-015|T077|T090|T104)(\.\d{1,2}(?:-\d{1,2})?)?(?:\s|$)/u;
-const safeCodes = new Set([
-  "ENVIRONMENT",
-  "DATABASE",
-  "SYNTHETIC_FIXTURES",
-  "PROVIDER_LISTENER",
-  "CHROME",
-  "STAFF_SIGN_IN",
-  "WORKER_START",
-  "SC-003_CONFIRMATION",
-  "SC-003_DELIVERY",
-  "SC-004_CONFIRMATION",
-  "SC-004_NOTICE",
-  "SC-006_OVERLAP",
-  "SC-006_DELIVERY",
-  "RECOVERY",
-  "CHROME_CLEANUP",
-  "PROVIDER_CLEANUP",
-  "WORKER_CLEANUP",
-  "DATABASE_CLEANUP",
-  "WORKER_PRELOAD_ENV",
-  "فحص عقد CI المعزول",
-  "الاتصال بقاعدة الاختبار المحلية",
-  "تهيئة مشرف مصطنع في GoTrue",
-  "تشغيل Chrome المعزول",
-  "فتح سياق المنصة",
-  "فتح سياق دخول acme",
-  "فتح سياق دخول beta",
-  "فتح سياق الدعم المعزول",
+const requiredEvidence = new Map([
+  [
+    "auth",
+    [
+      ["SC-002", "company_create_ms first_admin_access_ms"],
+      ["T090", "companies forced_password_changes unknown_hosts_rejected"],
+      ["SC-015", "platform_audits mirrored_company_audits"],
+      ["T104", "verified_totp_enrollments companies"],
+    ],
+  ],
+  [
+    "worker",
+    [
+      ["RECOVERY", "pending succeeded deliveries confirmation_ms"],
+      ["SC-003", "samples p95_ms queued_observed"],
+      ["SC-003", "sent_email sent_whatsapp provider_delay_ms"],
+      ["SC-004", "contracts created skipped failed confirmation_ms"],
+      ["SC-006", "batches imported notification_enqueued_during_import delivery_ms"],
+    ],
+  ],
 ]);
 
-/** يطبع أرقام الأدلة أو معرّف الخطوة فقط، دون تمرير سجلات الاختبار أو تفاصيل الاستثناء. */
-function printSafeEvidence(line) {
-  const metric = evidence.exec(line);
-  if (metric) {
-    process.stdout.write(`P3 ${metric[1]}${metric[2]}\n`);
-    return;
-  }
-  const failed = checkpoint.exec(line);
-  if (failed) {
-    process.stdout.write(`P3 FAIL ${failed[1]}${failed[2] ?? ""}\n`);
-    return;
-  }
-  const errorCode = line.startsWith("P3 FAIL ") && line.slice(8);
-  if (safeCodes.has(errorCode)) process.stdout.write(`P3 FAIL ${errorCode}\n`);
+const safeCodes = new Map([
+  [
+    "auth",
+    new Set([
+      "فحص عقد CI المعزول",
+      "الاتصال بقاعدة الاختبار المحلية",
+      "تهيئة مشرف مصطنع في GoTrue",
+      "تشغيل Chrome المعزول",
+      "فتح سياق المنصة",
+      "T104.1 كلمة المرور لا تفتح لوحة المنصة",
+      "T104.1 تسجيل عامل TOTP والتحقق منه",
+      "T104.2 إنشاء acme وإظهار كلمة مرورها مرة واحدة",
+      "فتح سياق دخول acme",
+      "T090.3 اسم الشركة وشعارها",
+      "T090.3 تغيير كلمة المرور والوصول الأول",
+      "T090.4 إنشاء beta باسم مستخدم مشترك",
+      "فتح سياق دخول beta",
+      "T090.4-5 اسم مشترك ورفض اعتماد الشركة الأخرى",
+      "T090.6 المضيف المجهول",
+      "T104.11 تعديل الوحدات الوظيفية",
+      "T104.11 تعديل الحد",
+      "T104.11 تسجيل الاشتراك",
+      "T104.11 تعليق الشركة وإعادة تفعيلها",
+      "فتح سياق الدعم المعزول",
+      "T104.11 بدء جلسة الدعم",
+      "T104.11 إجراء دعم مدقّق وقراءة معزولة",
+      "T104.11 إنهاء جلسة الدعم",
+      "SC-015 تطابق السجلات والفاعل وغياب الأسرار",
+    ]),
+  ],
+  [
+    "worker",
+    new Set([
+      "ENVIRONMENT",
+      "DATABASE",
+      "SYNTHETIC_FIXTURES",
+      "PROVIDER_LISTENER",
+      "CHROME",
+      "STAFF_SIGN_IN",
+      "WORKER_START",
+      "SC-003_CONFIRMATION",
+      "SC-003_DELIVERY",
+      "SC-004_CONFIRMATION",
+      "SC-004_NOTICE",
+      "SC-006_IMPORT_ENQUEUE",
+      "SC-006_IMPORT_ACTIVE",
+      "SC-006_NOTIFICATION_ENQUEUE",
+      "SC-006_OVERLAP",
+      "SC-006_DELIVERY",
+      "SC-006_IMPORT_RESULT",
+      "SC-006_OVERLAP_ATTRIBUTION",
+      "RECOVERY",
+      "CHROME_CLEANUP",
+      "PROVIDER_CLEANUP",
+      "WORKER_CLEANUP",
+      "DATABASE_CLEANUP",
+      "WORKER_PRELOAD_ENV",
+    ]),
+  ],
+]);
+
+/** يطابق سجلًا كاملًا من مخطط الرحلة؛ لا تُقبل أسماء قياسات أو قيم نصية من السجل. */
+function matchesEvidence(line, criterion, fields) {
+  const [prefix, id, ...metrics] = line.split(" ");
+  if (prefix !== "P3" || id !== criterion) return false;
+  const keys = fields.split(" ");
+  if (metrics.length !== keys.length) return false;
+  return metrics.every((metric, index) => {
+    const [key, value, ...extra] = metric.split("=");
+    return key === keys[index] && extra.length === 0 && /^\d{1,10}(?:\.\d{1,4})?$/u.test(value);
+  });
 }
 
+const journey = process.argv[2];
+const required = requiredEvidence.get(journey);
+if (!required) {
+  process.stderr.write("P3 FAIL INVALID_JOURNEY\n");
+  process.exit(1);
+}
+const allowedFailures = safeCodes.get(journey);
+const seen = new Set();
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-  printSafeEvidence(line);
+  if (line.startsWith("P3 FAIL ") && allowedFailures.has(line.slice(8))) {
+    process.stdout.write(`${line}\n`);
+    process.exitCode = 1;
+    continue;
+  }
+  const index = required.findIndex(([criterion, fields]) =>
+    matchesEvidence(line, criterion, fields),
+  );
+  if (index !== -1 && !seen.has(index)) {
+    seen.add(index);
+    process.stdout.write(`${line}\n`);
+  }
+}
+for (const [index, [criterion, fields]] of required.entries()) {
+  if (seen.has(index)) continue;
+  process.stdout.write(`P3 FAIL MISSING_EVIDENCE ${criterion} ${fields}\n`);
+  process.exitCode = 1;
 }

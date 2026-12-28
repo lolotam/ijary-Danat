@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { afterAll, expect, test } from "vitest";
 
 import { actAsCompanyService } from "@/db/isolation/twoCompanies";
-import { closePool, getPool, seedContract, testDbUrl } from "@/db/testDb";
+import { actAsSuperuser, closePool, getPool, seedContract } from "@/db/testDb";
 import {
   replayPaymentEvents,
   type ReplayEvent,
@@ -15,58 +15,134 @@ import { paymentEventBatch } from "./paymentEventBatch.fixture";
 
 afterAll(closePool);
 
-/** يعزل الالتزام والتسلسلات في نسخة تُحذف وحدها، ويرفض أي عنوان قاعدة مخصّص. */
-async function withIsolatedDatabase(
-  run: (writer: PoolClient, reader: PoolClient) => Promise<void>,
+const fixtureTables = [
+  "audit_logs",
+  "platform_audit_log",
+  "notifications",
+  "job_requests",
+  "payment_allocations",
+  "receipts",
+  "payments",
+  "invoice_items",
+  "invoices",
+  "contract_units",
+  "contracts",
+  "units",
+  "properties",
+  "tenants",
+  "company_counters",
+] as const;
+
+/** يحذف صفوف الشركة الاصطناعية فقط، ويُبقي فحص المفاتيح الأجنبية مفعّلًا عند حذف الشركة. */
+async function removeCommittedFixture(client: PoolClient, companyId: string) {
+  await client.query("begin");
+  try {
+    await actAsSuperuser(client);
+    const company = await client.query(
+      "select id from public.companies where id = $1 and name_en = $2 for update",
+      [companyId, `SC-005 ${companyId}`],
+    );
+    expect(company.rowCount).toBe(1);
+
+    // تمنع المعاملة المحلية مشغلات الحذف من توليد آثار جديدة أثناء تنظيف الصفوف الاصطناعية.
+    await client.query("set local session_replication_role = replica");
+    for (const table of fixtureTables) {
+      await client.query(`delete from public.${table} where company_id = $1`, [companyId]);
+    }
+    await client.query("set local session_replication_role = origin");
+
+    const scopedTables = await client.query<{ table_name: string }>(
+      `select format('%I.%I', n.nspname, c.relname) as table_name
+         from pg_catalog.pg_class c
+         join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+         join pg_catalog.pg_attribute a on a.attrelid = c.oid
+        where n.nspname = 'public' and c.relkind in ('r', 'p')
+          and a.attname = 'company_id' and a.attnum > 0 and not a.attisdropped`,
+    );
+    for (const { table_name } of scopedTables.rows) {
+      const { rows } = await client.query<{ remaining: boolean }>(
+        `select exists (select 1 from ${table_name} where company_id = $1) as remaining`,
+        [companyId],
+      );
+      expect(rows[0].remaining, `SC-005 fixture rows remain in ${table_name}`).toBe(false);
+    }
+
+    const deleted = await client.query("delete from public.companies where id = $1", [companyId]);
+    expect(deleted.rowCount).toBe(1);
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  }
+}
+
+/** يرفض العناوين المخصصة، ويحصر الالتزام والتنظيف في قاعدة SQL المحلية ذات بصمة التهيئة. */
+async function withCommittedFixture(
+  run: (
+    writer: PoolClient,
+    reader: PoolClient,
+    companyId: string,
+    commit: () => Promise<void>,
+  ) => Promise<void>,
 ) {
   if (process.env.TEST_DB_URL !== undefined || !/^\d+$/.test(process.env.TEST_DB_PORT ?? "54329")) {
     throw new Error(
       "SC-005 requires the local SQL test database provisioned by scripts/test-db.sh",
     );
   }
-  await closePool();
-  const marker = await getPool().query<{ provisioned: boolean }>(
+  const pool = getPool();
+  const marker = await pool.query<{ provisioned: boolean }>(
     `select current_database() = 'postgres' and exists (
        select 1 from _sqltest.state where key = 'fingerprint' and value ~ '^[0-9a-f]{64}$'
      ) as provisioned`,
   );
   expect(marker.rows[0].provisioned).toBe(true);
 
-  const dbName = `sc005_${randomUUID().replaceAll("-", "")}`;
-  const isolatedUrl = new URL(testDbUrl());
-  isolatedUrl.pathname = `/${dbName}`;
-  await getPool().query(`create database ${dbName} template postgres`);
+  const companyId = randomUUID();
+  let testError: unknown = null;
+  let cleanupError: unknown = null;
+  const writer = await pool.connect();
   try {
-    await closePool();
-    process.env.TEST_DB_URL = isolatedUrl.href;
-    const writer = await getPool().connect();
+    const reader = await pool.connect();
+    let committed = false;
     try {
-      const reader = await getPool().connect();
+      /** يفعّل التنظيف فقط إذا أكد PostgreSQL التثبيت، لا إذا أنهى معاملة فاشلة بالتراجع. */
+      async function commit() {
+        const result = await writer.query("commit");
+        expect(result.command).toBe("COMMIT");
+        committed = true;
+      }
+
+      await writer.query("begin");
+      await run(writer, reader, companyId, commit);
+    } catch (error) {
+      testError = error;
+    } finally {
       try {
-        await run(writer, reader);
+        if (committed) await removeCommittedFixture(reader, companyId);
+        else await writer.query("rollback");
+      } catch (error) {
+        cleanupError = error;
       } finally {
         reader.release();
       }
-    } finally {
-      writer.release(true);
     }
   } finally {
-    try {
-      await closePool();
-    } finally {
-      delete process.env.TEST_DB_URL;
-      await getPool().query(`drop database ${dbName}`);
-    }
+    writer.release();
   }
+  if (testError !== null && cleanupError !== null) {
+    throw new AggregateError([testError, cleanupError], "SC-005 and fixture cleanup failed");
+  }
+  if (testError !== null) throw testError;
+  if (cleanupError !== null) throw cleanupError;
 }
 
 /** ينشئ فاتورتين مشتركتين لتصل إعادة التخصيص إلى صندوق الأحداث دون رفض تخصيص مكرر للفاتورة نفسها. */
-async function seedBatch(client: PoolClient) {
-  const company = await client.query<{ id: string }>(
-    `insert into public.companies (name_ar, name_en) values ('شركة اختبار', $1) returning id`,
-    [`SC-005 ${randomUUID()}`],
+async function seedBatch(client: PoolClient, companyId: string) {
+  await client.query(
+    "insert into public.companies (id, name_ar, name_en) values ($1, 'شركة اختبار', $2)",
+    [companyId, `SC-005 ${companyId}`],
   );
-  const companyId = company.rows[0].id;
   const contract = await seedContract(client, {
     companyId,
     startDate: "2026-01-01",
@@ -107,14 +183,13 @@ async function paymentEvents(client: PoolClient, companyId: string, paymentId?: 
 }
 
 test("SC-005: committed events visible to another connection produce one email per retained payment", async () => {
-  await withIsolatedDatabase(async (writer, reader) => {
+  await withCommittedFixture(async (writer, reader, companyId, commit) => {
     const [writerSession, readerSession] = await Promise.all([
       writer.query<{ pid: number }>("select pg_backend_pid() as pid"),
       reader.query<{ pid: number }>("select pg_backend_pid() as pid"),
     ]);
     expect(readerSession.rows[0].pid).not.toBe(writerSession.rows[0].pid);
-    await writer.query("begin");
-    const { companyId, tenantId, unitId, invoiceIds } = await seedBatch(writer);
+    const { tenantId, unitId, invoiceIds } = await seedBatch(writer, companyId);
     const [firstInvoice, secondInvoice] = invoiceIds;
     await actAsCompanyService(writer, companyId);
 
@@ -147,7 +222,7 @@ test("SC-005: committed events visible to another connection produce one email p
     }
 
     expect(await paymentEvents(reader, companyId)).toHaveLength(0);
-    await writer.query("commit");
+    await commit();
 
     const keptIds = paymentEventBatch.filter(({ undo }) => !undo).map(({ paymentId }) => paymentId);
     const payments = await reader.query<ReplayPayment>(

@@ -104,7 +104,7 @@ export async function launchBrowser(alphaSlug, betaSlug) {
         `--proxy-server=http://127.0.0.1:${denyProxy.address().port}`,
         `--proxy-bypass-list=<-loopback>;${allowedHosts.join(";")}`,
         "--disable-background-networking",
-        "--host-resolver-rules=MAP *.localhost 127.0.0.1, MAP localhost 127.0.0.1, MAP * ~NOTFOUND",
+        "--host-resolver-rules=MAP *.localhost 127.0.0.1, MAP localhost 127.0.0.1, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       ],
     });

@@ -300,12 +300,40 @@ export async function proveAnnualGeneration({ db, fixtures, betaPage, worker, st
   });
 }
 
-/** يثبت بدء طلب المزوّد للشركة الثانية خلال استيراد دفعة واحدة وإتمامه في أقل من دقيقة. */
+/** يرصد استدعاء PostgREST الذي يكتب العقود فعلًا من اتصال منفصل دون تعليق الاستيراد. */
+async function observeImportWrite(db, company, jobId, batch) {
+  const { rows } = await db.query(
+    `select j.status, a.pid, a.backend_xid::text as xid, exists (
+        select 1 from public.contracts c where c.company_id = j.company_id and starts_with(c.code, $3)
+      ) as rows_visible
+      from public.job_requests j
+      left join pg_stat_activity a on j.status = 'running'
+        and a.datname = current_database() and a.usename = 'authenticator'
+        and a.state = 'active' and a.backend_xid is not null
+        and strpos(a.query, 'bulk_import_phase6') > 0
+        and exists (
+          select 1 from pg_locks l where l.pid = a.pid and l.locktype = 'relation'
+            and l.relation = 'public.contracts'::regclass and l.mode = 'RowExclusiveLock' and l.granted
+        )
+      where j.company_id = $1 and j.id = $2`,
+    [company.companyId, jobId, batch.prefix],
+  );
+  check(rows.length === 1);
+  const [row] = rows;
+  check(!row.rows_visible && !["succeeded", "failed", "skipped"].includes(row.status));
+  return row.xid ? row : null;
+}
+
+/** يتحقق من حجز الإشعار أثناء معاملة الاستيراد ثم يقيس التسليم ويعدّ العقود بصورة مستقلة. */
 export async function proveFairness({ db, fixtures, fake, worker, step }) {
   const { alpha, beta, batch, fairnessEmail, fairnessNotice } = fixtures;
   let job;
+  let importWrite;
   let trigger;
-  await step("SC-006_OVERLAP", async () => {
+  let overlappedWrite;
+  let elapsed;
+  let persisted;
+  await step("SC-006_IMPORT_ENQUEUE", async () => {
     job = await enqueueForCompany(
       db,
       alpha,
@@ -313,59 +341,74 @@ export async function proveFairness({ db, fixtures, fake, worker, step }) {
       { uploadId: batch.id },
       `import.run:${batch.id}`,
     );
-    await poll(
+    check(job?.id);
+  });
+  if (!job?.id) return;
+
+  await step("SC-006_IMPORT_ACTIVE", async () => {
+    importWrite = await poll(
       async () => {
         worker.checkRunning();
-        const {
-          rows: [row],
-        } = await db.query(
-          `select j.status, exists (
-          select 1 from public.import_batches b where b.company_id = j.company_id and b.id = $3
-        ) as staged from public.job_requests j where j.company_id = $1 and j.id = $2`,
-          [alpha.companyId, job.id, batch.id],
-        );
-        check(!["succeeded", "failed", "skipped"].includes(row?.status));
-        return row?.status === "running" && !row.staged;
+        return observeImportWrite(db, alpha, job.id, batch);
       },
       { timeout: 30_000, interval: 10 },
     );
-    trigger = await enqueueForCompany(
-      db,
-      beta,
-      "notification.dispatch",
-      { notificationId: fairnessNotice.id },
-      `notification.dispatch:${fairnessNotice.id}`,
-    );
   });
-  await step("SC-006_DELIVERY", async () => {
-    check(job && trigger);
-    const deadline = trigger.triggered_at.getTime() + 60_000;
-    const notice = await poll(
-      async () => {
-        worker.checkRunning();
-        const {
-          rows: [row],
-        } = await db.query(
-          `select channel, state, sent_at, provider_message_id
-        from public.notifications where company_id = $1 and id = $2`,
-          [beta.companyId, fairnessNotice.id],
+  if (importWrite) {
+    await step("SC-006_NOTIFICATION_ENQUEUE", async () => {
+      trigger = await enqueueForCompany(
+        db,
+        beta,
+        "notification.dispatch",
+        { notificationId: fairnessNotice.id },
+        `notification.dispatch:${fairnessNotice.id}`,
+      );
+      check(trigger?.id);
+    });
+    if (trigger?.id) {
+      await step("SC-006_OVERLAP", async () => {
+        // حجز الإشعار تم تثبيته؛ يجب ألا تكون عقود الدفعة مرئية الآن وأن تظل معاملة الإدخال نفسها نشطة.
+        const after = await observeImportWrite(db, alpha, job.id, batch);
+        check(after?.pid === importWrite.pid && after?.xid === importWrite.xid);
+        overlappedWrite = after;
+      });
+      await step("SC-006_DELIVERY", async () => {
+        const deadline = trigger.triggered_at.getTime() + 60_000;
+        const notice = await poll(
+          async () => {
+            worker.checkRunning();
+            const {
+              rows: [row],
+            } = await db.query(
+              `select channel, state, sent_at, provider_message_id
+              from public.notifications where company_id = $1 and id = $2`,
+              [beta.companyId, fairnessNotice.id],
+            );
+            check(!["failed", "needs_review", "skipped", "cancelled"].includes(row?.state));
+            return row?.state === "sent" && row;
+          },
+          { timeout: Math.max(0, deadline - Date.now()), interval: 40 },
         );
-        check(!["failed", "needs_review", "skipped", "cancelled"].includes(row?.state));
-        return row?.state === "sent" && row;
-      },
-      { timeout: Math.max(0, deadline - Date.now()), interval: 40 },
-    );
-    const [delivery] = proveDelivery(notice, fake.events, fairnessEmail, "email", 10_000);
-    const elapsed = notice.sent_at.getTime() - trigger.triggered_at.getTime();
-    check(elapsed >= 0 && elapsed < 60_000);
+        const [delivery] = proveDelivery(notice, fake.events, fairnessEmail, "email", 10_000);
+        const deliveryMs = notice.sent_at.getTime() - trigger.triggered_at.getTime();
+        check(
+          delivery.startedAt >= trigger.triggered_at.getTime() &&
+            deliveryMs >= 0 &&
+            deliveryMs < 60_000,
+        );
+        elapsed = deliveryMs;
+      });
+    }
+  }
+
+  await step("SC-006_IMPORT_RESULT", async () => {
     const imported = await poll(
       async () => {
         worker.checkRunning();
         const {
           rows: [row],
         } = await db.query(
-          `select status, finished_at, result from public.job_requests
-        where company_id = $1 and id = $2`,
+          `select status, result from public.job_requests where company_id = $1 and id = $2`,
           [alpha.companyId, job.id],
         );
         check(row?.status !== "failed" && row?.status !== "skipped");
@@ -373,24 +416,31 @@ export async function proveFairness({ db, fixtures, fake, worker, step }) {
       },
       { timeout: 180_000 },
     );
-    check(
-      trigger.triggered_at.getTime() <= delivery.startedAt &&
-        delivery.startedAt < imported.finished_at.getTime(),
-    );
     const {
-      rows: [persisted],
+      rows: [counts],
     } = await db.query(
-      `select count(*)::integer as count from public.contracts
-      where company_id = $1 and starts_with(code, $2)`,
-      [alpha.companyId, batch.prefix],
+      `select count(*)::integer as count,
+        count(*) filter (where xmin::text = $3)::integer as observed_xid_count
+        from public.contracts where company_id = $1 and starts_with(code, $2)`,
+      [alpha.companyId, batch.prefix, overlappedWrite?.xid ?? null],
     );
     check(
       imported.result?.inserted === importCount &&
         imported.result.errors?.length === 0 &&
-        persisted.count === importCount,
+        counts.count === importCount,
     );
-    console.log(
-      `P3 SC-006 batches=1 imported=${persisted.count} provider_started_during_import=1 delivery_ms=${elapsed}`,
-    );
+    persisted = counts;
   });
+
+  if (overlappedWrite && persisted) {
+    await step("SC-006_OVERLAP_ATTRIBUTION", async () => {
+      // يربط xmin العقود المثبّتة بمعاملة PostgREST التي رُصدت، لا بمجرد طلب استيراد متزامن.
+      check(persisted.observed_xid_count === importCount);
+      if (elapsed !== undefined) {
+        console.log(
+          `P3 SC-006 batches=1 imported=${persisted.count} notification_enqueued_during_import=1 delivery_ms=${elapsed}`,
+        );
+      }
+    });
+  }
 }

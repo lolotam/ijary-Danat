@@ -57,13 +57,13 @@ prepare_tools() {
     if [[ -e $file || -L $file ]]; then return 1; fi
   done
   [[ $(node -p 'process.versions.node.split(".")[0]') == 24 ]]
-  CHROME_BIN=$(command -v google-chrome || command -v google-chrome-stable)
-  [[ $CHROME_BIN == /* && -x $CHROME_BIN ]]
+  CHROME_BIN="$PWD/scripts/phase3/ci-chrome.sh"
+  "$CHROME_BIN" --version
   export CHROME_BIN CHROMIUM_PATH="$CHROME_BIN" PHASE3_MODULES="$scratch/playwright"
   export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
   # يملك كل فحص المنافذ الثابتة وحده؛ لا نحاول تحرير منفذ تشغله خدمة أخرى.
   local listeners
-  listeners=$(ss -H -ltn '( sport = :8080 or sport = :54321 or sport = :54322 or sport = :56380 or sport = :18081 )')
+  listeners=$(ss -H -ltn '( sport = :8080 or sport = :54321 or sport = :54322 or sport = :56380 or sport = :18081 or sport = :18082 )')
   [[ -z $listeners ]]
 }
 
@@ -114,7 +114,10 @@ configure_compose() {
 # يتأكد من نجاح الاستجابة الفعلية قبل الانتقال، دون اتباع التحويلات أو قراءة جسم الرد.
 ready_http() {
   local status
+  last_http_status=000
   status=$(curl --silent --max-time 3 --noproxy '*' --output /dev/null --write-out '%{http_code}' "$@") || return
+  [[ $status =~ ^[0-9]{3}$ ]] || return 1
+  last_http_status=$status
   [[ $status == 200 ]]
 }
 
@@ -210,8 +213,15 @@ stage='تشغيل Nitro على loopback'
 HOST=127.0.0.1 PORT=8080 NODE_ENV=production \
   bun --preload ./scripts/phase3/ci-app-network.mjs .output/server/index.mjs &
 app_pid=$!
-phase 'جاهزية تطبيق المنصة' wait_ready ready_http \
-  --resolve admin.localhost:8080:127.0.0.1 http://admin.localhost:8080/platform/login
+stage='جاهزية تطبيق المنصة'
+printf 'P3 START: %s\n' "$stage" >&3
+if ! wait_ready ready_http \
+  --resolve admin.localhost:8080:127.0.0.1 http://admin.localhost:8080/platform/login; then
+  printf 'P3 FAIL: آخر رمز HTTP لجاهزية المنصة: %s (000 يعني عدم الحصول على استجابة)\n' \
+    "$last_http_status" >&3
+  exit 1
+fi
+printf 'P3 OK: %s\n' "$stage" >&3
 
 stage='نتيجة رحلتي القبول'
 failed=0

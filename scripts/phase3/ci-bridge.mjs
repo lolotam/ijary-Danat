@@ -25,3 +25,6 @@ function relay(localPort, host, port) {
 relay(54322, db, 5432);
 relay(54321, kong, 8000);
 relay(56380, redis, 6379);
+
+// منفذ وكيل PDF يرفض الاتصال نفسه ولا يقرأ الطلب أو يفتح أي اتصال آخر.
+createServer((client) => client.destroy()).listen(18082, "127.0.0.1");

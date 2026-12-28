@@ -12,6 +12,7 @@ import {
   assertPlatformEndpoint,
   configValue,
   DELIVERY_INDETERMINATE,
+  PROVIDER_TIMEOUT_MS,
   requiredEnv,
   toInternationalDigits,
 } from "@/lib/providers/types";
@@ -60,9 +61,8 @@ export function resolveEvolutionCredentials(config: Json): { apiBase: string; ap
 /**
  * يبني عميل Evolution من إعداد المزوّد؛ نقطة تجميع واحدة للاعتماديات.
  *
- * `timeoutMs` exists for callers whose work is decoration rather than
- * delivery — the avatar backfill would rather give up in seconds than hold a
- * connection for the default ten.
+ * تتيح `timeoutMs` انتظار ردّ الإرسال البطيء دون إطالة مهلة استعلام حالة الاتصال،
+ * كما تتيح تقصير انتظار الطلبات غير الضرورية للتسليم، مثل جلب صور الحسابات.
  */
 export function evolutionClientFromConfig(
   config: Json,
@@ -204,7 +204,8 @@ export async function sendWithEvolution(
   fetcher?: Fetcher,
   pace: () => Promise<void> = evolutionLocalPacer(instanceName),
 ): Promise<ProviderResult & { partIds: string[] }> {
-  const client = evolutionClientFromConfig(message.config, fetcher);
+  const statusClient = evolutionClientFromConfig(message.config, fetcher);
+  const sendClient = evolutionClientFromConfig(message.config, fetcher, PROVIDER_TIMEOUT_MS);
   const number = toInternationalDigits(message.to);
   const body = (message.body ?? "").trim();
   const media = message.media ?? [];
@@ -221,7 +222,7 @@ export async function sendWithEvolution(
       const raw = await send();
       partIds.push(messageIdFrom(raw) ?? `evo_${crypto.randomUUID()}`);
     } catch (error) {
-      const classified = await classifySendFailure(error, client, instanceName);
+      const classified = await classifySendFailure(error, statusClient, instanceName);
       if (partIds.length > 0) {
         throw new EvolutionProviderError(
           `Evolution delivered ${partIds.length} of ${totalParts} message parts before failing: ${classified.message}`,
@@ -234,13 +235,13 @@ export async function sendWithEvolution(
   };
 
   if (body) {
-    await sendPart(() => client.sendText(instanceName, { number, text: body }));
+    await sendPart(() => sendClient.sendText(instanceName, { number, text: body }));
   }
   for (const item of media) {
     await sendPart(() =>
       // No caption: the body already went out as its own text part, and a
       // caption would make the tenant read the same receipt summary twice.
-      client.sendMedia(instanceName, {
+      sendClient.sendMedia(instanceName, {
         number,
         mediatype: item.mediatype,
         media: item.base64,

@@ -31,6 +31,7 @@ import { PASSWORD_WRITE_BUSY } from "@/auth/passwordWriteCodes";
 import { RESET_CLEANUP_FAILED } from "@/auth/passwordWriteCodes";
 import { updateAppUser } from "@/fns/updateAppUser";
 import { extractErrorMessage } from "@/lib/extractErrorMessage";
+import { supportSessionRefusalMessage } from "@/lib/supportSessionRefusalMessage";
 import { describeUserError } from "@/lib/userConflicts";
 import { shouldSendTenantIds } from "@/lib/tenantAssignments";
 import { MANAGERIAL_ROLES } from "@/components/admin/users/userRoles";
@@ -224,7 +225,9 @@ export function EditUserDialog({
       // A recovery of the same account in flight refuses the password write.
       const message = extractErrorMessage(err);
       toast.error(
-        message === PASSWORD_WRITE_BUSY ? t("passwordReset.busy") : describeUserError(message, t),
+        message === PASSWORD_WRITE_BUSY
+          ? t("passwordReset.busy")
+          : (supportSessionRefusalMessage(err, t) ?? describeUserError(message, t)),
       );
     } finally {
       setPending(false);

@@ -51,5 +51,7 @@ export const supportSession: Record<string, string> = {
   "supportSession.error.TARGET_USER_NOT_IN_COMPANY":
     "That account does not belong to this company.",
   "supportSession.error.SUPPORT_SESSION_NOT_FOUND": "The support session does not exist.",
+  "supportSession.error.SUPPORT_SESSION_FORBIDDEN":
+    "This action is not available during a support session.",
   "supportSession.error.COMPANY_SUSPENDED": "This company account is suspended.",
 };

@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
 import { z } from "zod";
 
 import { companyOrigin } from "@/company/companyUrl.server";
@@ -124,14 +125,30 @@ export function supportSessionErrorMessage(t: (key: string) => string, cause: un
   return translated && translated !== key ? translated : t("supportSession.platform.error.generic");
 }
 
+/** يستبقي منفذ التطوير المحلي فقط، فوجهة رمز الدخول تُحسم من الشركة لا من الطلب. */
+function localSupportPortSuffix(request: Request): string {
+  const forwardedHost =
+    process.env.TRUST_FORWARDED_HOST === "true"
+      ? request.headers.get("x-forwarded-host")?.trim()
+      : undefined;
+  const host = forwardedHost
+    ? forwardedHost.split(",", 1)[0]?.trim()
+    : request.headers.get("host")?.trim() || new URL(request.url).host;
+  const port = Number(/^(?:[a-z\d-]+\.)*localhost:(\d{1,5})$/i.exec(host ?? "")?.[1]);
+  return port >= 1 && port <= 65535 ? `:${port}` : "";
+}
+
 /** يبدأ جلسة دعم ويبني رابط الدخول الذي يُعرض مرة واحدة. */
 const startSupportSessionFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseServerInput(startSupportSessionSchema, data))
   .handler(async ({ data }) => {
     const started = await platformStartSupportSession(data);
+    const portSuffix = started.companyHost.endsWith(".localhost")
+      ? localSupportPortSuffix(getRequest())
+      : "";
     return {
       ...started,
-      link: supportSessionLink(companyOrigin(started.companyHost), started.token),
+      link: supportSessionLink(`${companyOrigin(started.companyHost)}${portSuffix}`, started.token),
     };
   });
 

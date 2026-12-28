@@ -214,7 +214,7 @@ function routeComponent(mod: { Route: unknown }): ComponentType {
 }
 
 const en = dictionaries.en;
-const roots: Array<{ root: Root; container: HTMLDivElement }> = [];
+const roots: Array<{ root: Root; container: HTMLDivElement; render: () => void }> = [];
 
 /**
  * يبني حالة الصلاحيات المعلّقة دون اتصال (`isPending: true, isLoading: false`).
@@ -241,16 +241,20 @@ function mountRoute(Component: ComponentType): HTMLDivElement {
   document.body.appendChild(container);
   const root = createRoot(container);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  act(() => {
-    root.render(
-      <QueryClientProvider client={client}>
-        <I18nProvider>
-          <Component />
-        </I18nProvider>
-      </QueryClientProvider>,
-    );
-  });
-  roots.push({ root, container });
+  /** يعيد الرسم مع المزوّدات نفسها حتى تبقى حالة التبويب بين التحديثات. */
+  const render = () => {
+    act(() => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <I18nProvider>
+            <Component />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+  };
+  render();
+  roots.push({ root, container, render });
   return container;
 }
 
@@ -352,6 +356,25 @@ describe("settings & audit permission gates while pending offline (Issue #28)", 
     expectAllDisabled(mocks.usersWithRolesEnabled);
     expectAllDisabled(mocks.allTenantUsersEnabled);
     expectAllDisabled(mocks.userTenantsEnabled);
+  });
+
+  it("disables the open renters tab query when permissions become pending again (Issue #41)", () => {
+    mocks.permissions = pendingPermissions({ isPending: false, can: () => true });
+    const container = mountRoute(routeComponent(usersRoute));
+    const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      (element) => element.textContent === en["users.tab.tenants"],
+    );
+    if (!tab) throw new Error("tenants tab trigger not found");
+    act(() => tab.focus());
+
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(mocks.allTenantUsersEnabled.at(-1)).toBe(true);
+
+    mocks.allTenantUsersEnabled.length = 0;
+    mocks.permissions.isPending = true;
+    roots.at(-1)!.render();
+
+    expectAllDisabled(mocks.allTenantUsersEnabled);
   });
 });
 

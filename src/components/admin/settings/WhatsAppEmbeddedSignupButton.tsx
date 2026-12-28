@@ -9,6 +9,7 @@ import {
 } from "@/fns/whatsappSettings";
 import { useI18n } from "@/i18n/provider";
 import { supabase } from "@/integrations/supabase/client";
+import { supportSessionRefusalMessage } from "@/lib/supportSessionRefusalMessage";
 import { describeError } from "@/lib/toastError";
 import type { EmbeddedSignupPublicConfig } from "@/whatsapp/embeddedSignup";
 
@@ -290,7 +291,7 @@ export function WhatsAppEmbeddedSignupButton({
         toast.error(t("whatsappSettings.embeddedSignupCancelledToast"));
         return;
       }
-      const message = describeError(error);
+      const message = supportSessionRefusalMessage(error, t) ?? describeError(error);
       toast.error(
         message?.includes("NUMBER_IN_USE")
           ? t("whatsappSettings.embeddedSignupNumberInUseToast")

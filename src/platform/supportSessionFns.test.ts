@@ -33,6 +33,7 @@ vi.mock("@tanstack/react-start", () => {
   return { createServerFn: vi.fn().mockImplementation(() => makeFn()) };
 });
 
+vi.mock("@supabase/supabase-js", () => ({ createClient: mocks.createClient }));
 vi.mock("@tanstack/react-start/server", () => ({ getRequest: mocks.getRequest }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: { auth: { getSession: mocks.getSession } },
@@ -49,6 +50,7 @@ import {
   acceptSupportSessionToken,
   endSupportSessionFromPanel,
   readSupportSessionContext,
+  startPlatformSupportSession,
 } from "@/platform/supportSessionFns";
 
 const ADMIN_ID = "11111111-1111-4111-8111-111111111111";
@@ -175,9 +177,47 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.SUPABASE_JWT_SECRET;
+  vi.unstubAllEnvs();
 });
 
 describe("support session link", () => {
+  it.each([
+    ["localhost", "http://admin.localhost:8080", "http://acme.localhost:8080"],
+    ["ijary.app", "https://admin.ijary.app:8443", "https://acme.ijary.app"],
+  ])("starts a session and links to the company on %s (T207)", async (root, caller, expected) => {
+    vi.stubEnv("PLATFORM_ROOT_HOST", root);
+    vi.stubEnv("PLATFORM_ADMIN_HOST", `admin.${root}`);
+    vi.stubEnv("SUPABASE_URL", "https://supabase.example.test");
+    vi.stubEnv("SUPABASE_PUBLISHABLE_KEY", "test-publishable-key");
+    mocks.createClient.mockReturnValue({ rpc: vi.fn().mockResolvedValue({ data: true }) });
+    const callerToken = await new SignJWT({ sub: ADMIN_ID, aal: "aal2" })
+      .setProtectedHeader({ alg: "HS256" })
+      .sign(new TextEncoder().encode(TEST_JWT_SECRET));
+    mocks.getSession.mockResolvedValue({ data: { session: { access_token: callerToken } } });
+    mocks.getRequest.mockReturnValue(
+      new Request(`${caller}/platform/support`, {
+        headers: { Host: new URL(caller).host, Authorization: `Bearer ${callerToken}` },
+      }),
+    );
+    installFakeDb({
+      "companies:select": { data: { id: COMPANY_ID, slug: "acme", status: "active" } },
+      "profiles:select": { data: { id: TARGET_USER_ID, company_id: COMPANY_ID, is_active: true } },
+      "impersonation_sessions:insert": { data: openSessionRow() },
+    });
+
+    const result = await startPlatformSupportSession({
+      companyId: COMPANY_ID,
+      targetUserId: TARGET_USER_ID,
+      reason: "Check the invoices",
+    });
+
+    const link = new URL(result.link);
+    expect(link.origin).toBe(expected);
+    expect(link.pathname).toBe("/support-session");
+    expect(link.search).toBe("");
+    expect(link.hash).toBe(`#token=${encodeURIComponent(result.token)}`);
+  });
+
   it("keeps the token in the fragment instead of the query string", () => {
     const link = supportSessionLink("https://acme.ijary.app", "tok en");
 

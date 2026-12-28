@@ -4,7 +4,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { guardModuleRoute } from "@/company/requireModule";
 import { FilePlus2, PieChart, ShieldCheck, TrendingUp, Undo2, Wallet } from "lucide-react";
 
-import { ModuleHeader, Pager, TableState } from "@/components/admin/Phase2Ui";
+import { ModuleHeader, Pager, PageSizeSelect, TableState } from "@/components/admin/Phase2Ui";
 import { SummaryCards } from "@/components/admin/SummaryCards";
 import { VibrantKpiCard } from "@/components/shared/dashboardCards";
 import {
@@ -195,6 +195,7 @@ function FullPaymentsPanel() {
       ? activeCount
       : null;
   const showBackToFirstPage = !loading && payments.isError && page > 1;
+  const showPageSizeWithoutCount = !loading && payments.isError && activeCount === null;
   const {
     sort,
     toggle,
@@ -288,6 +289,11 @@ function FullPaymentsPanel() {
               <Button variant="outline" size="sm" onClick={returnToFirstPage}>
                 {t("common.backToFirstPage")}
               </Button>
+            </div>
+          )}
+          {showPageSizeWithoutCount && (
+            <div className="border-t px-4 py-3">
+              <PageSizeSelect pageSize={pageSize} setPageSize={setPageSize} setPage={setPage} />
             </div>
           )}
           {pagerCount !== null && (

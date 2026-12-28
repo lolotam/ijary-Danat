@@ -9,8 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LOCALE_STORAGE_KEY } from "@/i18n/dictionary";
-import { gatewaySettingsUi } from "@/i18n/locales/ar/gatewaySettingsUi";
+import { dictionaries, LOCALE_STORAGE_KEY, type Locale } from "@/i18n/dictionary";
 import { I18nProvider } from "@/i18n/provider";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -22,7 +21,10 @@ const mocks = vi.hoisted(() => ({
   gatewayActivate: vi.fn(),
   gatewayDeactivate: vi.fn(),
   gatewayConnectionIds: vi.fn(),
+  toastError: vi.fn(),
 }));
+
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError, success: vi.fn() } }));
 
 // Server functions are the browser's transport boundary; React Query, the
 // translation provider and the UI primitives stay real.
@@ -68,8 +70,8 @@ let root: Root;
 let queryClient: QueryClient;
 
 /** يركّب البطاقة داخل مزوّد ترجمة ومزوّد React Query حقيقيين. */
-function mount(): void {
-  localStorage.setItem(LOCALE_STORAGE_KEY, "ar");
+function mount(locale: Locale = "ar"): void {
+  localStorage.setItem(LOCALE_STORAGE_KEY, locale);
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -96,9 +98,9 @@ async function flush(): Promise<void> {
   });
 }
 
-/** يبحث عن زرّ بنصّه العربي المترجم من مفتاح الترجمة ويضغطه. */
-function clickButton(key: string): void {
-  const label = gatewaySettingsUi[key];
+/** ينقر الزر حسب لغته المعروضة حتى لا يعتمد الاختبار على تركيب البطاقة. */
+function clickButton(key: string, locale: Locale = "ar"): void {
+  const label = dictionaries[locale][key];
   const button = [...document.querySelectorAll("button")].find(
     (candidate) => candidate.textContent?.trim() === label,
   );
@@ -127,6 +129,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   queryClient.clear();
+  localStorage.removeItem(LOCALE_STORAGE_KEY);
 });
 
 describe("PaymentGatewayCard", () => {
@@ -154,6 +157,32 @@ describe("PaymentGatewayCard", () => {
 
     expect(mocks.gatewayActivate).toHaveBeenCalledWith({ data: { provider: "myfatoorah" } });
   });
+
+  it.each([
+    ["ar", /جلسة الدعم/],
+    ["en", /support session/i],
+  ] as const)(
+    "shows the support restriction in the card and the toast (%s, T208)",
+    async (locale, message) => {
+      const code = "SUPPORT_SESSION_FORBIDDEN";
+      mocks.gatewayActivate.mockRejectedValueOnce(new Error(code));
+      mount(locale);
+      await flush();
+
+      clickButton("gatewaySettingsUi.activate", locale);
+      await flush();
+      clickButton("gatewaySettingsUi.confirm", locale);
+      await flush();
+
+      expect(container.textContent).toMatch(message);
+      expect(container.textContent).not.toContain(code);
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        dictionaries[locale]["gatewaySettingsUi.actionError"],
+        expect.objectContaining({ description: expect.stringMatching(message) }),
+      );
+      expect(JSON.stringify(mocks.toastError.mock.calls)).not.toContain(code);
+    },
+  );
 
   it("shows the server's one-active-gateway refusal instead of hiding it", async () => {
     mocks.gatewayActivate.mockRejectedValueOnce(

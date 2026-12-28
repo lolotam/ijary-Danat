@@ -131,21 +131,6 @@ vi.mock("@/components/admin/PaymentSidePanels", () => ({
   RefundsPanel: () => null,
 }));
 vi.mock("@/components/admin/PaymentDocumentPrint", () => ({ PaymentDocumentPrint: () => null }));
-vi.mock("@/components/admin/PaymentFiltersBar", () => ({
-  PaymentFiltersBar: ({
-    search,
-    onSearchChange,
-  }: {
-    search: string;
-    onSearchChange: (next: string) => void;
-  }) => (
-    <input
-      aria-label="search-payments"
-      value={search}
-      onChange={(event) => onSearchChange(event.target.value)}
-    />
-  ),
-}));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
 const { Route } = await import("@/routes/admin.payments");
@@ -250,7 +235,9 @@ function pageTwoFetchCount(): number {
 
 /** يكتب نصاً في حقل البحث بطريقة يلتقطها React عبر مُعدِّل القيمة الأصلي. */
 async function typeSearch(value: string): Promise<void> {
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="search-payments"]');
+  const input = document.querySelector<HTMLInputElement>(
+    `input[placeholder="${en["payments.search"]}"]`,
+  );
   if (!input) throw new Error("no search input");
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   await act(async () => {
@@ -493,5 +480,63 @@ describe("admin.payments paging shrink and error handling", () => {
     await selectPageSize(10);
     expect(container.textContent).toContain("PAY-001");
     expect(container.textContent).toContain("1 / 2");
+  });
+
+  it("keeps size and retry controls without pagination when a new search at size 100 fails (Issue #42)", async () => {
+    const search = "PAY-999";
+    supabaseMocks.handlePayments = (req) => {
+      if (!req.orClause?.includes(search)) {
+        return {
+          data:
+            req.to === 99
+              ? [...initialPageOneRows(), makePayment(11, "PAY-011")]
+              : initialPageOneRows(),
+          error: null,
+          count: 11,
+          status: 200,
+        };
+      }
+      if (req.to === 99) {
+        return {
+          data: null,
+          error: { code: "500", message: "db error" },
+          count: null,
+          status: 500,
+        };
+      }
+      return { data: [makePayment(999, search)], error: null, count: 1, status: 200 };
+    };
+
+    await mount();
+    await selectPageSize(100);
+    expect(container.textContent).toContain("PAY-011");
+    expect(container.textContent).toContain("1 / 1");
+
+    await typeSearch(search);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1150));
+    });
+    await flush();
+
+    const failedRequest = supabaseMocks.requests.at(-1);
+    expect(failedRequest).toMatchObject({ from: 0, to: 99, head: false });
+    expect(failedRequest?.orClause).toContain(search);
+    expect(container.textContent).toContain(en["common.error"]);
+    expect(container.textContent).not.toContain("PAY-011");
+    expect(container.textContent).not.toMatch(/\b\d+\s*\/\s*\d+\b/);
+
+    const requestCount = supabaseMocks.requests.length;
+    await clickButton(en["common.retry"]);
+    expect(supabaseMocks.requests.slice(requestCount)).toEqual([failedRequest]);
+    expect(container.textContent).toContain(en["common.error"]);
+
+    expect(document.querySelector(`[aria-label="${en["common.perPage"]}"]`)?.textContent).toBe(
+      "100",
+    );
+    await selectPageSize(10);
+    expect(supabaseMocks.requests.at(-1)).toEqual({ ...failedRequest, to: 9 });
+    expect(container.textContent).toContain(search);
+    expect(container.textContent).toContain("1 / 1");
+    expect(container.textContent).not.toContain(en["common.error"]);
   });
 });

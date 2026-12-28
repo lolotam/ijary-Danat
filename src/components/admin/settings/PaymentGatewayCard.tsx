@@ -32,6 +32,7 @@ import { GATEWAY_PROVIDERS, type GatewayProvider } from "@/gateways/types";
 import { useIntegrationVisibility } from "@/hooks/useIntegrationVisibility";
 import { useI18n } from "@/i18n/provider";
 import { integrationKeyForGateway } from "@/lib/integrationCatalog";
+import { supportSessionRefusalMessage } from "@/lib/supportSessionRefusalMessage";
 import { describeError } from "@/lib/toastError";
 
 /*
@@ -398,6 +399,14 @@ export function PaymentGatewayCard() {
     void queryClient.invalidateQueries({ queryKey: GATEWAY_IDS_QUERY_KEY });
   }
 
+  /** يوحّد عرض رفض التفعيل والإيقاف في البطاقة والتنبيه من دون تغيير رسائل الأعطال الأخرى. */
+  function recordActivationError(cause: unknown, provider: GatewayProvider) {
+    const title = t("gatewaySettingsUi.actionError");
+    const refusal = supportSessionRefusalMessage(cause, t);
+    recordError(provider, refusal ?? failureMessage(cause, title));
+    toast.error(title, { description: refusal ?? describeError(cause) });
+  }
+
   const saveCredentials = useMutation({
     mutationFn: (input: SaveGatewayInput) =>
       gatewaySaveCredentials({
@@ -414,11 +423,15 @@ export function PaymentGatewayCard() {
       refreshConnections();
     },
     onError: (cause, input) => {
-      const message = isLiveNotAllowed(cause)
-        ? t("gatewaySettingsUi.liveNotAllowed")
-        : failureMessage(cause, t("gatewaySettingsUi.saveError"));
+      const title = t("gatewaySettingsUi.saveError");
+      const refusal = supportSessionRefusalMessage(cause, t);
+      const message =
+        refusal ??
+        (isLiveNotAllowed(cause)
+          ? t("gatewaySettingsUi.liveNotAllowed")
+          : failureMessage(cause, title));
       recordError(input.provider, message);
-      toast.error(t("gatewaySettingsUi.saveError"), { description: describeError(cause) });
+      toast.error(title, { description: refusal ?? describeError(cause) });
     },
   });
 
@@ -430,7 +443,11 @@ export function PaymentGatewayCard() {
       refreshConnections();
     },
     onError: (cause, provider) => {
-      recordError(provider, failureMessage(cause, t("gatewaySettingsUi.testFailed")));
+      recordError(
+        provider,
+        supportSessionRefusalMessage(cause, t) ??
+          failureMessage(cause, t("gatewaySettingsUi.testFailed")),
+      );
     },
   });
 
@@ -441,11 +458,7 @@ export function PaymentGatewayCard() {
       recordError(provider, null);
       refreshConnections();
     },
-    onError: (cause, provider) => {
-      const message = failureMessage(cause, t("gatewaySettingsUi.actionError"));
-      recordError(provider, message);
-      toast.error(t("gatewaySettingsUi.actionError"), { description: describeError(cause) });
-    },
+    onError: recordActivationError,
   });
 
   const deactivateMutation = useMutation({
@@ -455,11 +468,7 @@ export function PaymentGatewayCard() {
       recordError(provider, null);
       refreshConnections();
     },
-    onError: (cause, provider) => {
-      const message = failureMessage(cause, t("gatewaySettingsUi.actionError"));
-      recordError(provider, message);
-      toast.error(t("gatewaySettingsUi.actionError"), { description: describeError(cause) });
-    },
+    onError: recordActivationError,
   });
 
   const busy =

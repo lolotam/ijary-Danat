@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 
+import { dictionaries } from "@/i18n/dictionary";
 import {
   catalogueLabelFor,
   mapCatalogueOptions,
@@ -110,6 +111,24 @@ describe("catalogueLabelFor — the display side of the same catalogue", () => {
     // catalogue is empty for one render while it loads. The seeds must survive.
     expect(labelFor([], "en", "apartment")).toBe("Apartment (dictionary)");
   });
+
+  test.each([
+    ["ar", "مجمع"],
+    ["en", "Compound"],
+  ] as const)(
+    "shows the dictionary label for compound without a catalogue row (%s, T209)",
+    (locale, expected) => {
+      expect(
+        catalogueLabelFor({
+          items: [],
+          locale,
+          value: "compound",
+          translate: (key) => dictionaries[locale][key] ?? key,
+          translatePrefix: "propertyType",
+        }),
+      ).toBe(expected);
+    },
+  );
 
   test("never renders the raw dictionary key", () => {
     // The reported bug, asserted directly: no catalogue row and no dictionary

@@ -89,6 +89,44 @@ const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
 export const LOG_PAGE_SIZE_OPTIONS = [25, 50, 100, 200] as const;
 
 /**
+ * يعرض محدد حجم الصفحة دون الاعتماد على معرفة العدد الإجمالي.
+ * يعود إلى الصفحة الأولى لأن رقم الصفحة السابق قد يقع خارج النطاق بعد تغيير الحجم.
+ */
+export function PageSizeSelect({
+  pageSize,
+  setPageSize,
+  setPage,
+  pageSizeOptions = PAGE_SIZE_OPTIONS,
+}: {
+  pageSize: number;
+  setPageSize: (pageSize: number) => void;
+  setPage: (page: number) => void;
+  pageSizeOptions?: readonly number[];
+}) {
+  const { t } = useI18n();
+  return (
+    <Select
+      value={String(pageSize)}
+      onValueChange={(size) => {
+        setPageSize(Number(size));
+        setPage(1);
+      }}
+    >
+      <SelectTrigger className="h-8 w-[5.5rem]" aria-label={t("common.perPage")}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {pageSizeOptions.map((size) => (
+          <SelectItem key={size} value={String(size)}>
+            {size}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/**
  * ترقيم الصفحات، مع مُحدِّد اختياري لعدد السجلات المعروضة.
  *
  * `setPageSize` is optional so the pages that have not asked for a size selector
@@ -118,25 +156,12 @@ export function Pager({
           {page} / {lastPage}
         </span>
         {setPageSize && (
-          <Select
-            value={String(pageSize)}
-            onValueChange={(value) => {
-              setPageSize(Number(value));
-              // Page 4 of a 10-row list is past the end of a 100-row one.
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="h-8 w-[5.5rem]" aria-label={t("common.perPage")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {pageSizeOptions.map((size) => (
-                <SelectItem key={size} value={String(size)}>
-                  {size}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <PageSizeSelect
+            pageSize={pageSize}
+            setPageSize={setPageSize}
+            setPage={setPage}
+            pageSizeOptions={pageSizeOptions}
+          />
         )}
       </div>
       <div className="flex gap-2">

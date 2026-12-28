@@ -47,5 +47,6 @@ export const supportSession: Record<string, string> = {
   "supportSession.error.NO_CALLER_SESSION": "انتهت الجلسة. سجّل الدخول من جديد.",
   "supportSession.error.TARGET_USER_NOT_IN_COMPANY": "الحساب المختار لا ينتمي إلى هذه الشركة.",
   "supportSession.error.SUPPORT_SESSION_NOT_FOUND": "جلسة الدعم غير موجودة.",
+  "supportSession.error.SUPPORT_SESSION_FORBIDDEN": "لا يمكن تنفيذ هذا الإجراء أثناء جلسة الدعم.",
   "supportSession.error.COMPANY_SUSPENDED": "حساب الشركة موقوف حالياً.",
 };

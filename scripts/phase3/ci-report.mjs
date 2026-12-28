@@ -1,5 +1,7 @@
 import { createInterface } from "node:readline";
 
+import { importRpcDiagnosticCodes } from "./worker-import-diagnostics.mjs";
+
 const requiredEvidence = new Map([
   [
     "auth",
@@ -71,11 +73,13 @@ const safeCodes = new Map([
       "INVOICE_SEND_ACTION",
       "INVOICE_SEND_DIALOG",
       "INVOICE_SEND_CONFIRMATION",
+      ...importRpcDiagnosticCodes,
       "SC-006_IMPORT_RETRY_LOST_BATCH",
       "SC-006_IMPORT_NO_COMMIT",
       "SC-006_IMPORT_ROWS_COMMITTED",
       "SC-006_IMPORT_ROW_COUNT",
       "SC-006_IMPORT_RESULT_COUNTS",
+      "SC-003_FIRST_QUEUED",
       "SC-003_CONFIRMATION",
       "SC-003_DELIVERY",
       "SC-004_CONFIRMATION",

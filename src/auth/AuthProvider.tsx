@@ -107,6 +107,11 @@ async function acceptSignedInSession(userId: string | null): Promise<{ error: st
   return { error: null };
 }
 
+/** ينهي الجلسة الحالية بمرجع ثابت حتى لا يعيد تحديث رموز الجلسة تشغيل حارس المنصة. */
+async function signOut() {
+  await supabase.auth.signOut();
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -230,9 +235,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         return true;
       },
-      async signOut() {
-        await supabase.auth.signOut();
-      },
+      signOut,
     }),
     [session, loading],
   );

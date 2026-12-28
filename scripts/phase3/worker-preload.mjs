@@ -1,4 +1,6 @@
-import { fakeOrigin, isLoopback, requireIsolated } from "./worker-safety.mjs";
+import { writeSync } from "node:fs";
+import { classifyImportFailure } from "./worker-import-diagnostics.mjs";
+import { fakeOrigin, isLoopback, localApi, requireIsolated } from "./worker-safety.mjs";
 
 try {
   requireIsolated();
@@ -8,6 +10,29 @@ try {
 }
 
 const realFetch = globalThis.fetch;
+let firstImportStarted = false;
+
+/** يرسل فئة ثابتة في قناة منفصلة عن سجلات العامل، دون التأثير في نتيجة الطلب. */
+function reportImportFailure(status, code) {
+  try {
+    writeSync(3, `${classifyImportFailure(status, code)}\n`);
+  } catch {
+    // قناة التشخيص اختيارية لعملية العامل، وليست جزءًا من عقد fetch.
+  }
+}
+
+/** يصنّف نسخة من استجابة الخطأ؛ تظل الاستجابة الأصلية دون قراءة لمعالج الاستيراد. */
+async function observeImportResponse(response) {
+  let code;
+  try {
+    if (response.headers.get("content-type")?.includes("application/json")) {
+      code = (await response.clone().json())?.code;
+    }
+  } catch {
+    // عند تعذّر قراءة JSON تبقى فئة الاستجابة مبنية على HTTP فقط.
+  }
+  reportImportFailure(response.status, code);
+}
 
 /** يمنع خروج fetch من العامل ويحوّل نقطة إرسال Resend وحدها إلى الخادم الوهمي. */
 async function isolatedFetch(input, init) {
@@ -23,7 +48,23 @@ async function isolatedFetch(input, init) {
     });
   }
   if (!isLoopback(url, ["http:", "https:"])) throw new Error("WORKER_EGRESS_BLOCKED");
-  return realFetch(request, { redirect: "error" });
+  const firstImport =
+    !firstImportStarted &&
+    request.method === "POST" &&
+    url.origin === localApi &&
+    url.pathname === "/rest/v1/rpc/bulk_import_phase6";
+  if (!firstImport) return realFetch(request, { redirect: "error" });
+
+  firstImportStarted = true;
+  let response;
+  try {
+    response = await realFetch(request, { redirect: "error" });
+  } catch (error) {
+    reportImportFailure(null);
+    throw error;
+  }
+  if (!response.ok) void observeImportResponse(response);
+  return response;
 }
 
 globalThis.fetch = isolatedFetch;

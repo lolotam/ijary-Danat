@@ -165,13 +165,18 @@ export async function proveDeferredSend({ db, fixtures, alphaPage, fake, worker,
       worker.checkRunning();
       times.push(await confirmInvoice(alphaPage, invoice, true));
       if (invoice === first) {
-        await poll(
-          async () => {
-            const rows = await invoiceNotices(db, alpha, [first.id]);
-            return rows.length === 2 && rows.every(({ state }) => state === "queued");
-          },
-          { timeout: 15_000, interval: 30 },
-        );
+        try {
+          await poll(
+            async () => {
+              const rows = await invoiceNotices(db, alpha, [first.id]);
+              return rows.length === 2 && rows.every(({ state }) => state === "queued");
+            },
+            { timeout: 15_000, interval: 30 },
+          );
+        } catch {
+          console.error("P3 FAIL SC-003_FIRST_QUEUED");
+          throw new Error("SC-003_FIRST_QUEUED");
+        }
       }
     }
     const ids = samples.map(({ id }) => id);

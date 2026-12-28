@@ -4,8 +4,10 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { importRpcDiagnosticCodes } from "./worker-import-diagnostics.mjs";
 import { companyOrigin, localApi, requireIsolated, workerEnvironment } from "./worker-safety.mjs";
 
 const slowMs = 10_000;
@@ -42,9 +44,14 @@ export function startTestWorker() {
     {
       cwd: fileURLToPath(new URL("../../", import.meta.url)),
       env: workerEnvironment(),
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "ignore", "pipe"],
     },
   );
+  const diagnostics = createInterface({ input: child.stdio[3], crlfDelay: Infinity });
+  diagnostics.on("error", () => diagnostics.close());
+  diagnostics.on("line", (code) => {
+    if (importRpcDiagnosticCodes.has(code)) console.error(`P3 FAIL ${code}`);
+  });
   let outcome;
   const exited = new Promise((resolve) => {
     child.once("error", () => {

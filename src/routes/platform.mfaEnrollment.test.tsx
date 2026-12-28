@@ -1,0 +1,184 @@
+/** @vitest-environment jsdom */
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+
+import { AuthProvider } from "@/auth/AuthProvider";
+import { ThemeProvider } from "@/components/ThemeProvider";
+import { I18nProvider } from "@/i18n/provider";
+import { PlatformLayout } from "@/routes/platform";
+import { PlatformMfaPage } from "@/routes/platform.mfa";
+
+const backend = vi.hoisted(() => ({
+  session: null as Session | null,
+  level: "aal1" as "aal1" | "aal2",
+  listener: null as ((event: AuthChangeEvent, session: Session | null) => void) | null,
+  recovery: vi.fn<() => Promise<{ codes: string[] }>>(),
+}));
+
+vi.mock("@/integrations/supabase/client", () => {
+  const factor = { id: "synthetic-factor", factor_type: "totp", status: "verified" };
+  return {
+    supabase: {
+      auth: {
+        getSession: async () => ({ data: { session: backend.session }, error: null }),
+        onAuthStateChange: (listener: NonNullable<typeof backend.listener>) => {
+          backend.listener = listener;
+          return { data: { subscription: { unsubscribe: () => (backend.listener = null) } } };
+        },
+        mfa: {
+          getAuthenticatorAssuranceLevel: async () => ({
+            data: { currentLevel: backend.level, nextLevel: backend.level },
+            error: null,
+          }),
+          listFactors: async () => ({
+            data: { all: backend.level === "aal2" ? [factor] : [] },
+            error: null,
+          }),
+          enroll: async () => ({
+            data: { id: factor.id, totp: { secret: "SYNTHETIC", qr_code: "data:image/svg+xml," } },
+            error: null,
+          }),
+          challenge: async () => ({ data: { id: "synthetic-challenge" }, error: null }),
+          verify: async () => {
+            backend.level = "aal2";
+            backend.session = { ...backend.session!, access_token: "synthetic-aal2" };
+            backend.listener!("MFA_CHALLENGE_VERIFIED", backend.session);
+            return { data: backend.session, error: null };
+          },
+        },
+      },
+      rpc: async () => ({ data: backend.level === "aal2", error: null }),
+    },
+  };
+});
+
+vi.mock("@/platform/platformMfaSettingsFns", () => ({
+  getPlatformMfaStatus: async () => ({
+    enabled: true,
+    hasVerifiedFactor: backend.level === "aal2",
+  }),
+}));
+
+vi.mock("@/platform/mfaRecoveryFns", () => ({
+  regeneratePlatformMfaRecoveryCodes: () => backend.recovery(),
+  redeemPlatformMfaRecoveryCode: vi.fn(),
+}));
+
+vi.mock("@/fns/signInWithIdentifier", () => ({
+  getPublicRequestCompanyId: vi.fn(),
+  signInWithIdentifier: vi.fn(),
+}));
+
+vi.mock("posthog-js/react", () => {
+  const analytics = { _isIdentified: () => false, identify: vi.fn() };
+  return { usePostHog: () => analytics };
+});
+
+/** يركّب مساري اللوحة وMFA بالحارس الحقيقي فوق موجّه ذاكرة لا يفتح أي اتصال. */
+function memoryPlatformRouter() {
+  const root = createRootRoute();
+  const platform = createRoute({
+    getParentRoute: () => root,
+    path: "platform",
+    component: PlatformLayout,
+  });
+  const mfa = createRoute({
+    getParentRoute: () => platform,
+    path: "mfa",
+    component: PlatformMfaPage,
+  });
+  const index = createRoute({
+    getParentRoute: () => platform,
+    path: "/",
+    component: () => <h1>لوحة الاختبار</h1>,
+  });
+  return createRouter({
+    routeTree: root.addChildren([platform.addChildren([index, mfa])]),
+    history: createMemoryHistory({ initialEntries: ["/platform/mfa"] }),
+  });
+}
+
+it("يبقي رموز استعادة المشرف على شاشة MFA بعد تحديث الجلسة حتى يؤكد حفظها", async () => {
+  const codes = Array.from({ length: 10 }, (_, index) => `TEST-ONLY-${index}`);
+  let deliverRecovery!: (value: { codes: string[] }) => void;
+  backend.recovery.mockReturnValue(new Promise((resolve) => (deliverRecovery = resolve)));
+  backend.session = {
+    access_token: "synthetic-aal1",
+    refresh_token: "synthetic-refresh",
+    expires_in: 3600,
+    token_type: "bearer",
+    user: {
+      id: "synthetic-admin",
+      aud: "authenticated",
+      created_at: "2026-01-01",
+      app_metadata: {},
+      user_metadata: {},
+    },
+  };
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const router = memoryPlatformRouter();
+  try {
+    await router.load();
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ThemeProvider>
+            <AuthProvider>
+              <RouterProvider router={router} />
+            </AuthProvider>
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+    });
+    const input = container.querySelector<HTMLInputElement>("#platform-mfa-code");
+    expect(input, "يجب أن يطلب الحارس رمز العامل عند aal1").not.toBeNull();
+    expect(container.textContent).not.toContain("لوحة الاختبار");
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "123456",
+      );
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await act(async () => deliverRecovery({ codes }));
+
+    const dialog = document.querySelector('[role="dialog"]');
+    expect({
+      path: router.state.location.pathname,
+      recoveryItems: dialog?.querySelectorAll("li").length ?? 0,
+    }).toEqual({ path: "/platform/mfa", recoveryItems: 10 });
+    expect(container.textContent).not.toContain("لوحة الاختبار");
+    const confirmation = [...dialog!.querySelectorAll("button")].find(
+      (button) => button.textContent === "حفظت الرموز",
+    );
+    expect(confirmation).toBeDefined();
+    await act(async () => confirmation!.click());
+    expect(router.state.location.pathname).toMatch(/^\/platform\/?$/);
+    expect(container.textContent).toContain("لوحة الاختبار");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

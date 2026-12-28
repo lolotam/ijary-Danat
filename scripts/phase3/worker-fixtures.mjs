@@ -113,8 +113,14 @@ async function createSendInvoices(db, company, year) {
   return inputs.map(({ code, email, number }) => ({ id: ids.get(code), code, email, number }));
 }
 
-/** يهيئ سطر Evolution للشركة الأولى حصراً على الخادم الوهمي. */
-async function configureEvolution(db, company) {
+/** يهيئ القناتين للشركة الاصطناعية؛ قالب الفاتورة الافتراضي يسمح بالبريد فقط. */
+async function configureInvoiceDelivery(db, company) {
+  const template = await db.query(
+    `update public.notification_templates set channel = 'both'
+      where company_id = $1 and code = 'invoice-document'`,
+    [company.companyId],
+  );
+  if (template.rowCount !== 1) throw new Error("INVOICE_TEMPLATE_CHANNELS");
   const { rowCount } = await db.query(
     `update public.provider_configs
     set is_enabled = true, config = jsonb_set(config, '{api_base}', to_jsonb($2::text))
@@ -198,7 +204,7 @@ export async function provisionFixtures(db) {
   const {
     rows: [{ year }],
   } = await db.query("select extract(year from current_date)::integer as year");
-  await configureEvolution(db, alpha);
+  await configureInvoiceDelivery(db, alpha);
   const [recovery, ...samples] = await createSendInvoices(db, alpha, year);
   await createAnnualContracts(db, beta, year - 1);
   const batch = await stageImport(db, alpha, year - 2);

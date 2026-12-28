@@ -80,6 +80,10 @@ commit;
 
 Re-enable every trigger before commit. Leaving one off is invisible: deposits keep saving and simply stop settling.
 
+### Rolling back migration 359 (`user_roles_cleanup_tenant_links`)
+
+Rolling back [`db/migrations/359_user_roles_tenant_link_cleanup.sql`](migrations/359_user_roles_tenant_link_cleanup.sql) only stops future automatic cleanup of renter links (`profiles.tenant_id` and `user_tenants`); it does not restore links that were already deleted while the trigger was active. Recovering deleted links requires a pre-apply backup taken under the approved [IJARY backup procedure](../deploy/ijary/README.md#backups).
+
 ## Rollback
 
 There is no automated `down` migration for financial tables. Schema changes are not reversible by rerunning a file; restore from a backup or, in development only, drop and recreate the `public` schema.

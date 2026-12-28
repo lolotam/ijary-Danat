@@ -68,6 +68,18 @@ describe("describeUserError", () => {
       "Only an admin may create a user account.",
     );
   });
+
+  it("translates USER_ROLE_BUSY into the localized users.roleBusy message", () => {
+    const arText = describeUserError("USER_ROLE_BUSY", ar);
+    const enText = describeUserError("USER_ROLE_BUSY", en);
+
+    expect(arText).toBe(ar("users.roleBusy"));
+    expect(enText).toBe(en("users.roleBusy"));
+    expect(arText).not.toBe("USER_ROLE_BUSY");
+    expect(enText).not.toBe("USER_ROLE_BUSY");
+    expect(arText).not.toBe("users.roleBusy");
+    expect(enText).not.toBe("users.roleBusy");
+  });
 });
 
 describe("parseUserConflict", () => {

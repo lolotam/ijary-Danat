@@ -24,6 +24,8 @@ export const users: Record<string, string> = {
   "users.revokeTenantWarning":
     "Revoking the tenant role also unlinks the portal account and removes {count} linked tenants. The user will disappear from the Tenant portal users tab.",
   "users.statusUpdated": "User status updated.",
+  "users.roleBusy":
+    "The role could not be revoked right now because the user's profile is being changed (for example, an ownership transfer). Wait a moment, then try again manually.",
   "users.actionError": "The action could not be completed.",
   "users.tab.managerial": "Managerial users",
   "users.tab.tenants": "Tenant portal users",

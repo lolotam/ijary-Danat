@@ -251,24 +251,48 @@ describe("T017 company_service role isolation", () => {
         expect(pgErrorCode(platErr)).toBe("42501");
       });
 
-      await runAsUser(
-        client,
-        A.users.admin,
-        async () => {
-          const { rows: ctx } = await client.query<{ cid: string | null }>(
-            `select public.current_company_id() as cid`,
-          );
-          expect(ctx[0].cid).toBe(A.id);
+      await runAsUser(client, A.users.admin, async () => {
+        // #34: `runAsUser` يفرض `role = 'authenticated'` داخل ادعاءات JWT، لذا نُعيد
+        // ضبط ادعاءات JWT فقط مع إبقاء دور اتصال PostgreSQL الفعلي `authenticated`.
+        const forgedClaims = JSON.stringify({
+          sub: A.users.admin.id,
+          role: "company_service",
+          company_id: B.id,
+          allow_suspended: true,
+        });
+        await client.query("select set_config('request.jwt.claims', $1, true)", [forgedClaims]);
+        await client.query("select set_config('request.jwt.claim.role', 'company_service', true)");
 
-          if (graphB.colMap.get("properties")?.has("company_id")) {
-            const { rows } = await client.query(`select id from public.properties where id = $1`, [
-              graphB.ids.propertyId,
-            ]);
-            expect(rows).toEqual([]);
-          }
-        },
-        { role: "company_service", company_id: B.id, allow_suspended: true },
-      );
+        const { rows: ctx } = await client.query<{
+          conn_role: string;
+          role_guc: string | null;
+          claim_role: string | null;
+          flat_claim_role: string | null;
+          claim_company: string | null;
+          cid: string | null;
+        }>(
+          `select current_user as conn_role,
+                  current_setting('role', true) as role_guc,
+                  (nullif(current_setting('request.jwt.claims', true), '')::jsonb) ->> 'role' as claim_role,
+                  current_setting('request.jwt.claim.role', true) as flat_claim_role,
+                  (nullif(current_setting('request.jwt.claims', true), '')::jsonb) ->> 'company_id' as claim_company,
+                  public.current_company_id() as cid`,
+        );
+        expect(ctx[0].conn_role).toBe("authenticated");
+        expect(ctx[0].role_guc).toBe("authenticated");
+        expect(ctx[0].claim_role).toBe("company_service");
+        expect(ctx[0].flat_claim_role).toBe("company_service");
+        expect(ctx[0].claim_company).toBe(B.id);
+        expect(ctx[0].cid).toBe(A.id);
+        expect(ctx[0].cid).not.toBe(B.id);
+
+        if (graphB.colMap.get("properties")?.has("company_id")) {
+          const { rows } = await client.query(`select id from public.properties where id = $1`, [
+            graphB.ids.propertyId,
+          ]);
+          expect(rows).toEqual([]);
+        }
+      });
     });
   });
 });

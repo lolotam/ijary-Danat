@@ -1,6 +1,14 @@
 import { COMPANY_OWNER_PROTECTED } from "./companyOwnerProtection";
 
 /**
+ * رمز خطأ الخادم عند تعارض قفل الملف أثناء نقل الملكية أو حذف المستخدم.
+ *
+ * Raised as `USER_ROLE_BUSY` (from SQLSTATE `55P03`) and translated to
+ * `users.roleBusy` — a deliberate manual retry, never an automatic one.
+ */
+export const USER_ROLE_BUSY = "USER_ROLE_BUSY";
+
+/**
  * أنواع التعارض التي تمنع إنشاء حساب مستخدم أو حفظه.
  *
  * Each maps to one `users.conflict.*` message pair and names the field the
@@ -85,6 +93,9 @@ function conflictTemplate(conflict: UserConflict, t: (key: string) => string): s
 export function describeUserError(message: string, t: (key: string) => string): string {
   if (message === COMPANY_OWNER_PROTECTED) {
     return t("users.companyOwnerProtected");
+  }
+  if (message === USER_ROLE_BUSY) {
+    return t("users.roleBusy");
   }
   const conflict = parseUserConflict(message);
   if (!conflict) return message;

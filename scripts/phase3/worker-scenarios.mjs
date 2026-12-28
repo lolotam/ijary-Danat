@@ -26,21 +26,33 @@ async function openInvoices(page, company, year, month) {
 
 /** يقيس تأكيد الواجهة بعد النقر ولا يقبل إشعارًا متبقيًا من فاتورة سابقة. */
 async function confirmInvoice(page, invoice, both) {
-  const feedback = page.getByText(queuedCopy, { exact: true });
-  await feedback.waitFor({ state: "hidden" });
-  await page.getByPlaceholder("Search by invoice code or tenant…").fill(invoice.code);
-  const row = page.getByRole("row").filter({ has: page.getByText(invoice.code, { exact: true }) });
-  await row.getByRole("button", { name: "Send invoice to tenant", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: `Send invoice ${invoice.code}` });
-  if (both)
-    await dialog.locator("label").filter({ hasText: "WhatsApp" }).getByRole("checkbox").check();
-  const send = dialog.getByRole("button", { name: "Send", exact: true });
-  await send.click({ trial: true });
-  const start = performance.now();
-  await send.click();
-  await feedback.waitFor({ state: "visible" });
-  await dialog.waitFor({ state: "hidden" });
-  return performance.now() - start;
+  let stage = "INVOICE_SEND_ROW";
+  try {
+    const feedback = page.getByText(queuedCopy, { exact: true });
+    await feedback.waitFor({ state: "hidden" });
+    await page.getByPlaceholder("Search by invoice code or tenant…").fill(invoice.code);
+    const row = page
+      .getByRole("row")
+      .filter({ has: page.getByText(invoice.code, { exact: true }) });
+    await row.waitFor();
+    stage = "INVOICE_SEND_ACTION";
+    await row.getByRole("button", { name: "Send invoice to tenant", exact: true }).click();
+    stage = "INVOICE_SEND_DIALOG";
+    const dialog = page.getByRole("dialog", { name: `Send invoice ${invoice.code}` });
+    if (both)
+      await dialog.locator("label").filter({ hasText: "WhatsApp" }).getByRole("checkbox").check();
+    const send = dialog.getByRole("button", { name: "Send", exact: true });
+    await send.click({ trial: true });
+    stage = "INVOICE_SEND_CONFIRMATION";
+    const start = performance.now();
+    await send.click();
+    await feedback.waitFor({ state: "visible" });
+    await dialog.waitFor({ state: "hidden" });
+    return performance.now() - start;
+  } catch {
+    console.error(`P3 FAIL ${stage}`);
+    throw new Error(stage);
+  }
 }
 
 /** يربط صفوف الإرسال بالفواتير والشركة المقاسة وحدها. */
@@ -408,11 +420,13 @@ export async function proveFairness({ db, fixtures, fake, worker, step }) {
         const {
           rows: [row],
         } = await db.query(
-          `select status, result from public.job_requests where company_id = $1 and id = $2`,
-          [alpha.companyId, job.id],
+          `select status, result,
+            attempts > 1 and last_error = ('import batch ' || $3::uuid::text || ' not found or already claimed')
+              as retry_lost_batch
+          from public.job_requests where company_id = $1 and id = $2`,
+          [alpha.companyId, job.id, batch.id],
         );
-        check(row?.status !== "failed" && row?.status !== "skipped");
-        return row?.status === "succeeded" && row;
+        return ["succeeded", "failed", "skipped"].includes(row?.status) && row;
       },
       { timeout: 180_000 },
     );
@@ -424,11 +438,28 @@ export async function proveFairness({ db, fixtures, fake, worker, step }) {
         from public.contracts where company_id = $1 and starts_with(code, $2)`,
       [alpha.companyId, batch.prefix, overlappedWrite?.xid ?? null],
     );
-    check(
-      imported.result?.inserted === importCount &&
-        imported.result.errors?.length === 0 &&
-        counts.count === importCount,
-    );
+    if (imported.status !== "succeeded") {
+      if (imported.retry_lost_batch) console.error("P3 FAIL SC-006_IMPORT_RETRY_LOST_BATCH");
+      console.error(
+        counts.count === 0
+          ? "P3 FAIL SC-006_IMPORT_NO_COMMIT"
+          : "P3 FAIL SC-006_IMPORT_ROWS_COMMITTED",
+      );
+      check(false);
+    }
+    if (counts.count !== importCount) {
+      console.error("P3 FAIL SC-006_IMPORT_ROW_COUNT");
+      check(false);
+    }
+    if (
+      imported.result?.inserted !== importCount ||
+      imported.result.errors?.length !== 0 ||
+      imported.result.failed !== 0 ||
+      imported.result.limit !== null
+    ) {
+      console.error("P3 FAIL SC-006_IMPORT_RESULT_COUNTS");
+      check(false);
+    }
     persisted = counts;
   });
 

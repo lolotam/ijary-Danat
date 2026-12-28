@@ -82,33 +82,53 @@ export async function enrollPlatformMfa(page, db, admin, step) {
     check((await button(page, "New company").count()) === 0);
   });
 
-  return step("T104.1 تسجيل عامل TOTP والتحقق منه", async () => {
-    const secret = (await page.locator("code[dir=ltr]").innerText()).trim();
+  const secret = await step("T104.1 عرض مفتاح تسجيل TOTP", async () =>
+    (await page.locator("code[dir=ltr]").innerText()).trim(),
+  );
+  await step("T104.1 تحقق GoTrue من رمز TOTP", async () => {
     const remaining = 30_000 - (Date.now() % 30_000);
     if (remaining < 5_000) await delay(remaining + 100);
     const code = totp(secret);
     await page.locator("#platform-mfa-code").fill(code);
     const [verified] = await Promise.all([
-      page.waitForResponse((response) =>
-        /^\/auth\/v1\/factors\/[^/]+\/verify$/.test(new URL(response.url()).pathname),
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          /^\/auth\/v1\/factors\/[^/]+\/verify$/.test(new URL(response.url()).pathname),
       ),
       button(page, "Verify code").click(),
     ]);
     check(verified.ok());
+  });
+  await step("T104.1 حفظ العامل المؤكد في GoTrue", async () => {
     const factors = await db.query(
       "select count(*)::int as count from auth.mfa_factors where user_id = $1 and factor_type = 'totp' and status = 'verified'",
       [admin.id],
     );
     check(factors.rows[0].count === 1);
-    const recovery = page.getByRole("dialog");
-    await recovery.locator("li").first().waitFor();
-    const recoveryCodes = await recovery.locator("li").allTextContents();
-    check(recoveryCodes.length === 10);
+  });
+
+  const recovery = page.getByRole("dialog");
+  const recoveryCodes = await step("T104.1 عرض رموز الاستعادة", async () => {
+    try {
+      await recovery.locator("li").first().waitFor();
+    } catch (error) {
+      if (/^\/platform\/?$/.test(new URL(page.url()).pathname)) {
+        return step("T104.1 فتح اللوحة قبل تأكيد رموز الاستعادة", () => check(false));
+      }
+      throw error;
+    }
+    const codes = await recovery.locator("li").allTextContents();
+    check(codes.length === 10);
+    return codes;
+  });
+  await step("T104.1 فتح اللوحة بعد تأكيد رموز الاستعادة", async () => {
     await button(recovery, "I saved them").click();
+    await page.waitForURL(/\/platform\/?$/);
     await page.goto(`${platformOrigin}/platform/companies`);
     await button(page, "New company").waitFor();
-    return [secret, ...recoveryCodes.map((value) => value.trim())];
   });
+  return [secret, ...recoveryCodes.map((value) => value.trim())];
 }
 
 /** ينشئ الشركة من الحوار ويحفظ كلمة المرور المؤقتة فقط في ذاكرة الرحلة. */

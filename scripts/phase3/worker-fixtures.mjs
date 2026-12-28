@@ -68,7 +68,7 @@ async function createUnits(db, company, suffix, count) {
   return rows;
 }
 
-/** ينشئ الفواتير التي تظهر في واجهة الشركة الأولى، لكل فاتورة مستلم وهمي مستقل. */
+/** ينشئ فواتير مدفوعة؛ زر الإرسال في جدول الفواتير لا يظهر للفواتير المستحقة. */
 async function createSendInvoices(db, company, year) {
   const units = await createUnits(db, company, "send", sampleCount + 1);
   const inputs = units.map(({ id }, index) => ({
@@ -101,9 +101,9 @@ async function createSendInvoices(db, company, year) {
   const { rows } = await db.query(
     `insert into public.invoices
     (company_id, contract_id, tenant_id, unit_id, code, idempotency_key, period_year, period_month,
-      issue_date, due_date, subtotal, total)
+      issue_date, due_date, subtotal, total, paid, state)
     select $1, a.id, a.tenant_id, d.unit_id, a.code, a.code, $3, 1,
-      make_date($3, 1, 1), make_date($3, 1, 1), 125, 125 from public.contracts a
+      make_date($3, 1, 1), make_date($3, 1, 1), 125, 125, 125, 'paid' from public.contracts a
     join jsonb_to_recordset($2::jsonb) as d(code text, unit_id uuid) using (code)
     where a.company_id = $1 returning id, code`,
     [company.companyId, data, year],

@@ -92,7 +92,6 @@ compose_step() {
   fi
   case $mode in
     config) category=CONFIG_REJECTED ;;
-    pull) category=IMAGE_PULL_FAILED ;;
     up) category=SERVICE_START_FAILED ;;
     down) category=CLEANUP_FAILED ;;
   esac
@@ -135,6 +134,80 @@ compose_step() {
   esac
   printf 'P3 FAIL COMPOSE stage=%s service=%s category=%s exit=%d\n' "$mode" "$service" "$category" "$status" >&3
   return "$status"
+}
+
+# يقبل مرجعًا ثابتًا موسومًا من تعريف الخدمة نفسه، دون تحميل إعداد Compose أو بيئته.
+service_image() {
+  local service=$1 line in_services=0 in_service=0
+  local literal='^    image:[[:blank:]]+([a-z0-9][a-z0-9./_-]*:[a-zA-Z0-9_][a-zA-Z0-9_.-]*)[[:blank:]]*$'
+  while IFS= read -r line; do
+    if (( ! in_services )); then
+      if [[ $line == services: ]]; then in_services=1; fi
+    elif [[ $line == [![:space:]#]* ]]; then
+      break
+    elif [[ $line == "  $service:" ]]; then
+      in_service=1
+    elif (( in_service )); then
+      if [[ $line == '  '[![:space:]#]* ]]; then break; fi
+      if [[ $line =~ $literal ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+      fi
+    fi
+  done < dev-local/docker-compose.yml
+  return 1
+}
+
+# يحصر تشخيص السجل في فئات ثابتة ورمز HTTP مأخوذ من صيغة حالة صريحة.
+report_image_pull_failure() {
+  local service=$1 status=$2 output=${3,,} category=IMAGE_PULL_FAILED http=
+  local http_status='(http/[0-9.]+|http|http status|status code|unexpected status|unexpected status from [[:alpha:]]+ request to [[:graph:]]+:)[:=]?[[:blank:]]+([1-5][0-9]{2})([^[:alnum:]]|$)'
+  if [[ $output =~ $http_status ]]; then http=${BASH_REMATCH[2]}; fi
+  case $http in
+    429) category=REGISTRY_RATE_LIMIT ;;
+    401|403) category=REGISTRY_ACCESS_DENIED ;;
+    404) category=REGISTRY_NOT_FOUND ;;
+    5??) category=REGISTRY_SERVER_ERROR ;;
+    ?*) category=REGISTRY_HTTP_ERROR ;;
+    '')
+      case $output in
+        *'no space left on device'*) category=DISK_FULL ;;
+        *'cannot connect to the docker daemon'*|*'docker daemon socket'*) category=DOCKER_DAEMON_UNAVAILABLE ;;
+        *'too many requests'*|*'toomanyrequests'*) category=REGISTRY_RATE_LIMIT ;;
+        *'pull access denied'*|*'unauthorized:'*|*'authentication required'*|*'denied: requested access'*) category=REGISTRY_ACCESS_DENIED ;;
+        *'manifest unknown'*|*'no matching manifest'*|*'no such image'*) category=IMAGE_UNAVAILABLE ;;
+        *'no such host'*|*'temporary failure in name resolution'*|*'lookup '*'server misbehaving'*) category=DNS_LOOKUP_FAILED ;;
+        *'tls:'*|*'tls handshake'*|*'x509:'*|*'certificate verify failed'*) category=TLS_FAILED ;;
+        *'i/o timeout'*|*'context deadline exceeded'*) category=REQUEST_TIMEOUT ;;
+        *'connection refused'*|*'connection reset by peer'*) category=CONNECTION_FAILED ;;
+      esac
+      ;;
+  esac
+  case $status in
+    124) category=STAGE_TIMEOUT ;;
+    137) category=STAGE_KILLED ;;
+    126|127) category=COMMAND_UNAVAILABLE ;;
+  esac
+  printf 'P3 FAIL IMAGE_PULL service=%s category=%s%s exit=%d\n' \
+    "$service" "$category" "${http:+ http=$http}" "$status" >&3
+}
+
+# يفحص كل صورة على حدة حتى لا يحجب فشل خدمة نتيجة خدمة أخرى.
+pull_images() {
+  local service image output status failed=0
+  for service in "${services[@]}"; do
+    if ! image=$(service_image "$service"); then
+      printf 'P3 FAIL IMAGE_PULL service=%s category=IMAGE_REFERENCE_INVALID exit=1\n' "$service" >&3
+      failed=1
+    elif output=$(timeout -k 5s 5m docker image pull "$image" 2>&1); then
+      continue
+    else
+      status=$?
+      report_image_pull_failure "$service" "$status" "$output"
+      failed=1
+    fi
+  done
+  return "$failed"
 }
 
 # يولّد مفاتيح المكدس ويصدّرها بعد تنزيل الاعتماديات، دون كتابتها على القرص.
@@ -244,6 +317,7 @@ journey() {
 }
 
 phase 'فحص متطلبات العامل والمنافذ' prepare_tools
+phase 'سحب صور خدمات الاختبار' pull_images
 phase 'تثبيت اعتماديات المشروع' timeout -k 5s 3m bun install --frozen-lockfile
 phase 'تثبيت playwright-core المؤقت' timeout -k 5s 2m npm install --prefix "$PHASE3_MODULES" \
   --registry https://registry.npmjs.org --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.58.2
@@ -251,7 +325,6 @@ phase 'تهيئة مفاتيح الاختبار المصطنعة' configure_envi
 stage='تهيئة عزل Compose'
 configure_compose > "$scratch/compose.yml"
 phase 'فحص إعداد Compose' compose_step config 30s config -q
-phase 'سحب صور خدمات الاختبار' compose_step pull 5m pull "${services[@]}"
 stack_started=1
 phase 'تشغيل خدمات Compose المعزولة' compose_step up 5m up -d --pull never "${services[@]}"
 

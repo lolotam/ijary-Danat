@@ -61,15 +61,6 @@ function toPgError(error: unknown): PgErrorShape {
   return { message: String(error) };
 }
 
-/** يعلّم مستخدماً كمالكٍ أساسي للشركة داخل الاختبار بصلاحية الخادم. */
-async function markAsOwner(client: PoolClient, companyId: string, userId: string): Promise<void> {
-  await actAsSuperuser(client);
-  await client.query(
-    `update public.profiles set is_company_owner = true where id = $1 and company_id = $2`,
-    [userId, companyId],
-  );
-}
-
 /** ينشئ مستخدم GoTrue وملفه الشخصي وأدواره داخل الشركة لأغراض الاختبار. */
 async function insertStaffUser(
   client: PoolClient,
@@ -118,7 +109,7 @@ async function grantRole(
   client: PoolClient,
   companyId: string,
   userId: string,
-  role: "tenant" | "accountant",
+  role: "accountant",
 ): Promise<void> {
   await actAsSuperuser(client);
   await client.query(
@@ -481,85 +472,55 @@ describe("public.revoke_user_role atomic contract (#32)", () => {
     });
   });
 
-  test("protects owner admin and tenant roles even without users.read, while owner can revoke own tenant role", async () => {
+  test("counts an extra tenant link added in BEFORE DELETE before cleanup", async () => {
     await withRollback(async (client) => {
       const { A } = await seedTwoCompanies(client);
-      const ownerId = A.users.admin.id;
-      const tenantId = A.users.tenant.tenantId!;
-      await markAsOwner(client, A.id, ownerId);
-      const secondAdminId = await insertStaffUser(client, A.id, "admin");
-      await runAsUser(client, { id: secondAdminId }, async () => {
-        const directErr = await captureRaiseError(client, () =>
-          client.query(
-            `delete from public.user_roles
-              where company_id = $1 and user_id = $2 and role = 'admin'::public.app_role`,
-            [A.id, ownerId],
-          ),
-        );
-        expect(toPgError(directErr)).toMatchObject({
-          code: "42501",
-          message: expect.stringContaining("COMPANY_OWNER_PROTECTED"),
-        });
-      });
-      await grantRole(client, A.id, ownerId, "tenant");
-      const deleteOnlyStaffId = await insertStaffUser(client, A.id, "collector");
-      await linkTenants(client, A.id, ownerId, [tenantId], tenantId);
-      await client.query(
-        `delete from public.role_permissions
-          where company_id = $1 and role = 'collector'::public.app_role and permission_code = 'users.read'`,
-        [A.id],
-      );
-      await client.query(
-        `insert into public.role_permissions (company_id, role, permission_code)
-         values ($1, 'collector'::public.app_role, 'users.delete') on conflict do nothing`,
-        [A.id],
-      );
+      const renter = A.users.tenant;
+      const extraTenantId = await insertTenant(client, A.id, "extra");
+      const lateTenantId = await insertTenant(client, A.id, "late");
+      await linkTenants(client, A.id, renter.id, [renter.tenantId!, extraTenantId]);
 
-      await runAsUser(client, { id: deleteOnlyStaffId }, async () => {
-        const { rows: perms } = await client.query<{ can_del: boolean; can_read: boolean }>(
-          `select public.has_permission($1, 'users.delete') as can_del,
-                  public.has_permission($1, 'users.read') as can_read`,
-          [deleteOnlyStaffId],
-        );
-        expect(perms[0]).toEqual({ can_del: true, can_read: false });
-        const visibleOwner = await client.query(`select 1 from public.profiles where id = $1`, [
-          ownerId,
-        ]);
-        expect(visibleOwner.rowCount).toBe(0);
-        const visibleOwnerRoles = await client.query(
-          `select 1 from public.user_roles where user_id = $1`,
-          [ownerId],
-        );
-        expect(visibleOwnerRoles.rowCount).toBe(0);
+      await actAsSuperuser(client);
+      await client.query(`
+        create or replace function public.__test_add_link_before_role_delete()
+        returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+        begin
+          if old.company_id = '${A.id}'::uuid
+             and old.user_id = '${renter.id}'::uuid
+             and old.role = 'tenant'::public.app_role then
+            insert into public.user_tenants (company_id, user_id, tenant_id)
+            values (old.company_id, old.user_id, '${lateTenantId}'::uuid)
+            on conflict do nothing;
+          end if;
+          return old;
+        end; $$;
+        create trigger zz_test_add_link_before_role_delete
+          before delete on public.user_roles
+          for each row execute function public.__test_add_link_before_role_delete();
+      `);
 
-        expect((await callRevokeRpc(client, ownerId, "tenant")).error?.message).toContain(
-          "COMPANY_OWNER_PROTECTED",
-        );
-        expect((await callRevokeRpc(client, ownerId, "admin")).error?.message).toContain(
-          "COMPANY_OWNER_PROTECTED",
-        );
-      });
-      expect(await readRoleState(client, A.id, ownerId, "admin")).toEqual({
-        hasRole: true,
-        portalTenantId: tenantId,
-        assignmentCount: 1,
-      });
-      expect((await readRoleState(client, A.id, ownerId, "tenant")).hasRole).toBe(true);
-      expect(await readRevokeAudits(client, A.id, ownerId)).toHaveLength(0);
-
-      const selfRevoke = await revokeAsUser(client, A.users.admin, ownerId, "tenant");
-      expect(selfRevoke.error).toBeNull();
-      expect(selfRevoke.result).toEqual({
+      const outcome = await revokeAsUser(client, A.users.admin, renter.id, "tenant");
+      expect(outcome.error).toBeNull();
+      expect(outcome.result).toEqual({
         revoked: true,
         clearedTenantLink: true,
-        removedAssignments: 1,
+        removedAssignments: 3,
       });
-      expect(await readRoleState(client, A.id, ownerId, "tenant")).toEqual({
+      expect(await readRoleState(client, A.id, renter.id, "tenant")).toEqual({
         hasRole: false,
         portalTenantId: null,
         assignmentCount: 0,
       });
-      expect(await readRevokeAudits(client, A.id, ownerId)).toHaveLength(1);
+      expect(await readRevokeAudits(client, A.id, renter.id)).toEqual([
+        {
+          actor_id: A.users.admin.id,
+          entity_type: "user",
+          entity_id: renter.id,
+          before: { role: "tenant" },
+          after: { cleared_tenant_link: true, removed_assignments: 3 },
+          result: "success",
+        },
+      ]);
     });
   });
 

@@ -29,7 +29,7 @@ export async function poll(probe, { timeout = 30_000, interval = 100 } = {}) {
 }
 
 /** يقيد عملية التشغيل بالعامل الذي أنشأه الاختبار ولا يمس أي عامل آخر. */
-export function startTestWorker() {
+export function startTestWorker(importScope) {
   requireIsolated();
   const child = spawn(
     "bun",
@@ -43,7 +43,10 @@ export function startTestWorker() {
     ],
     {
       cwd: fileURLToPath(new URL("../../", import.meta.url)),
-      env: workerEnvironment(),
+      env: {
+        ...workerEnvironment(),
+        ...(importScope && { PHASE3_SC006_REQUEST: JSON.stringify(importScope) }),
+      },
       stdio: ["ignore", "ignore", "ignore", "pipe"],
     },
   );

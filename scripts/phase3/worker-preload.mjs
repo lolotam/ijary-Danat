@@ -1,15 +1,20 @@
 import { writeSync } from "node:fs";
 import { classifyImportFailure } from "./worker-import-diagnostics.mjs";
-import { fakeOrigin, isLoopback, localApi, requireIsolated } from "./worker-safety.mjs";
+import { createImportMarker, isImportRpc, readImportScope } from "./worker-import-request.mjs";
+import { fakeOrigin, isLoopback, requireIsolated } from "./worker-safety.mjs";
 
+let importScope;
 try {
   requireIsolated();
+  importScope = readImportScope(process.env.PHASE3_SC006_REQUEST);
+  delete process.env.PHASE3_SC006_REQUEST;
 } catch {
   process.stderr.write("P3 FAIL WORKER_PRELOAD_ENV\n");
   process.exit(1);
 }
 
 const realFetch = globalThis.fetch;
+const markImport = createImportMarker(importScope);
 let firstImportStarted = false;
 
 /** يرسل فئة ثابتة في قناة منفصلة عن سجلات العامل، دون التأثير في نتيجة الطلب. */
@@ -48,14 +53,10 @@ async function isolatedFetch(input, init) {
     });
   }
   if (!isLoopback(url, ["http:", "https:"])) throw new Error("WORKER_EGRESS_BLOCKED");
-  const firstImport =
-    !firstImportStarted &&
-    request.method === "POST" &&
-    url.origin === localApi &&
-    url.pathname === "/rest/v1/rpc/bulk_import_phase6";
+  const firstImport = !firstImportStarted && isImportRpc(request);
+  if (firstImport) firstImportStarted = true;
+  await markImport(request);
   if (!firstImport) return realFetch(request, { redirect: "error" });
-
-  firstImportStarted = true;
   let response;
   try {
     response = await realFetch(request, { redirect: "error" });

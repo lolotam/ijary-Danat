@@ -23,6 +23,7 @@ const backend = vi.hoisted(() => ({
   hasVerifiedFactor: false,
   listener: null as ((event: AuthChangeEvent, session: Session | null) => void) | null,
   recovery: vi.fn<() => Promise<{ codes: string[] }>>(),
+  pendingAccessCheck: null as ((name: string) => Promise<{ data: boolean; error: null }>) | null,
 }));
 
 vi.mock("@/integrations/supabase/client", () => {
@@ -61,7 +62,8 @@ vi.mock("@/integrations/supabase/client", () => {
           },
         },
       },
-      rpc: async () => ({ data: backend.level === "aal2", error: null }),
+      rpc: async (name: string) =>
+        backend.pendingAccessCheck?.(name) ?? { data: backend.level === "aal2", error: null },
     },
   };
 });
@@ -254,7 +256,24 @@ it("يخفي لوحة المشرف المفتوحة ويعيد طلب MFA عند
   });
 });
 
-it("يبقي نتيجة إنشاء الشركة معروضة عند تجديد جلسة المشرف نفسها بمستوى aal2", async () => {
+/** يفحص الرؤية عبر الأسلاف لأن Activity قد يخفيها مع إبقاء العنصر في DOM. */
+function isVisible(element: Element | null): boolean {
+  if (!element?.isConnected) return false;
+  for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+    const { display, visibility, opacity } = window.getComputedStyle(ancestor);
+    if (
+      display === "none" ||
+      visibility === "hidden" ||
+      visibility === "collapse" ||
+      opacity === "0"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+it("يخفي نتيجة الإنشاء أثناء إعادة التحقق من جلسة aal2 ثم يعرضها مجددًا دون فقدها", async () => {
   const issuedAt = Math.floor(Date.now() / 1000);
   await withPlatform(
     "/platform",
@@ -265,23 +284,39 @@ it("يبقي نتيجة إنشاء الشركة معروضة عند تجديد �
       );
       expect(create).toBeDefined();
       act(() => create!.click());
-      expect(container.querySelector("output")?.textContent).toBe(syntheticCreationResult);
+      const outputSelector = 'output[aria-label="نتيجة الإنشاء"]';
+      const loadingSelector = '[role="status"][aria-label="جارٍ التحقق من صلاحية المشرف العام…"]';
+      expect(container.querySelector(outputSelector)?.textContent).toBe(syntheticCreationResult);
+      expect(isVisible(container.querySelector(outputSelector))).toBe(true);
 
-      await act(async () => {
-        backend.session = {
-          ...backend.session!,
-          access_token: refreshedSessionToken(issuedAt + 1),
-          refresh_token: "synthetic-rotated-refresh",
-        };
-        backend.listener!("TOKEN_REFRESHED", backend.session);
+      let allowAccess!: (value: { data: boolean; error: null }) => void;
+      const response = new Promise<{ data: boolean; error: null }>((resolve) => {
+        allowAccess = resolve;
       });
+      const recheck = vi.fn(() => response);
+      backend.pendingAccessCheck = recheck;
+      try {
+        await act(async () => {
+          backend.session = {
+            ...backend.session!,
+            access_token: refreshedSessionToken(issuedAt + 1),
+            refresh_token: "synthetic-rotated-refresh",
+          };
+          backend.listener!("TOKEN_REFRESHED", backend.session);
+        });
+        expect(recheck).toHaveBeenCalledWith("is_platform_admin");
+        expect(isVisible(container.querySelector(loadingSelector))).toBe(true);
+        expect(isVisible(container.querySelector(outputSelector))).toBe(false);
 
-      expect({
-        path: router.state.location.pathname,
-        panelVisible: container.textContent?.includes("لوحة الاختبار"),
-        creationResultVisible:
-          container.querySelector("output")?.textContent === syntheticCreationResult,
-      }).toEqual({ path: "/platform", panelVisible: true, creationResultVisible: true });
+        await act(async () => allowAccess({ data: true, error: null }));
+        const result = container.querySelector(outputSelector);
+        expect(router.state.location.pathname).toBe("/platform");
+        expect(isVisible(container.querySelector(loadingSelector))).toBe(false);
+        expect(isVisible(result)).toBe(true);
+        expect(result?.textContent).toBe(syntheticCreationResult);
+      } finally {
+        backend.pendingAccessCheck = null;
+      }
     },
     refreshedSessionToken(issuedAt),
   );

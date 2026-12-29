@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { importDigest, importTimeoutHeader, readImportScope } from "./worker-import-request.mjs";
 import { localApi, localDatabase } from "./worker-safety.mjs";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -30,7 +31,11 @@ async function waitForHook() {
 /** يثبت المهلة من داخل عبارتي الكتابة الفعليتين، دون تعديل أدوار التطبيق أو مهلاتها العامة. */
 export async function installImportTimeout(db, { alpha, beta, batch, fairnessNotice }) {
   const target = localDatabase();
+  const scope = readImportScope(JSON.stringify(batch.requestScope));
   if (
+    !scope ||
+    scope.prefix !== batch.prefix ||
+    scope.requestedBy !== alpha.userId ||
     process.env.PHASE3_SC006_TIMEOUT !== "45s" ||
     db.host !== target.host ||
     Number(db.port) !== target.port ||
@@ -74,11 +79,16 @@ export async function installImportTimeout(db, { alpha, beta, batch, fairnessNot
       if (verb = 'POST' and route = '/rpc/bulk_import_phase6') or
          (verb = 'PATCH' and route = '/notifications') then
         cid := public.current_company_id();
-        if verb = 'POST' and cid = '${alpha.companyId}'::uuid and exists (
-          select 1 from public.job_requests j
-          where j.company_id = cid and j.kind = 'import.run' and j.status = 'running'
-            and j.payload ->> 'uploadId' = '${batch.id}'
-        ) then
+        if verb = 'POST' and cid = '${alpha.companyId}'::uuid
+          and encode(sha256(convert_to(
+            coalesce(current_setting('request.headers', true)::jsonb ->> '${importTimeoutHeader}', ''), 'UTF8'
+          )), 'hex') = '${importDigest(scope.token)}'
+          and exists (
+            select 1 from public.job_requests j
+            where j.company_id = cid and j.kind = 'import.run' and j.status = 'running'
+              and j.requested_by = '${scope.requestedBy}'::uuid
+              and j.payload ->> 'uploadId' = '${batch.id}'
+          ) then
           perform set_config('statement_timeout', '${importTimeoutMs}ms', true);
           perform set_config('p3_sc006.scope', 'alpha-import', true);
         elsif verb = 'PATCH' and cid = '${beta.companyId}'::uuid then

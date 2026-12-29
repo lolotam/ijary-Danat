@@ -23,8 +23,8 @@ async function main() {
   let stage = "ENVIRONMENT";
   const worker = {
     /** يبدأ العامل عند غيابه، كي لا تتنافس نسختان من عامل الاختبار. */
-    start() {
-      child ??= startTestWorker();
+    start(importScope) {
+      child ??= startTestWorker(importScope);
     },
     /** ينتظر خروج العامل الخاص بهذا الاختبار قبل السماح بإعادة تشغيله. */
     async stop() {
@@ -74,7 +74,7 @@ async function main() {
     await signIn(alphaPage, fixtures.alpha);
     await signIn(betaPage, fixtures.beta);
     stage = "WORKER_START";
-    worker.start();
+    worker.start(fixtures.batch.requestScope);
     const scenario = { db, fixtures, alphaPage, betaPage, fake, worker, step };
     await proveAnnualGeneration(scenario);
     await proveFairness(scenario);

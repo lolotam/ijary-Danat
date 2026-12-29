@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { contractRowsDigest, importCount } from "./worker-import-request.mjs";
 import { companyOrigin, fakeOrigin, localApi, requireIsolated } from "./worker-safety.mjs";
 
+export { importCount } from "./worker-import-request.mjs";
 export const sampleCount = 20;
 export const contractCount = 500;
-export const importCount = 10_000;
 
 /** ينشئ شركة مستقلة وحساب موظف اصطناعيًا عبر واجهة GoTrue المحلية. */
 async function createCompany(db, slug) {
@@ -167,9 +168,11 @@ async function stageImport(db, company, year) {
   const units = await createUnits(db, company, "load", 100);
   const tenantCode = `${company.slug}-load-renter`;
   const prefix = `${company.slug}-import-`;
-  await db.query(
+  const {
+    rows: [renter],
+  } = await db.query(
     `insert into public.tenants (company_id, code, name)
-    values ($1, $2, 'Phase 3 Import Renter')`,
+    values ($1, $2, 'Phase 3 Import Renter') returning id`,
     [company.companyId, tenantCode],
   );
   const {
@@ -180,7 +183,7 @@ async function stageImport(db, company, year) {
       'unit_code', ($4::text[])[1 + (i % cardinality($4::text[]))], 'type', 'lease', 'state', 'expired',
       'start_date', make_date($5, 1, 1), 'end_date', make_date($5, 12, 31),
       'duration_months', 12, 'monthly_amount', 125)), $6
-    from generate_series(1, $7::integer) as i returning id, jsonb_array_length(rows) as size`,
+    from generate_series(1, $7::integer) as i returning id, rows`,
     [
       company.companyId,
       prefix,
@@ -191,8 +194,26 @@ async function stageImport(db, company, year) {
       importCount,
     ],
   );
-  if (batch.size !== importCount) throw new Error("STAGE_IMPORT");
-  return { id: batch.id, prefix };
+  const unitIds = new Map(units.map(({ code, id }) => [code, id]));
+  const resolved = batch.rows.map(({ tenant_code, unit_code, ...row }) => ({
+    ...row,
+    tenant_id: tenant_code === tenantCode ? renter.id : null,
+    unit_id: unitIds.get(unit_code),
+  }));
+  if (resolved.some(({ tenant_id, unit_id }) => !tenant_id || !unit_id))
+    throw new Error("STAGE_IMPORT");
+  const rowsDigest = contractRowsDigest(resolved, prefix);
+  if (!rowsDigest) throw new Error("STAGE_IMPORT");
+  return {
+    id: batch.id,
+    prefix,
+    requestScope: {
+      prefix,
+      requestedBy: company.userId,
+      rowsDigest,
+      token: randomBytes(32).toString("hex"),
+    },
+  };
 }
 
 /** يجهّز المدخلات المحصورة بشركتي هذا التشغيل دون قراءة بيانات دخول اختبار المصادقة. */

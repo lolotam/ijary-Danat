@@ -7,7 +7,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
@@ -88,6 +88,36 @@ vi.mock("posthog-js/react", () => {
   return { usePostHog: () => analytics };
 });
 
+const syntheticCreationResult = "نتيجة إنشاء مؤقتة للاختبار";
+
+/** يمثّل النتيجة أحادية العرض بحالة تُفقد إذا فُك تركيب محتوى اللوحة. */
+function PlatformContents() {
+  const [creationResult, setCreationResult] = useState<string | null>(null);
+  return (
+    <>
+      <h1>لوحة الاختبار</h1>
+      <button type="button" onClick={() => setCreationResult(syntheticCreationResult)}>
+        إنشاء شركة للاختبار
+      </button>
+      {creationResult !== null && <output aria-label="نتيجة الإنشاء">{creationResult}</output>}
+    </>
+  );
+}
+
+/** يمثّل بيانات جلستين زمنيتين للمعرّف نفسه، دون توقيع صالح أو اتصال بخدمة المصادقة. */
+function refreshedSessionToken(issuedAt: number) {
+  const claims = {
+    sub: "synthetic-admin",
+    session_id: "7ed93cd0-9246-4ea6-825d-385b87c8bfd1",
+    aal: "aal2",
+    iat: issuedAt,
+    exp: issuedAt + 3600,
+  };
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  return `${header}.${payload}.fixture`;
+}
+
 /** يركّب مساري اللوحة وMFA بالحارس الحقيقي فوق موجّه ذاكرة لا يفتح أي اتصال. */
 function memoryPlatformRouter(initialPath: "/platform" | "/platform/mfa") {
   const root = createRootRoute();
@@ -104,7 +134,7 @@ function memoryPlatformRouter(initialPath: "/platform" | "/platform/mfa") {
   const index = createRoute({
     getParentRoute: () => platform,
     path: "/",
-    component: () => <h1>لوحة الاختبار</h1>,
+    component: PlatformContents,
   });
   return createRouter({
     routeTree: root.addChildren([platform.addChildren([index, mfa])]),
@@ -120,11 +150,12 @@ async function withPlatform(
     container: HTMLDivElement,
     router: ReturnType<typeof memoryPlatformRouter>,
   ) => Promise<void>,
+  accessToken = `synthetic-${level}`,
 ) {
   backend.level = level;
   backend.hasVerifiedFactor = level === "aal2";
   backend.session = {
-    access_token: `synthetic-${level}`,
+    access_token: accessToken,
     refresh_token: "synthetic-refresh",
     expires_in: 3600,
     token_type: "bearer",
@@ -221,4 +252,37 @@ it("يخفي لوحة المشرف المفتوحة ويعيد طلب MFA عند
       promptsForMfa: container.querySelector("#platform-mfa-code") !== null,
     }).toEqual({ path: "/platform/mfa", panelVisible: false, promptsForMfa: true });
   });
+});
+
+it("يبقي نتيجة إنشاء الشركة معروضة عند تجديد جلسة المشرف نفسها بمستوى aal2", async () => {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  await withPlatform(
+    "/platform",
+    "aal2",
+    async (container, router) => {
+      const create = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "إنشاء شركة للاختبار",
+      );
+      expect(create).toBeDefined();
+      act(() => create!.click());
+      expect(container.querySelector("output")?.textContent).toBe(syntheticCreationResult);
+
+      await act(async () => {
+        backend.session = {
+          ...backend.session!,
+          access_token: refreshedSessionToken(issuedAt + 1),
+          refresh_token: "synthetic-rotated-refresh",
+        };
+        backend.listener!("TOKEN_REFRESHED", backend.session);
+      });
+
+      expect({
+        path: router.state.location.pathname,
+        panelVisible: container.textContent?.includes("لوحة الاختبار"),
+        creationResultVisible:
+          container.querySelector("output")?.textContent === syntheticCreationResult,
+      }).toEqual({ path: "/platform", panelVisible: true, creationResultVisible: true });
+    },
+    refreshedSessionToken(issuedAt),
+  );
 });

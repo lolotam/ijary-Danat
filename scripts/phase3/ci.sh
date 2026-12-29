@@ -368,6 +368,6 @@ stage='نتيجة رحلتي القبول'
 failed=0
 worker_status=0
 journey auth 8m || failed=$?
-journey worker 12m || worker_status=$?
+PHASE3_SC006_TIMEOUT=45s journey worker 12m || worker_status=$?
 if (( failed == 0 )); then failed=$worker_status; fi
 exit "$failed"

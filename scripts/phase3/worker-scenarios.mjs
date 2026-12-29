@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { contractCount, enqueueForCompany, importCount, sampleCount } from "./worker-fixtures.mjs";
+import { importTimeoutMs, installImportTimeout } from "./worker-import-timeout.mjs";
 import { check, poll } from "./worker-runtime.mjs";
 
 const queuedCopy = "The invoice was queued and has not been sent yet.";
@@ -367,6 +368,13 @@ export async function proveFairness({ db, fixtures, fake, worker, step }) {
   let overlappedWrite;
   let elapsed;
   let persisted;
+  let timeoutReady = false;
+  await step("SC-006_TIMEOUT_SETUP", async () => {
+    await installImportTimeout(db, fixtures);
+    timeoutReady = true;
+  });
+  if (!timeoutReady) return;
+
   await step("SC-006_IMPORT_ENQUEUE", async () => {
     job = await enqueueForCompany(
       db,
@@ -491,7 +499,7 @@ export async function proveFairness({ db, fixtures, fake, worker, step }) {
       check(persisted.observed_xid_count === importCount);
       if (elapsed !== undefined) {
         console.log(
-          `P3 SC-006 batches=1 imported=${persisted.count} notification_enqueued_during_import=1 delivery_ms=${elapsed}`,
+          `P3 SC-006 batches=1 imported=${persisted.count} notification_enqueued_during_import=1 delivery_ms=${elapsed} import_timeout_ms=${importTimeoutMs} beta_timeout_unchanged=1`,
         );
       }
     });

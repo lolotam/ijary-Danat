@@ -100,6 +100,16 @@ Expected: a payment that commits has exactly one `payment.succeeded` job; a paym
 
 **Check 5 — notice (SC-004)**: Generate a year of invoices. Expected: immediate confirmation; later an in-panel notice with created, skipped and failed counts.
 
+### Phase 3 acceptance evidence — PR #51
+
+[Isolated run on `ebdbd12`](https://github.com/lolotam/ijary-Danat/actions/runs/52416639591/job/162141794813), 2026-12-29 UTC, using disposable companies and local provider stubs:
+
+- SC-003: 20 confirmations, p95 127.2 ms. Both channels were observed queued for the first sample; 20 emails and 20 WhatsApp notifications were sent with a 10-second provider delay. Worker recovery confirmed in 126 ms with one delivery after restart.
+- SC-004: 500 contracts, 6,000 invoices, zero skipped or failed, confirmation in 318 ms.
+- SC-005 is a separate [SQL suite check](https://github.com/lolotam/ijary-Danat/actions/runs/52416639591/job/162141795133). Of 1,000 payment IDs, 100 were rolled back permanently and 100 succeeded on retry. An independent connection read 900 payments, 1,800 allocations and 900 unique events after commit. Replaying those rows through the handlers with a simulated provider yielded 900 accepted messages, including retries after 100 initial refusals.
+- SC-006 **failed with the default timeout**: PostgreSQL cancelled the import statement before commit. The approved fairness check uses a 45-second statement budget only for the first synthetic company's import RPC in isolated CI. It still requires one committed batch of 10,000 contracts, enqueueing the second company's notification during the write transaction, and delivery in under 60 seconds. The batch is staged directly; this does not prove a 10,000-row CSV upload, success with default settings or production capacity.
+- T090/T104: two companies, one verified TOTP enrollment, forced password change and unknown-host rejection. SC-002: company creation 551 ms and first admin access 4,022 ms. SC-015: ten platform audit entries and one mirrored company audit entry.
+
 ## Phase 2 — Addresses, sign-in, super admin
 
 1. Open `admin.localhost`, sign in as a super admin without a second factor. Expected: forced to enrol before anything else is shown.

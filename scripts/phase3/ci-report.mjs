@@ -19,7 +19,10 @@ const requiredEvidence = new Map([
       ["SC-003", "samples p95_ms queued_observed"],
       ["SC-003", "sent_email sent_whatsapp provider_delay_ms"],
       ["SC-004", "contracts created skipped failed confirmation_ms"],
-      ["SC-006", "batches imported notification_enqueued_during_import delivery_ms"],
+      [
+        "SC-006",
+        "batches imported notification_enqueued_during_import delivery_ms import_timeout_ms beta_timeout_unchanged",
+      ],
     ],
   ],
 ]);
@@ -93,6 +96,7 @@ const safeCodes = new Map([
       "DELIVERY_PROVIDER_TIMING",
       "SC-004_CONFIRMATION",
       "SC-004_NOTICE",
+      "SC-006_TIMEOUT_SETUP",
       "SC-006_IMPORT_ENQUEUE",
       "SC-006_IMPORT_ACTIVE",
       "SC-006_NOTIFICATION_ENQUEUE",

@@ -1,5 +1,5 @@
 import { createFileRoute, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { Activity, useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { AccountMenu } from "@/components/account/AccountMenu";
@@ -18,11 +18,17 @@ export type PlatformAccess = "loading" | "login" | "mfa" | "ready" | "denied";
 /** نوع المسار داخل لوحة المنصة. */
 export type PlatformRouteKind = "login" | "mfa" | "panel";
 
-/** قرار البوابة مقروناً بالمسار والحساب، وبالجلسة عند دخول اللوحة. */
-interface PlatformGate {
+/** نطاق قرار الوصول، ويتغيّر مرجعه عند كل تحديث لجلسة اللوحة. */
+interface PlatformGateScope {
   route: PlatformRouteKind;
   userId: string | undefined;
-  panelSession: ReturnType<typeof useAuth>["session"];
+  aal2SessionId: string | null;
+}
+
+/** قرار البوابة مقروناً بالنطاق الذي حُسم لأجله. */
+interface PlatformGate {
+  scope: PlatformGateScope;
+  verifiedAal2SessionId?: string | null;
   /** حالة الوصول المحسومة. */
   access: PlatformAccess;
   /** هل تُعرض خطوة العامل الثاني بلا إطار اللوحة. */
@@ -79,6 +85,35 @@ async function readMfaStatus(): Promise<PlatformMfaStatus | null> {
   }
 }
 
+/** يقرأ معرّف جلسة aal2 للاحتفاظ بالحالة المخفية فقط؛ لا تثبت هذه الادعاءات صلاحية العرض. */
+function readAal2SessionId(accessToken: string | undefined, userId: string | undefined) {
+  const payload = accessToken?.split(".")[1];
+  if (!payload || !userId) return null;
+  try {
+    const claims = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as {
+      sub?: unknown;
+      session_id?: unknown;
+      aal?: unknown;
+    };
+    return claims.sub === userId && claims.aal === "aal2" && typeof claims.session_id === "string"
+      ? claims.session_id || null
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** يحتفظ بحالة اللوحة المخفية فقط عند تطابق الحساب ومعرّف الجلسة السابقة ومستواها. */
+function canRetainPanel(gate: PlatformGate | null, scope: PlatformGateScope) {
+  return (
+    scope.route === "panel" &&
+    gate?.access === "ready" &&
+    gate.scope.userId === scope.userId &&
+    scope.aal2SessionId !== null &&
+    gate.verifiedAal2SessionId === scope.aal2SessionId
+  );
+}
+
 /** صفحات المنصة التي تُعرض بلا جلسة: تسجيل الدخول واستعادة كلمة المرور. */
 const ANONYMOUS_PLATFORM_PAGES = new Set(["/platform/login", "/platform/forgot-password"]);
 
@@ -113,22 +148,25 @@ export function PlatformLayout() {
   // قد تتغير درجة التحقق للحساب نفسه. أما شاشة MFA فتبقى مركّبة لتعرض
   // رموز الاسترداد عند تحديث الجلسة بعد التحقق، إلى أن يُقرّ المشرف بحفظها.
   const panelSession = routeKind === "panel" ? session : null;
-  const settled =
-    !loading &&
-    gate?.route === routeKind &&
-    gate.userId === userId &&
-    gate.panelSession === panelSession;
+  const scope = useMemo<PlatformGateScope>(
+    () => ({
+      route: routeKind,
+      userId,
+      aal2SessionId: readAal2SessionId(panelSession?.access_token, userId),
+    }),
+    [routeKind, userId, panelSession],
+  );
+  const settled = !loading && gate?.scope === scope;
   const access: PlatformAccess = settled ? gate.access : "loading";
   const showMfaStep = settled && gate.showMfaStep;
 
   useEffect(() => {
-    const scope = { route: routeKind, userId, panelSession };
     if (loading) {
       setGate(null);
       return;
     }
     if (!userId) {
-      setGate({ ...scope, access: "login", showMfaStep: false });
+      setGate({ scope, access: "login", showMfaStep: false });
       if (!isSignInPage) void navigate({ to: "/platform/login" });
       return;
     }
@@ -137,11 +175,8 @@ export function PlatformLayout() {
       return;
     }
 
-    // The second-factor screen must not mount before the gate says what it
-    // owes the admin: a mounted screen starts an enrolment, and a second
-    // mount would start a second enrolment on the same friendly name. So the
-    // decision goes back to "loading" and the screen waits for the check.
-    setGate(null);
+    // تبقى اللوحة المطابقة مخفية حتى ينجح التحقق مجدداً؛ وتنتظر شاشة MFA حسم البوابة قبل بدء التسجيل.
+    setGate((previous) => (canRetainPanel(previous, scope) ? previous : null));
 
     let active = true;
 
@@ -158,14 +193,15 @@ export function PlatformLayout() {
         if (!active) return;
         if (levelError || adminError) {
           setFailed(true);
-          setGate({ ...scope, access: "denied", showMfaStep: false });
+          setGate({ scope, access: "denied", showMfaStep: false });
           return;
         }
 
+        const aal2 = level?.currentLevel === "aal2";
         const next = resolvePlatformAccess({
           loading: false,
           hasUser: true,
-          aal2: level?.currentLevel === "aal2",
+          aal2,
           isAdmin: isAdmin === true,
         });
 
@@ -177,16 +213,17 @@ export function PlatformLayout() {
           const status = await readMfaStatus();
           if (!active) return;
           if (status && !needsMfaEnrolment(status)) {
-            setGate({ ...scope, access: "ready", showMfaStep: false });
+            setGate({ scope, access: "ready", showMfaStep: false });
             void navigate({ to: "/platform" });
             return;
           }
-          setGate({ ...scope, access: "ready", showMfaStep: true });
+          setGate({ scope, access: "ready", showMfaStep: true });
           return;
         }
 
         setGate({
-          ...scope,
+          scope,
+          verifiedAal2SessionId: aal2 ? scope.aal2SessionId : null,
           access: next,
           showMfaStep: next === "mfa" && isMfaPage,
         });
@@ -201,7 +238,7 @@ export function PlatformLayout() {
         if (!active) return;
         console.warn("[platform] access check failed", error);
         setFailed(true);
-        setGate({ ...scope, access: "denied", showMfaStep: false });
+        setGate({ scope, access: "denied", showMfaStep: false });
       }
     }
 
@@ -209,7 +246,7 @@ export function PlatformLayout() {
     return () => {
       active = false;
     };
-  }, [isMfaPage, isSignInPage, loading, navigate, panelSession, routeKind, signOut, userId]);
+  }, [isMfaPage, isSignInPage, loading, navigate, scope, signOut, userId]);
 
   // The sign-in form must render even with no session; the guard above would
   // otherwise redirect to itself forever.
@@ -259,22 +296,21 @@ export function PlatformLayout() {
     return <Outlet />;
   }
 
-  if (access === "loading" || access === "mfa") {
-    return (
-      <div
-        dir={dir}
-        className="grid min-h-dvh place-items-center bg-background px-6"
-        role="status"
-        aria-label={t("platform.loading")}
-      >
-        <p className="max-w-sm text-center text-sm text-muted-foreground">
-          {t("platform.loading")}
-        </p>
-      </div>
-    );
-  }
+  const panelPending = access !== "ready";
+  const panelLoader = panelPending ? (
+    <div
+      dir={dir}
+      className="grid min-h-dvh place-items-center bg-background px-6"
+      role="status"
+      aria-label={t("platform.loading")}
+    >
+      <p className="max-w-sm text-center text-sm text-muted-foreground">{t("platform.loading")}</p>
+    </div>
+  ) : null;
 
-  return (
+  if (panelPending && (loading || !canRetainPanel(gate, scope))) return panelLoader;
+
+  const panel = (
     <SidebarProvider>
       <div dir={dir} className="flex min-h-screen w-full bg-background">
         <PlatformSidebar />
@@ -310,5 +346,18 @@ export function PlatformLayout() {
         </div>
       </div>
     </SidebarProvider>
+  );
+
+  // إذا هبط المستوى أثناء التحقق، تُطرح الحالة حتى لو سمح الخادم بلوحة جديدة بلا MFA.
+  return (
+    <>
+      {panelLoader}
+      <Activity
+        key={gate?.verifiedAal2SessionId ?? undefined}
+        mode={panelPending ? "hidden" : "visible"}
+      >
+        {panel}
+      </Activity>
+    </>
   );
 }

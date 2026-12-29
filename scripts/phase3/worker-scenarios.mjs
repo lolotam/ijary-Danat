@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { contractCount, enqueueForCompany, importCount, sampleCount } from "./worker-fixtures.mjs";
 import { importTimeoutMs, installImportTimeout } from "./worker-import-timeout.mjs";
 import { check, poll } from "./worker-runtime.mjs";
+import { beginImportSqlProfile } from "./worker-sql-profile.mjs";
 
 const queuedCopy = "The invoice was queued and has not been sent yet.";
 
@@ -359,8 +360,25 @@ async function observeImportWrite(db, company, jobId, batch) {
   return row.xid ? row : null;
 }
 
+/** يجمع تشخيص SQL حول السيناريو دون أن يحوّل فشله إلى نجاح. */
+export async function proveFairness(scenario) {
+  const { db, fixtures, step } = scenario;
+  let timeoutReady = false;
+  await step("SC-006_TIMEOUT_SETUP", async () => {
+    await installImportTimeout(db, fixtures);
+    timeoutReady = true;
+  });
+  if (!timeoutReady) return;
+  const finishProfile = await beginImportSqlProfile(db);
+  try {
+    await runFairness(scenario);
+  } finally {
+    await finishProfile();
+  }
+}
+
 /** يتحقق من حجز الإشعار أثناء معاملة الاستيراد ثم يقيس التسليم ويعدّ العقود بصورة مستقلة. */
-export async function proveFairness({ db, fixtures, fake, worker, step }) {
+async function runFairness({ db, fixtures, fake, worker, step }) {
   const { alpha, beta, batch, fairnessEmail, fairnessNotice } = fixtures;
   let job;
   let importWrite;
@@ -368,13 +386,6 @@ export async function proveFairness({ db, fixtures, fake, worker, step }) {
   let overlappedWrite;
   let elapsed;
   let persisted;
-  let timeoutReady = false;
-  await step("SC-006_TIMEOUT_SETUP", async () => {
-    await installImportTimeout(db, fixtures);
-    timeoutReady = true;
-  });
-  if (!timeoutReady) return;
-
   await step("SC-006_IMPORT_ENQUEUE", async () => {
     job = await enqueueForCompany(
       db,

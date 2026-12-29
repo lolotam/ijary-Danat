@@ -237,7 +237,9 @@ configure_compose() {
   printf 'x-quiet: &quiet\n  logging: {driver: "none"}\nservices:\n'
   for service in "${services[@]}"; do
     printf '  %s:\n    <<: *quiet\n    ports: !reset []\n' "$service"
-    if [[ $service == realtime ]]; then
+    if [[ $service == db ]]; then
+      printf '    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "log_min_messages=fatal", "-c", "track_functions=pl", "-c", "pg_stat_statements.track=all"]\n'
+    elif [[ $service == realtime ]]; then
       printf '    container_name: !reset null\n    networks:\n      default:\n        aliases: [realtime-dev.supabase-realtime]\n'
     fi
   done

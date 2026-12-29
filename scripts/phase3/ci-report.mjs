@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 
 import { importRpcDiagnosticCodes } from "./worker-import-diagnostics.mjs";
+import { isProfileLine } from "./worker-sql-profile.mjs";
 
 const requiredEvidence = new Map([
   [
@@ -135,6 +136,10 @@ if (!required) {
 const allowedFailures = safeCodes.get(journey);
 const seen = new Set();
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  if (journey === "worker" && line.startsWith("P3 SC-006-PROFILE") && isProfileLine(line)) {
+    process.stdout.write(`${line}\n`);
+    continue;
+  }
   if (line.startsWith("P3 FAIL ") && allowedFailures.has(line.slice(8))) {
     process.stdout.write(`${line}\n`);
     process.exitCode = 1;

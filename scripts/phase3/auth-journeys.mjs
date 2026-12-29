@@ -200,13 +200,17 @@ export async function firstCompanyAccess(page, db, acme, step) {
       return image?.complete && image.naturalWidth > 0;
     }, logoPath);
   });
-  return step("T090.3 تغيير كلمة المرور والوصول الأول", async () => {
+  await step("T090.3 ظهور شاشة تغيير كلمة المرور الإجباري", async () => {
     await submitCompanyLogin(page, acme.password);
+    await page.waitForURL(/\/reset-password(?:\?|$)/);
+    await page
+      .getByRole("heading", { name: "You must change your temporary password", exact: true })
+      .waitFor();
     await page.locator("#new-password").waitFor();
-    const changeUrl = new URL(page.url());
-    check(changeUrl.pathname === "/reset-password" && changeUrl.searchParams.get("change") === "1");
     check((await page.getByRole("heading", { name: "Dashboard", exact: true }).count()) === 0);
-    const replacement = syntheticPassword();
+  });
+  const replacement = syntheticPassword();
+  await step("T090.3 حفظ كلمة المرور الجديدة", async () => {
     const current = page.locator("#current-password");
     const form = page.locator("form").filter({ has: page.locator("#new-password") });
     if (await current.isVisible()) await current.fill(acme.password);
@@ -214,6 +218,8 @@ export async function firstCompanyAccess(page, db, acme, step) {
     await page.locator("#confirm-password").fill(replacement);
     await form.locator("button[type=submit]").click();
     await visible(page, "Your password was changed. You can sign in now.");
+  });
+  return step("T090.3 الوصول الأول بكلمة المرور الجديدة", async () => {
     await page.goto(`${companyOrigin(acme.slug)}/auth`);
     await submitCompanyLogin(page, replacement);
     await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();

@@ -59,7 +59,8 @@ async function confirmInvoice(page, invoice, both) {
 async function invoiceNotices(db, company, invoiceIds) {
   return (
     await db.query(
-      `select invoice_id, channel, state, sent_at, provider_message_id
+      `select invoice_id, channel, state, sent_at, provider_message_id,
+        error_code = 'partial_send' as partial_send
     from public.notifications where company_id = $1 and invoice_id = any($2::uuid[])
     and type = 'document_send'`,
       [company.companyId, invoiceIds],
@@ -79,28 +80,44 @@ async function invoiceJobs(db, company, invoiceIds) {
   ).rows;
 }
 
-/** يطابق صف الرسالة بمعرّفات الردود الفعلية من المزود ويتحقق من العدد ومن التأخير. */
+/** يبلّغ عن مرحلة التسليم بقيمة ثابتة دون طباعة صف أو معرف مزوّد. */
+function checkDelivery(condition, stage) {
+  if (!condition) console.error(`P3 FAIL ${stage}`);
+  check(condition);
+}
+
+/** يطابق كل جزء مع ردّ المزود بالترتيب؛ يقاس تأخير المزود بساعة رتيبة محلية. */
 function proveDelivery(row, events, recipient, channel, minDelay) {
   const calls = events.filter((event) => event.recipient === recipient);
   const idList = row.provider_message_id?.split(",") ?? [];
-  check(
-    row.channel === channel &&
-      row.state === "sent" &&
-      row.sent_at &&
-      calls.length === idList.length,
+  checkDelivery(
+    row.channel === channel && row.state === "sent" && row.sent_at,
+    row.partial_send
+      ? "DELIVERY_WHATSAPP_PARTIAL"
+      : channel === "email"
+        ? "DELIVERY_EMAIL_STATE"
+        : "DELIVERY_WHATSAPP_STATE",
   );
-  check(
-    calls.length >= 1 &&
-      calls.filter(({ kind }) => kind === (channel === "email" ? "email" : "text")).length === 1,
+  checkDelivery(
+    channel === "email"
+      ? calls.length === 1 && calls[0].kind === "email"
+      : calls[0]?.kind === "text" && calls.slice(1).every(({ kind }) => kind === "media"),
+    "DELIVERY_PROVIDER_PARTS",
   );
-  check(
+  checkDelivery(
+    calls.length === idList.length && calls.every(({ id }, index) => id === idList[index]),
+    "DELIVERY_PROVIDER_IDS",
+  );
+  checkDelivery(
     calls.every(
-      ({ id, acceptedAt, startedAt }) =>
-        idList.includes(id) &&
+      ({ acceptedAt, startedAt, delayMs }, index) =>
         acceptedAt !== null &&
-        acceptedAt - startedAt >= minDelay &&
+        delayMs !== null &&
+        delayMs >= minDelay &&
+        (index === 0 || startedAt >= calls[index - 1].acceptedAt) &&
         row.sent_at.getTime() >= acceptedAt,
     ),
+    "DELIVERY_PROVIDER_TIMING",
   );
   return calls;
 }
@@ -216,7 +233,7 @@ export async function proveDeferredSend({ db, fixtures, alphaPage, fake, worker,
         const matched = notices.filter(
           (row) => row.invoice_id === invoice.id && row.channel === channel,
         );
-        check(matched.length === 1);
+        checkDelivery(matched.length === 1, "SC-003_DELIVERY_ROWS");
         proveDelivery(
           matched[0],
           fake.events,

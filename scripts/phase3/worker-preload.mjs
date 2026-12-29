@@ -13,9 +13,9 @@ const realFetch = globalThis.fetch;
 let firstImportStarted = false;
 
 /** يرسل فئة ثابتة في قناة منفصلة عن سجلات العامل، دون التأثير في نتيجة الطلب. */
-function reportImportFailure(status, code) {
+function reportImportFailure(status, errorBody) {
   try {
-    writeSync(3, `${classifyImportFailure(status, code)}\n`);
+    writeSync(3, `${classifyImportFailure(status, errorBody?.code, errorBody?.message)}\n`);
   } catch {
     // قناة التشخيص اختيارية لعملية العامل، وليست جزءًا من عقد fetch.
   }
@@ -23,15 +23,15 @@ function reportImportFailure(status, code) {
 
 /** يصنّف نسخة من استجابة الخطأ؛ تظل الاستجابة الأصلية دون قراءة لمعالج الاستيراد. */
 async function observeImportResponse(response) {
-  let code;
+  let errorBody;
   try {
     if (response.headers.get("content-type")?.includes("application/json")) {
-      code = (await response.clone().json())?.code;
+      errorBody = await response.clone().json();
     }
   } catch {
     // عند تعذّر قراءة JSON تبقى فئة الاستجابة مبنية على HTTP فقط.
   }
-  reportImportFailure(response.status, code);
+  reportImportFailure(response.status, errorBody);
 }
 
 /** يمنع خروج fetch من العامل ويحوّل نقطة إرسال Resend وحدها إلى الخادم الوهمي. */

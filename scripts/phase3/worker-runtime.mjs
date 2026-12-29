@@ -202,10 +202,26 @@ export async function startFakeProviders(fixtures) {
     const body = await readJson(request);
     const recipient = kind === "email" && body.to?.length === 1 ? body.to[0] : body.number;
     if (!allowed.has(recipient)) return reply(response, 400, {});
-    const event = { kind, recipient, id: randomUUID(), startedAt: Date.now(), acceptedAt: null };
+    const started = performance.now();
+    const event = {
+      kind,
+      recipient,
+      id: randomUUID(),
+      startedAt: Date.now(),
+      acceptedAt: null,
+      delayMs: null,
+    };
     events.push(event);
-    await delay(allowed.get(recipient), null, { signal: closeSignal.signal });
+    const deadline = started + allowed.get(recipient);
+    for (
+      let remaining = deadline - performance.now();
+      remaining > 0;
+      remaining = deadline - performance.now()
+    ) {
+      await delay(Math.ceil(remaining), null, { signal: closeSignal.signal });
+    }
     if (response.destroyed) return;
+    event.delayMs = performance.now() - started;
     event.acceptedAt = Date.now();
     reply(
       response,

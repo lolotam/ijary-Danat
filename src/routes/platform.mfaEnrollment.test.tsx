@@ -20,6 +20,7 @@ import { PlatformMfaPage } from "@/routes/platform.mfa";
 const backend = vi.hoisted(() => ({
   session: null as Session | null,
   level: "aal1" as "aal1" | "aal2",
+  hasVerifiedFactor: false,
   listener: null as ((event: AuthChangeEvent, session: Session | null) => void) | null,
   recovery: vi.fn<() => Promise<{ codes: string[] }>>(),
 }));
@@ -36,11 +37,14 @@ vi.mock("@/integrations/supabase/client", () => {
         },
         mfa: {
           getAuthenticatorAssuranceLevel: async () => ({
-            data: { currentLevel: backend.level, nextLevel: backend.level },
+            data: {
+              currentLevel: backend.level,
+              nextLevel: backend.hasVerifiedFactor ? "aal2" : "aal1",
+            },
             error: null,
           }),
           listFactors: async () => ({
-            data: { all: backend.level === "aal2" ? [factor] : [] },
+            data: { all: backend.hasVerifiedFactor ? [factor] : [] },
             error: null,
           }),
           enroll: async () => ({
@@ -50,6 +54,7 @@ vi.mock("@/integrations/supabase/client", () => {
           challenge: async () => ({ data: { id: "synthetic-challenge" }, error: null }),
           verify: async () => {
             backend.level = "aal2";
+            backend.hasVerifiedFactor = true;
             backend.session = { ...backend.session!, access_token: "synthetic-aal2" };
             backend.listener!("MFA_CHALLENGE_VERIFIED", backend.session);
             return { data: backend.session, error: null };
@@ -64,7 +69,7 @@ vi.mock("@/integrations/supabase/client", () => {
 vi.mock("@/platform/platformMfaSettingsFns", () => ({
   getPlatformMfaStatus: async () => ({
     enabled: true,
-    hasVerifiedFactor: backend.level === "aal2",
+    hasVerifiedFactor: backend.hasVerifiedFactor,
   }),
 }));
 
@@ -84,7 +89,7 @@ vi.mock("posthog-js/react", () => {
 });
 
 /** يركّب مساري اللوحة وMFA بالحارس الحقيقي فوق موجّه ذاكرة لا يفتح أي اتصال. */
-function memoryPlatformRouter() {
+function memoryPlatformRouter(initialPath: "/platform" | "/platform/mfa") {
   const root = createRootRoute();
   const platform = createRoute({
     getParentRoute: () => root,
@@ -103,16 +108,23 @@ function memoryPlatformRouter() {
   });
   return createRouter({
     routeTree: root.addChildren([platform.addChildren([index, mfa])]),
-    history: createMemoryHistory({ initialEntries: ["/platform/mfa"] }),
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
 }
 
-it("يبقي رموز استعادة المشرف على شاشة MFA بعد تحديث الجلسة حتى يؤكد حفظها", async () => {
-  const codes = Array.from({ length: 10 }, (_, index) => `TEST-ONLY-${index}`);
-  let deliverRecovery!: (value: { codes: string[] }) => void;
-  backend.recovery.mockReturnValue(new Promise((resolve) => (deliverRecovery = resolve)));
+/** يبدأ كل اختبار بجلسة مستقلة ويفك تركيب المزوّد والموجّه حتى عند فشل التأكيد. */
+async function withPlatform(
+  initialPath: Parameters<typeof memoryPlatformRouter>[0],
+  level: typeof backend.level,
+  verify: (
+    container: HTMLDivElement,
+    router: ReturnType<typeof memoryPlatformRouter>,
+  ) => Promise<void>,
+) {
+  backend.level = level;
+  backend.hasVerifiedFactor = level === "aal2";
   backend.session = {
-    access_token: "synthetic-aal1",
+    access_token: `synthetic-${level}`,
     refresh_token: "synthetic-refresh",
     expires_in: 3600,
     token_type: "bearer",
@@ -132,7 +144,7 @@ it("يبقي رموز استعادة المشرف على شاشة MFA بعد ت�
   );
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
-  const router = memoryPlatformRouter();
+  const router = memoryPlatformRouter(initialPath);
   try {
     await router.load();
     await act(async () => {
@@ -146,6 +158,19 @@ it("يبقي رموز استعادة المشرف على شاشة MFA بعد ت�
         </I18nProvider>,
       );
     });
+    await verify(container, router);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+}
+
+it("يبقي رموز استعادة المشرف على شاشة MFA بعد تحديث الجلسة حتى يؤكد حفظها", async () => {
+  const codes = Array.from({ length: 10 }, (_, index) => `TEST-ONLY-${index}`);
+  let deliverRecovery!: (value: { codes: string[] }) => void;
+  backend.recovery.mockReturnValue(new Promise((resolve) => (deliverRecovery = resolve)));
+  await withPlatform("/platform/mfa", "aal1", async (container, router) => {
     const input = container.querySelector<HTMLInputElement>("#platform-mfa-code");
     expect(input, "يجب أن يطلب الحارس رمز العامل عند aal1").not.toBeNull();
     expect(container.textContent).not.toContain("لوحة الاختبار");
@@ -176,9 +201,24 @@ it("يبقي رموز استعادة المشرف على شاشة MFA بعد ت�
     expect(router.state.location.pathname).toMatch(/^\/platform\/?$/);
     expect(container.textContent).toContain("لوحة الاختبار");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-  } finally {
-    act(() => root.unmount());
-    container.remove();
-    vi.unstubAllGlobals();
-  }
+  });
+});
+
+it("يخفي لوحة المشرف المفتوحة ويعيد طلب MFA عند هبوط جلسة المشرف نفسه إلى aal1", async () => {
+  await withPlatform("/platform", "aal2", async (container, router) => {
+    expect(container.textContent).toContain("لوحة الاختبار");
+    expect(container.querySelector("#platform-mfa-code")).toBeNull();
+
+    await act(async () => {
+      backend.level = "aal1";
+      backend.session = { ...backend.session!, access_token: "synthetic-replacement-aal1" };
+      backend.listener!("SIGNED_IN", backend.session);
+    });
+
+    expect({
+      path: router.state.location.pathname,
+      panelVisible: container.textContent?.includes("لوحة الاختبار"),
+      promptsForMfa: container.querySelector("#platform-mfa-code") !== null,
+    }).toEqual({ path: "/platform/mfa", panelVisible: false, promptsForMfa: true });
+  });
 });

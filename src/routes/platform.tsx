@@ -18,10 +18,11 @@ export type PlatformAccess = "loading" | "login" | "mfa" | "ready" | "denied";
 /** نوع المسار داخل لوحة المنصة. */
 export type PlatformRouteKind = "login" | "mfa" | "panel";
 
-/** قرار البوابة مقروناً بنوع المسار الذي حُسم لأجله. */
+/** قرار البوابة مقروناً بالمسار والحساب، وبالجلسة عند دخول اللوحة. */
 interface PlatformGate {
-  /** نوع المسار الذي حُسمت البوابة لأجله. */
   route: PlatformRouteKind;
+  userId: string | undefined;
+  panelSession: ReturnType<typeof useAuth>["session"];
   /** حالة الوصول المحسومة. */
   access: PlatformAccess;
   /** هل تُعرض خطوة العامل الثاني بلا إطار اللوحة. */
@@ -95,18 +96,12 @@ export const Route = createFileRoute("/platform")({
  * two-step verification off).
  */
 export function PlatformLayout() {
-  const { user, loading, signOut } = useAuth();
+  const { session, user, loading, signOut } = useAuth();
   const { t, dir, toggle } = useI18n();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const [gate, setGate] = useState<PlatformGate>({
-    route: "panel",
-    access: "loading",
-    showMfaStep: false,
-  });
+  const [gate, setGate] = useState<PlatformGate | null>(null);
   const [failed, setFailed] = useState(false);
-
-  // Only the identity matters here; a token refresh must not re-run the guard.
   const userId = user?.id;
 
   // The forgot-password page is reached without a session, exactly like the
@@ -115,20 +110,25 @@ export function PlatformLayout() {
   const isMfaPage = pathname === "/platform/mfa";
   const routeKind: PlatformRouteKind = isSignInPage ? "login" : isMfaPage ? "mfa" : "panel";
 
-  // A decision belongs to the route it was made for: on another route it is
-  // not settled yet, and the panel must wait instead of showing a screen the
-  // gate has not cleared.
-  const settled = gate.route === routeKind;
+  // قد تتغير درجة التحقق للحساب نفسه. أما شاشة MFA فتبقى مركّبة لتعرض
+  // رموز الاسترداد عند تحديث الجلسة بعد التحقق، إلى أن يُقرّ المشرف بحفظها.
+  const panelSession = routeKind === "panel" ? session : null;
+  const settled =
+    !loading &&
+    gate?.route === routeKind &&
+    gate.userId === userId &&
+    gate.panelSession === panelSession;
   const access: PlatformAccess = settled ? gate.access : "loading";
   const showMfaStep = settled && gate.showMfaStep;
 
   useEffect(() => {
+    const scope = { route: routeKind, userId, panelSession };
     if (loading) {
-      setGate({ route: routeKind, access: "loading", showMfaStep: false });
+      setGate(null);
       return;
     }
     if (!userId) {
-      setGate({ route: routeKind, access: "login", showMfaStep: false });
+      setGate({ ...scope, access: "login", showMfaStep: false });
       if (!isSignInPage) void navigate({ to: "/platform/login" });
       return;
     }
@@ -141,7 +141,7 @@ export function PlatformLayout() {
     // owes the admin: a mounted screen starts an enrolment, and a second
     // mount would start a second enrolment on the same friendly name. So the
     // decision goes back to "loading" and the screen waits for the check.
-    setGate({ route: routeKind, access: "loading", showMfaStep: false });
+    setGate(null);
 
     let active = true;
 
@@ -158,7 +158,7 @@ export function PlatformLayout() {
         if (!active) return;
         if (levelError || adminError) {
           setFailed(true);
-          setGate({ route: routeKind, access: "denied", showMfaStep: false });
+          setGate({ ...scope, access: "denied", showMfaStep: false });
           return;
         }
 
@@ -177,16 +177,16 @@ export function PlatformLayout() {
           const status = await readMfaStatus();
           if (!active) return;
           if (status && !needsMfaEnrolment(status)) {
-            setGate({ route: routeKind, access: "ready", showMfaStep: false });
+            setGate({ ...scope, access: "ready", showMfaStep: false });
             void navigate({ to: "/platform" });
             return;
           }
-          setGate({ route: routeKind, access: "ready", showMfaStep: true });
+          setGate({ ...scope, access: "ready", showMfaStep: true });
           return;
         }
 
         setGate({
-          route: routeKind,
+          ...scope,
           access: next,
           showMfaStep: next === "mfa" && isMfaPage,
         });
@@ -201,7 +201,7 @@ export function PlatformLayout() {
         if (!active) return;
         console.warn("[platform] access check failed", error);
         setFailed(true);
-        setGate({ route: routeKind, access: "denied", showMfaStep: false });
+        setGate({ ...scope, access: "denied", showMfaStep: false });
       }
     }
 
@@ -209,7 +209,7 @@ export function PlatformLayout() {
     return () => {
       active = false;
     };
-  }, [isMfaPage, isSignInPage, loading, navigate, routeKind, signOut, userId]);
+  }, [isMfaPage, isSignInPage, loading, navigate, panelSession, routeKind, signOut, userId]);
 
   // The sign-in form must render even with no session; the guard above would
   // otherwise redirect to itself forever.

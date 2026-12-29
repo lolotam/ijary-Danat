@@ -163,23 +163,28 @@ async function createAnnualContracts(db, company, year) {
   if (rowCount !== contractCount) throw new Error("CREATE_ANNUAL_CONTRACTS");
 }
 
-/** يهيئ دفعة استيراد واحدة تتطلب عمليات ربط وحدات وعقود، دون المرور بحد CSV. */
+/** يهيئ دفعة واحدة موزعة بالتساوي على 500 مستأجر، دون المرور بحد CSV. */
 async function stageImport(db, company, year) {
+  const renterCount = 500;
+  const contractsPerRenter = 20;
   const units = await createUnits(db, company, "load", 100);
-  const tenantCode = `${company.slug}-load-renter`;
+  const renterPrefix = `${company.slug}-load-renter-`;
   const prefix = `${company.slug}-import-`;
-  const {
-    rows: [renter],
-  } = await db.query(
+  const { rows: renters } = await db.query(
     `insert into public.tenants (company_id, code, name)
-    values ($1, $2, 'Phase 3 Import Renter') returning id`,
-    [company.companyId, tenantCode],
+    select $1, $2 || i, 'Phase 3 Import Renter ' || i
+    from generate_series(1, $3::integer) as i returning id, code`,
+    [company.companyId, renterPrefix, renterCount],
   );
+  const renterIds = new Map(renters.map(({ code, id }) => [code, id]));
+  if (renterIds.size !== renterCount || new Set(renterIds.values()).size !== renterCount)
+    throw new Error("STAGE_IMPORT");
   const {
     rows: [batch],
   } = await db.query(
     `insert into public.import_batches (company_id, entity, rows, requested_by)
-    select $1, 'contracts', jsonb_agg(jsonb_build_object('code', $2 || i, 'tenant_code', $3::text,
+    select $1, 'contracts', jsonb_agg(jsonb_build_object('code', $2 || i,
+      'tenant_code', $3::text || (1 + (i - 1) / $8::integer),
       'unit_code', ($4::text[])[1 + (i % cardinality($4::text[]))], 'type', 'lease', 'state', 'expired',
       'start_date', make_date($5, 1, 1), 'end_date', make_date($5, 12, 31),
       'duration_months', 12, 'monthly_amount', 125)), $6
@@ -187,20 +192,27 @@ async function stageImport(db, company, year) {
     [
       company.companyId,
       prefix,
-      tenantCode,
+      renterPrefix,
       units.map(({ code }) => code),
       year,
       company.userId,
       importCount,
+      contractsPerRenter,
     ],
   );
   const unitIds = new Map(units.map(({ code, id }) => [code, id]));
-  const resolved = batch.rows.map(({ tenant_code, unit_code, ...row }) => ({
-    ...row,
-    tenant_id: tenant_code === tenantCode ? renter.id : null,
-    unit_id: unitIds.get(unit_code),
-  }));
-  if (resolved.some(({ tenant_id, unit_id }) => !tenant_id || !unit_id))
+  const contractsByRenter = new Map();
+  const resolved = batch.rows.map(({ tenant_code, unit_code, ...row }) => {
+    const tenantId = renterIds.get(tenant_code);
+    const unitId = unitIds.get(unit_code);
+    if (!tenantId || !unitId) throw new Error("STAGE_IMPORT");
+    contractsByRenter.set(tenantId, (contractsByRenter.get(tenantId) ?? 0) + 1);
+    return { ...row, tenant_id: tenantId, unit_id: unitId };
+  });
+  if (
+    contractsByRenter.size !== renterCount ||
+    [...contractsByRenter.values()].some((count) => count !== contractsPerRenter)
+  )
     throw new Error("STAGE_IMPORT");
   const rowsDigest = contractRowsDigest(resolved, prefix);
   if (!rowsDigest) throw new Error("STAGE_IMPORT");

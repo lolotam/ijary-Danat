@@ -102,7 +102,7 @@ Expected: a payment that commits has exactly one `payment.succeeded` job; a paym
 
 ### Phase 3 acceptance evidence — PR #51
 
-**T077 passed on `4970e16` (2026-12-31 UTC)** after migration 365 in the disposable database. [Isolated acceptance](https://github.com/lolotam/ijary-Danat/actions/runs/52915292670/job/163825376827) and [SQL tests](https://github.com/lolotam/ijary-Danat/actions/runs/52915292670/job/163825378863) passed on the same revision.
+**T077 passed on `4970e16` (2026-12-31 UTC)** after migration 365 in the disposable database. [Isolated acceptance](https://github.com/lolotam/ijary-Danat/actions/runs/52915292670/job/163825376827) passed on PR head `4970e16`; [SQL tests](https://github.com/lolotam/ijary-Danat/actions/runs/52915292670/job/163825378863) passed on GitHub’s temporary merge commit in the same workflow run.
 
 - SC-003: 20 confirmations, p95 124.4 ms. Both channels were observed queued for the first sample. The local providers delayed responses by 10 seconds; 20 emails and 20 WhatsApp notifications reached sent. Recovery: one pending job succeeded after restart with one delivery (confirmation 129 ms).
 - SC-004: 500 contracts, 6,000 invoices, none skipped or failed, confirmation in 319 ms.

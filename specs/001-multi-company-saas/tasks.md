@@ -183,7 +183,7 @@ An independent review of `24090cf..4abc6cc` (`waleed_general_reviewer`) returned
 - [x] T074 [US2] Failed jobs: `src/fns/companyJobs.ts` (`companyFailedJobs`, `retryJob`) and `src/components/admin/settings/FailedJobsCard.tsx`
 - [x] T075 [US2] Show the immediate confirmation for deferred actions in the screens that call the functions changed in T067 to T070
 - [x] T076 [US2] Schedules and per-company fan-out in `src/worker/scheduler.ts` (`contracts/jobs.md` section 7); delete `src/routes/api/public/cron.ts`; remove the crontab from `deploy/README.md`
-- [ ] T077 [US2] Gate: quickstart.md Phase 1b checks 1 to 5; record SC-003 to SC-006
+- [x] T077 [US2] Gate: quickstart.md Phase 1b checks 1 to 5; record SC-003 to SC-006 ([evidence on `4970e16`](quickstart.md#phase-3-acceptance-evidence--pr-51), including the isolated SC-006 timeout exception)
 
 **Checkpoint**: No slow operation runs inside a request; money events are never lost or sent for a rolled-back change.
 

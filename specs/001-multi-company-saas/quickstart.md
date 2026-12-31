@@ -102,6 +102,15 @@ Expected: a payment that commits has exactly one `payment.succeeded` job; a paym
 
 ### Phase 3 acceptance evidence — PR #51
 
+**T077 passed on `4970e16` (2026-12-31 UTC)** after migration 365 in the disposable database. [Isolated acceptance](https://github.com/lolotam/ijary-Danat/actions/runs/52915292670/job/163825376827) and [SQL tests](https://github.com/lolotam/ijary-Danat/actions/runs/52915292670/job/163825378863) passed on the same revision.
+
+- SC-003: 20 confirmations, p95 124.4 ms. Both channels were observed queued for the first sample. The local providers delayed responses by 10 seconds; 20 emails and 20 WhatsApp notifications reached sent. Recovery: one pending job succeeded after restart with one delivery (confirmation 129 ms).
+- SC-004: 500 contracts, 6,000 invoices, none skipped or failed, confirmation in 319 ms.
+- SC-005: the SQL suite verified 900 committed payments, 1,800 allocations and 900 unique events from 1,000 payment IDs, with 900 simulated provider acceptances after replay and retries.
+- SC-006: one directly staged batch of 10,000 contracts (500 renters × 20) committed in one transaction. The import RPC took 37.23 seconds under the approved 45-second timeout for that request only. Unit synchronization ran once for the batch, covering 100 distinct units. The second company's notification was enqueued during the write transaction and delivered in 10.695 seconds with its timeout unchanged. This does not establish default-timeout performance, single-renter capacity, CSV upload capacity or production throughput.
+
+**Earlier runs before migration 365**
+
 [Isolated run on `ebdbd12`](https://github.com/lolotam/ijary-Danat/actions/runs/52416639591/job/162141794813), 2026-12-29 UTC, using disposable companies and local provider stubs:
 
 - SC-003: 20 confirmations, p95 127.2 ms. Both channels were observed queued for the first sample; 20 emails and 20 WhatsApp notifications were sent with a 10-second provider delay. Worker recovery confirmed in 126 ms with one delivery after restart.

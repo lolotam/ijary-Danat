@@ -63,3 +63,54 @@ jobs:
           NITRO_PRESET: bun
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_SUPABASE_PUBLISHABLE_KEY: ci-placeholder
+
+  phase3-acceptance:
+    name: Phase 3 isolated acceptance
+    if: >-
+      toJSON(github.event.repository.private) == 'false' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+        github.head_ref == 'acceptance/phase3-core-saas' &&
+        github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    steps:
+      - name: Checkout Phase 3 revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      # فحص الأب الأول يلتقط دمج المرحلة حتى عند تخصيص رسالة الدمج.
+      - name: Select Phase 3 change
+        id: phase3
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT" == pull_request ]]; then
+            printf 'run=true\n' >> "$GITHUB_OUTPUT"
+          else
+            phase3_changes=$(git diff --name-only HEAD^1 HEAD -- scripts/phase3/)
+            if [[ -n "$phase3_changes" ]]; then
+              printf 'run=true\n' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Setup Node
+        if: steps.phase3.outputs.run == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Setup Bun
+        if: steps.phase3.outputs.run == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Run both isolated journeys
+        if: steps.phase3.outputs.run == 'true'
+        run: bash scripts/phase3/ci.sh
